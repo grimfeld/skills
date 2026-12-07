@@ -87,7 +87,10 @@ Run `implement-spec` on the spec issue, as `${CLAUDE_PLUGIN_ROOT}/references/run
 ```
 <!-- build:decisions:start -->
 ## Decisions made during the build
-- <Choice the spec left open>: <what you chose> — <why, in one line>.
+- D1: **<what you chose>** — <why, in one line>.
+  - b: <another option> — <its trade-off>.
+  - c: <another option> — <its trade-off>.
+- <A review finding left unfixed, or another line that isn't a choice between options>: <what and why>.
 <!-- build:decisions:end -->
 
 <!-- build:notes:start -->
@@ -97,6 +100,8 @@ Run `implement-spec` on the spec issue, as `${CLAUDE_PLUGIN_ROOT}/references/run
 ```
 
 A line goes under **Decisions** when a reviewer could disagree with it: a choice the spec left open, or a review finding left unfixed with the reason. It goes under **Environment notes** when it is a fact about how the build ran: where the skills came from ("ran from a clone of grimfeld/skills"), a tool missing or refused ("no `gh`: GitHub MCP used"), a check run, skipped or passing with a warning `main` also has, a pre-existing failure, which review lenses ran. Open the PR with both sections, the notes one empty if there is nothing to note yet, so a later note lands directly below Decisions.
+
+**Numbered decisions.** Each choice the spec left open is one entry, numbered `D1`, `D2`, … in the order you made them: the option you chose in bold, why in one line, then 1–3 alternatives lettered `b`, `c`, `d` (your choice is `a`), each with its trade-off. The owner points at an entry by its number to pick another option, so never renumber one already in the PR body. A choice with no real alternative isn't listed. A review finding left unfixed, and the other unnumbered lines this skill names ("decided by the owner", "resumed from step", "adjusted from"), keep their own line form, unnumbered. Keep the entries as JSON and render the section with `node ${CLAUDE_SKILL_DIR}/scripts/select-feedback.mjs render-decisions < /tmp/build-spec-<n>/decisions.json > /tmp/build-spec-<n>/decisions.md` (a list of `{"n", "choice", "why", "alternatives": [{"letter", "text", "tradeoff"}]}`, and `{"line"}` for an unnumbered line); `select-feedback.mjs decisions < <section or PR body>` parses a section back, old unnumbered lines included. The section stays below Try it.
 
 Append to Decisions every time you choose something the spec didn't say, and keep both sections up to date. Decisions is what the reviewer reads to check your judgement. Write each section to a file and put it in the PR body with `uv run --no-project python ${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/update-pr-body.py --markers build:decisions <pr> <decisions.md>` (`--markers build:notes` for the notes). When `gh` can't edit the PR, use the "Splice a section into a PR body" row of `${CLAUDE_PLUGIN_ROOT}/references/github.md` (`--body-file`): one MCP read and one MCP update per change.
 
