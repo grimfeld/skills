@@ -25,6 +25,7 @@ Deploying after a merge stays with the project's CD. This skill checks that one 
 Files, in `${CLAUDE_SKILL_DIR}`:
 - `templates/ship.yml` (the workflow) and `templates/shipping.md` (the doc). The workflow's first line, `# ship.yml version: <n>`, is the template's version; `shipping.md` follows it.
 - `templates/history/ship.v<n>.yml` and `shipping.v<n>.md`: every earlier version, as released. An upgrade renders the installed version from them to tell the project's own edits from the template's.
+- `${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs`: its `environment` command reads a `shipping.md`'s Build environment section (step 4.2).
 - `scripts/render.mjs`: renders the current templates from a values file (step 4). Its test, `scripts/render.test.mjs`, also checks that this plugin's own repository matches the render with `scripts/this-repo.values.json`: a change to a template, or to grimfeld/skills' `ship.yml` or `shipping.md`, updates the others in the same PR.
 
 Changes to GitHub settings reach outside the repository, so show them all first and apply them only after a yes.
@@ -67,7 +68,7 @@ Done when you hold every item above.
 
 **Upgrade:** read every value back from the installed files instead of asking for it again:
 - from `ship.yml`: the default branch;
-- from `shipping.md`: the merge method (its "Merge method" line), required and local checks, CD summary, screens command, bookkeeping files, from version 4, the cloud environment (its "Cloud environment" line) and, from version 5, the Try it values (its "Previews" and "Run a branch" lines);
+- from `shipping.md`: the merge method (its "Merge method" line), required and local checks, CD summary, screens command, bookkeeping files, from version 4, the cloud environment (its "Cloud environment" line), from version 5, the Try it values (its "Previews" and "Run a branch" lines) and, from version 7, the Build environment values (its six lines);
 - for the installed version's *base* (step 4.0), the values its template fills, as its "Versions" rendering rules say: for versions 1 and 2, the mode and, in `command` mode, the cron, prefix, commit email, landing command and setup steps from `ship.yml`, and the landing mode, summary and details from `shipping.md`.
 
 Ask only for values the newer template adds that can't be derived from those (the "Versions" list says which). With none, skip the question round.
@@ -80,6 +81,8 @@ Otherwise, ask the user the open choices in one `AskUserQuestion` round, giving 
 - **Bookkeeping files:** the candidates from step 1.7, as globs. A conflict only in these files is mechanical to resolve.
 - **Cloud environment:** the one `/ship:night-shift` creates builder routines in, from step 1.8, or "none chosen". Recommend the one named like the repository.
 - **Try it:** where previews come from, and the command that runs a branch, from step 1.4's Previews and Run a branch findings. Each can be "none".
+- **Build environment:** what a build needs, as `shipping.md`'s Build environment section explains: **Builds** (`cloud` or `mac`), **Mac builds at once** (a number), **Image** (a container image, or "none"), **Setup** commands that install the project's toolchains, **Check** commands that prove each one works, and **Mac only** local checks a cloud session can't run. Recommend `cloud`, 1, and "none" for the rest unless the user names the project's toolchains. Setup commands run again in every session, so recommend ones that skip what is already installed (`command -v <tool> >/dev/null || <install>`).
+  - Each Mac only command must be one of the local checks, character for character. Refuse any that isn't: name it, and ask again until the user makes it a local check or drops it from Mac only. Write nothing before then.
 
 When step 1.1 planned a Repository group, there is no history to read: don't ask the required checks or bookkeeping files (take step 1.1's defaults), and recommend `merge` as the merge method.
 - **The GitHub repo**, only when step 1.1 found none: its owner (preselect the signed-in user, `gh api user --jq .login`; offer their organisations), name (preselect the folder's name) and visibility (preselect private). Private on a personal account on the free plan: show step 1.1's warning that the gate becomes advisory.
@@ -162,12 +165,17 @@ Work in a branch, through a worktree if the project's docs say so.
    - `CLOUD_ENVIRONMENT`: `` `env_…` (<environment name>) ``, or "none chosen".
    - `TRY_PREVIEWS`: where the project's CD makes previews, in a few words, or "none".
    - `TRY_RUN`: the command that runs a branch, in backticks, with a literal `<branch>` where the branch name goes, or "none".
+   - `BUILDS`: `` `cloud` `` or `` `mac` ``.
+   - `MAC_BUILDS_AT_ONCE`: the number, as a string (`"1"`).
+   - `BUILD_IMAGE`: the image, in backticks, or "none".
+   - `BUILD_SETUP`, `BUILD_CHECK`, `BUILD_MAC_ONLY`: the commands, as lists (`[]` for none).
 
-   A list is formatted for you (each item in backticks; "no CI checks", "none", "- none" when empty). A string goes in as it is, for wording a list can't give.
+   A list is formatted for you (each item in backticks; "no CI checks", "- none" for the bookkeeping files, "none" for the others, when empty). A string goes in as it is, for wording a list can't give.
 2. **Render.** For each of `ship.yml` and `shipping.md`, run `node ${CLAUDE_SKILL_DIR}/scripts/render.mjs ${CLAUDE_SKILL_DIR}/templates/<file> <values.json>`. It prints the file, keeping `ship.yml`'s first line, `# ship.yml version: <n>`, as it is: `/ship:land` and later runs of this skill read it. It exits non-zero, printing nothing, when a placeholder has no value or one is left over; fix the values and run it again.
    - On a fresh install, write the output to `.github/workflows/ship.yml` and `docs/agents/shipping.md`. On an upgrade, it is *theirs* in step 0's merge.
    - On a re-run, keep any section the project has added to `shipping.md`. On an upgrade, step 0's merge does this.
    - Pin any `uses:` in `ship.yml` the way the repo's other workflows do. If they pin to commit SHAs, pin these too (`actions/checkout@<sha> # vX.Y.Z`): a repo that requires SHAs fails the whole workflow at startup over one tag.
+   - Check the Build environment: `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs environment < <shipping.md>` prints the section as it reads it. Its `macOnlyNotLocal` lists the Mac only commands that aren't local checks: with any, refuse as step 2 says, naming each, and write nothing. Each of its `warnings` is a line it couldn't read: fix the value and render again.
    - Done when `ship.yml` parses as YAML (`ruby -ryaml -e 'YAML.load_file(ARGV[0])'` or `python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))'`, whichever exists). If `actionlint` is installed, run it too.
 3. **Settings and `CLAUDE.md`:** edit them in place.
 4. **Commit and open the PR.**
@@ -237,3 +245,6 @@ Each entry also gives what rendering that version needs beyond the current rules
 - **6:** `shipping.md` gains a "Day builds" section holding the two optional lines `/ship:day-shift` reads, `Day shift: ≤<lines> lines, <k> behaviour(s)` and `Day shift builders: <n>`, written with their defaults (≤200 lines, 1 behaviour; 2 builders). `ship.yml` changes only its version line.
   - Rendering: version 5's base renders with the current rules (`scripts/render.mjs`); it has no "Day builds" section. The section has no placeholders: a project changes its limits by editing the two lines, and an upgrade keeps those edits.
   - Nothing to ask. Nothing else changes: no labels, ruleset changes, upgrade steps or user to-dos.
+- **7:** `shipping.md` gains a "Build environment" section: where builds run (`__BUILDS__`, `cloud` or `mac`), how many Mac builds run at once (`__MAC_BUILDS_AT_ONCE__`, default 1), a container image (`__BUILD_IMAGE__`), and the Setup, Check and Mac only commands (`__BUILD_SETUP__`, `__BUILD_CHECK__`, `__BUILD_MAC_ONLY__`, lists). Each Mac only command is one of the local checks. `ship.yml` changes only its version line.
+  - Rendering: version 6's base renders with the current rules (`scripts/render.mjs`); it has no "Build environment" section.
+  - Ask only for the six Build environment values (step 2), with your proposal for each, and check Mac only as step 2 says. No new labels, ruleset changes, upgrade steps or user to-dos.
