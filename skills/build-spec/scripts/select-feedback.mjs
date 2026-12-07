@@ -3,6 +3,10 @@
 //
 //   select-feedback.mjs authors < input.json   the human authors whose permission to look up (JSON list)
 //   select-feedback.mjs select  < input.json   the feedback, as below
+//   select-feedback.mjs decisions < section.md          the PR body's Decisions section, parsed:
+//     {"decisions": [{n, choice, why, alternatives: [{letter, text, tradeoff}], was} | {line}], "numbered": <n>}
+//   select-feedback.mjs render-decisions < entries.json  that list back to the section's markdown (not JSON),
+//     markers and heading included; render -> parse -> render is stable. Odd or old-format text parses to {line}s.
 //
 // input.json, assembled by the caller from GitHub's REST API (or the GitHub MCP tools):
 //   {
@@ -94,15 +98,84 @@ export function selectFeedback(input) {
   };
 }
 
+// The PR body's `build:decisions` section (format: numbered decisions with lettered alternatives).
+const DECISIONS_START = "<!-- build:decisions:start -->";
+const DECISIONS_END = "<!-- build:decisions:end -->";
+const DECISIONS_HEADING = "## Decisions made during the build";
+const NUMBERED = /^- D(\d+): \*\*(.+?)\*\*(?: \(chosen by the owner, was (.+)\))?(?: — (.*))?$/;
+const ALTERNATIVE = /^\s+- ([b-d]): (.+?)(?: — (.*))?$/;
+
+export function parseDecisions(text) {
+  let body = String(text ?? "");
+  const start = body.indexOf(DECISIONS_START);
+  const end = body.indexOf(DECISIONS_END, start + 1);
+  if (start !== -1 && end !== -1) body = body.slice(start + DECISIONS_START.length, end);
+  const entries = [];
+  let last = null;
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, "");
+    if (!line.trim() || /^#{1,6} /.test(line) || line.trim().startsWith("<!--")) continue;
+    let m = line.match(NUMBERED);
+    if (m) {
+      last = { n: Number(m[1]), choice: m[2], why: m[4] ?? null, alternatives: [], was: m[3] ?? null };
+      entries.push(last);
+      continue;
+    }
+    m = line.match(ALTERNATIVE);
+    if (m && last && "n" in last) {
+      last.alternatives.push({ letter: m[1], text: m[2], tradeoff: m[3] ?? null });
+      continue;
+    }
+    if (line.startsWith("- ")) {
+      last = { line: line.slice(2) };
+      entries.push(last);
+    } else if (last && "line" in last) {
+      last.line += " " + line.trim();
+    }
+  }
+  return entries;
+}
+
+export function renderDecisions(entries) {
+  const lines = [DECISIONS_START, DECISIONS_HEADING];
+  for (const e of entries ?? []) {
+    if (e && e.n != null) {
+      let head = `- D${e.n}: **${e.choice}**`;
+      if (e.was) head += ` (chosen by the owner, was ${e.was})`;
+      else if (e.why) head += ` — ${e.why}`;
+      lines.push(head);
+      for (const a of e.alternatives ?? []) lines.push(`  - ${a.letter}: ${a.text}${a.tradeoff ? ` — ${a.tradeoff}` : ""}`);
+    } else if (e && e.line != null) {
+      lines.push(`- ${e.line}`);
+    }
+  }
+  lines.push(DECISIONS_END);
+  return lines.join("\n") + "\n";
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const command = process.argv[2];
-  const run = { authors: authorsToCheck, select: selectFeedback }[command];
+  const decisions = (text) => {
+    const list = parseDecisions(text);
+    return { decisions: list, numbered: list.filter((e) => e.n != null).length };
+  };
+  const renderList = (list) => {
+    if (!Array.isArray(list)) throw new Error("render-decisions expects a JSON list of entries");
+    return renderDecisions(list);
+  };
+  const run = {
+    authors: (text) => authorsToCheck(JSON.parse(text)),
+    select: (text) => selectFeedback(JSON.parse(text)),
+    decisions,
+    "render-decisions": (text) => renderList(JSON.parse(text)),
+  }[command];
   if (!run) {
-    console.error("usage: select-feedback.mjs authors|select < input.json");
+    console.error("usage: select-feedback.mjs authors|select < input.json | decisions < section.md | render-decisions < entries.json");
     process.exit(2);
   }
   try {
-    process.stdout.write(JSON.stringify(run(JSON.parse(readFileSync(0, "utf8"))), null, 2) + "\n");
+    const out = run(readFileSync(0, "utf8"));
+    process.stdout.write(typeof out === "string" ? out : JSON.stringify(out, null, 2) + "\n");
   } catch (error) {
     console.error(`select-feedback: ${error.message}`);
     process.exit(1);
