@@ -271,7 +271,7 @@ Run once per project. It works in an empty folder too: it creates the local repo
 - **`docs/agents/shipping.md`:** the rules, written down for people and for the other skills, including the cloud environment night-shift's builders run in (it lists your environments and asks). The skills read it, and `docs/agents/issue-tracker.md`, from the fetched default branch, never the working tree; without them they use the defaults in `references/project-docs.md` (GitHub issues, the `spec:*` labels, the project's own checks).
 - **Try it:** `shipping.md` records how a branch is tried: where previews come from (the project's own CD, or "none") and the command that runs a branch, with a `<branch>` placeholder (or "none"). Setup proposes both from what it finds (deployments on PRs, a Vercel or Netlify config, a `dev` or `start` script). `/ship:build-spec` fills each build PR's Try it section from them. With no preview deploys, the report says so and suggests turning them on in your CD; setup changes nothing to make them.
 - **Build environment:** `shipping.md` (version 7) says what the project's builds need: where builds run (`cloud` or `mac`), how many Mac builds run at once (default 1), a container image if any, the Setup commands that install its toolchains, the Check commands that prove each one works, and the Mac only checks a cloud session can't run (over 30 GB of disk, a command over 10 minutes, a GUI or hardware, macOS-only tools). Setup asks for them; a Mac only command must be one of the local checks, and setup refuses one that isn't, naming it.
-- **The project's `.claude/settings.json`:** enables the plugin.
+- **The project's `.claude/settings.json`:** enables the plugin, and adds a `SessionStart` hook (keeping every other key and hook) that runs `.claude/hooks/ship-cloud-setup.sh`, a setup script setup-ship commits next to it. In a cloud session (`CLAUDE_CODE_REMOTE=true`) the script pulls the Build environment's Image, if any, and runs its Setup commands, printing any that fail; it always exits 0, and elsewhere it does nothing. It reads `shipping.md` itself, so it works without the plugin installed.
 
 Run it again in a project set up by an older version and it offers an upgrade: it re-renders `ship.yml` and `shipping.md` with the values already installed, keeps your own edits to them, and shows the diff first. Upgrading from version 2 also turns auto-merge off and retires the `conflicts` label. Upgrading from version 3 asks only for the cloud environment. Upgrading from version 4 asks only for the two Try it values. Upgrading from version 6 asks only for the Build environment values.
 
@@ -370,19 +370,9 @@ Shared rules the skills read live in `references/`. `references/untrusted-input.
 
 ### Cloud sessions
 
-Cloud sessions don't install the plugins a repository enables in `.claude/settings.json` (adding a marketplace needs the trust prompt, which they never show). Install from the cloud environment's setup script instead, which runs inside the session's VM:
+Cloud sessions install a project's toolchains from the repo: the `SessionStart` hook `/ship:setup-ship` writes into `.claude/settings.json` runs the committed `.claude/hooks/ship-cloud-setup.sh`, which pulls the Build environment's Image and runs its Setup commands from `docs/agents/shipping.md`. Nothing goes in the cloud environment's setup script. The hook doesn't run in multi-repo sessions; the builder's own environment check covers those.
 
-```sh
-if claude plugin marketplace add grimfeld/skills && claude plugin install ship@grimfeld; then :; else
-  # Fallback: copy the skills and agents in directly.
-  CLONE="$(mktemp -d)/skills" && git clone --depth 1 https://github.com/grimfeld/skills "$CLONE"
-  mkdir -p "$HOME/.claude/skills" "$HOME/.claude/agents"
-  cp -R "$CLONE"/skills/* "$HOME/.claude/skills/"
-  cp "$CLONE"/agents/*.md "$HOME/.claude/agents/"
-fi
-```
-
-The plugin path is not documented for setup scripts yet; the fallback is the copy that worked before. Copied this way, the skill is `/pr-review` and the agent `pr-lens-reviewer`, which pr-review also accepts.
+Cloud sessions don't install the plugins a repository enables in `.claude/settings.json` (adding a marketplace needs the trust prompt, which they never show). The night-shift builders read the skills from a clone of this repository when the plugin isn't installed.
 
 ## Credits
 
