@@ -114,3 +114,56 @@ test("a values file without the Try it values fails on shipping.md", () => {
   assert.match(out.stderr, /no value for __TRY_PREVIEWS__/);
   assert.match(out.stderr, /no value for __TRY_RUN__/);
 });
+
+const V7 = ["BUILDS", "MAC_BUILDS_AT_ONCE", "BUILD_IMAGE", "BUILD_SETUP", "BUILD_CHECK", "BUILD_MAC_ONLY"];
+
+test("the Build environment's command lists are formatted like the local checks", () => {
+  const template = "Setup: __BUILD_SETUP__\nCheck: __BUILD_CHECK__\nMac only: __BUILD_MAC_ONLY__\n";
+  const full = render(templateFile(template), valuesFile({
+    BUILD_SETUP: ["npm ci", "npx cypress install"], BUILD_CHECK: ["npx cypress verify"], BUILD_MAC_ONLY: ["cargo tauri build"],
+  }));
+  assert.equal(full.status, 0, full.stderr);
+  assert.equal(full.stdout, "Setup: `npm ci`, `npx cypress install`\nCheck: `npx cypress verify`\nMac only: `cargo tauri build`\n");
+
+  const empty = render(templateFile(template), valuesFile({ BUILD_SETUP: [], BUILD_CHECK: [], BUILD_MAC_ONLY: [] }));
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal(empty.stdout, "Setup: none\nCheck: none\nMac only: none\n");
+});
+
+test("shipping.md version 7 has the Build environment section, filled from the values", () => {
+  const values = JSON.parse(readFileSync(thisRepo, "utf8"));
+  const out = render(join(templates, "shipping.md"), valuesFile({
+    ...values, BUILDS: "`mac`", MAC_BUILDS_AT_ONCE: "2", BUILD_IMAGE: "`ghcr.io/acme/build:1`",
+    BUILD_SETUP: ["npm ci"], BUILD_CHECK: ["node --version"], BUILD_MAC_ONLY: [],
+  }));
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /\n## Build environment\n/);
+  assert.ok(out.stdout.includes([
+    "- **Builds:** `mac`", "- **Mac builds at once:** 2", "- **Image:** `ghcr.io/acme/build:1`",
+    "- **Setup:** `npm ci`", "- **Check:** `node --version`", "- **Mac only:** none",
+  ].join("\n")));
+});
+
+test("a values file without the version 7 values fails on shipping.md", () => {
+  const values = JSON.parse(readFileSync(thisRepo, "utf8"));
+  for (const key of V7) delete values[key];
+  const out = render(join(templates, "shipping.md"), valuesFile(values));
+  assert.notEqual(out.status, 0);
+  for (const key of V7) assert.match(out.stderr, new RegExp(`no value for __${key}__`));
+});
+
+test("version 6 renders from history as released: version 7 without its Build environment section", () => {
+  const values = JSON.parse(readFileSync(thisRepo, "utf8"));
+  for (const key of V7) delete values[key];
+  const v6 = render(join(templates, "history", "shipping.v6.md"), valuesFile(values));
+  assert.equal(v6.status, 0, v6.stderr);
+  const v7 = readFileSync(join(repo, "docs", "agents", "shipping.md"), "utf8");
+  assert.equal(v6.stdout, v7.replace(/\n## Build environment\n[\s\S]*?(?=\n## )/, ""));
+
+  const yml6 = render(join(templates, "history", "ship.v6.yml"), valuesFile(values));
+  assert.equal(yml6.status, 0, yml6.stderr);
+  const yml7 = readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8");
+  assert.equal(yml6.stdout.split("\n")[0], "# ship.yml version: 6");
+  assert.equal(yml7.split("\n")[0], "# ship.yml version: 7");
+  assert.equal(yml6.stdout.split("\n").slice(1).join("\n"), yml7.split("\n").slice(1).join("\n"));
+});
