@@ -20,6 +20,8 @@ The agent-facing detail (`evidence`, `verification`, `sources`, `confidence`) is
 
 `brief` is what the PR description's review section opens with: what changes, by area, and what is risky. It is written for the person deciding whether to ship, who will not read the diff. Same writing rules as findings: plain words, one item each. A run rewrites it whole.
 
+`decisions` is the number of numbered `D<n>` entries in the PR body's `build:decisions` section (0 or absent when there is none), and the PR section opens with it.
+
 ## Schema
 
 ```json
@@ -36,7 +38,8 @@ The agent-facing detail (`evidence`, `verification`, `sources`, `confidence`) is
     ],
     "risks": ["Migration pocketbase/pb_migrations/1763_places.js adds the places collection."],
     "preview_url": null,
-    "screens": [{ "url": "https://…/hours.png", "caption": "The hours view on a phone" }]
+    "screens": [{ "url": "https://…/hours.png", "caption": "The hours view on a phone" }],
+    "decisions": 3
   },
   "runs": [
     {
