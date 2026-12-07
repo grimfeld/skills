@@ -8,6 +8,11 @@
 //     Prints {lines, behaviours, builders, warnings}. A missing line takes its
 //     default (200 lines, 1 behaviour, 2 builders); a malformed one too, with a warning.
 //
+//   environment < shipping.md
+//     The project's "## Build environment" section (shipping.md version 7), read by
+//     parseBuildEnvironment below. Prints {declared, builds, macBuildsAtOnce, image,
+//     setup, check, macOnly, localChecks, macOnlyNotLocal, warnings}.
+//
 //   classify [--shipping <file>] [--declined <file>] [--today YYYY-MM-DD] [--now <iso>] < specs.json
 //     Sorts spec:ready specs into small (to propose), tonight (left for tonight),
 //     dispatched (a dispatch comment under an hour old: its builder hasn't
@@ -74,6 +79,70 @@ export function section(body = "", heading) {
   if (start < 0) return null;
   const end = lines.findIndex((l, i) => i > start && /^##\s/.test(l));
   return lines.slice(start + 1, end < 0 ? undefined : end).join("\n").trim();
+}
+
+// shipping.md's "## Build environment" section (template version 7): what a build of the
+// project needs. Takes the whole shipping.md, since a Mac only command must be one of the
+// Checks section's local checks ("Run locally before marking a PR ready: `a`, `b`").
+//   declared         whether the section is there; without it, no environment is declared
+//                    and every value is its default.
+//   builds           "cloud" | "mac": where builds run (default cloud).
+//   macBuildsAtOnce  how many Mac builds run at once (default 1).
+//   image            the container image Setup pulls, or null.
+//   setup, check     the commands that install the toolchains, and those that prove each works.
+//   macOnly          the local checks a cloud session can't run.
+//   localChecks      the Checks section's local checks.
+//   macOnlyNotLocal  Mac only commands that aren't local checks (each also warned about).
+// Lines are read only inside the section. A missing line, or "none", takes its default; an
+// unreadable one too, with a warning. Commands are the backticked spans of their line.
+export const ENVIRONMENT_DEFAULTS = Object.freeze({
+  declared: false, builds: "cloud", macBuildsAtOnce: 1, image: null,
+  setup: Object.freeze([]), check: Object.freeze([]), macOnly: Object.freeze([]),
+});
+
+const commands = (value) => [...value.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
+const isNone = (value) => /^(none|-)?\.?$/i.test(value.trim());
+
+function localChecks(shippingMd) {
+  const checks = section(shippingMd, "Checks") ?? "";
+  const line = checks.split("\n").find((l) => /^Run locally before marking a PR ready:/i.test(l.trim()));
+  return line ? commands(line.slice(line.indexOf(":") + 1)) : [];
+}
+
+export function parseBuildEnvironment(shippingMd = "") {
+  const out = { ...ENVIRONMENT_DEFAULTS, setup: [], check: [], macOnly: [], localChecks: localChecks(shippingMd), macOnlyNotLocal: [], warnings: [] };
+  const body = section(shippingMd, "Build environment");
+  if (body === null) return out;
+  out.declared = true;
+  const lists = { setup: "Setup", check: "Check", macOnly: "Mac only" };
+  for (const raw of body.split("\n")) {
+    const m = clean(raw).match(/^(Builds|Mac builds at once|Image|Setup|Check|Mac only):\s*(.*)$/i);
+    if (!m) continue;
+    const [, name, value] = m;
+    const key = name.toLowerCase();
+    const unreadable = (fallback) => out.warnings.push(`unreadable "${name}" line (${clean(raw)}); using ${fallback}`);
+    if (key === "builds") {
+      const where = value.replace(/`/g, "").trim().toLowerCase();
+      if (where === "cloud" || where === "mac") out.builds = where;
+      else unreadable(ENVIRONMENT_DEFAULTS.builds);
+    } else if (key === "mac builds at once") {
+      const n = value.match(/^(\d+)\s*$/);
+      if (n && Number(n[1]) > 0) out.macBuildsAtOnce = Number(n[1]);
+      else unreadable(ENVIRONMENT_DEFAULTS.macBuildsAtOnce);
+    } else if (key === "image") {
+      const [image] = commands(value);
+      if (image) out.image = image;
+      else if (!isNone(value)) unreadable("none");
+    } else {
+      const field = Object.keys(lists).find((k) => lists[k].toLowerCase() === key);
+      const found = commands(value);
+      if (found.length) out[field] = found;
+      else if (!isNone(value)) unreadable("none");
+    }
+  }
+  out.macOnlyNotLocal = out.macOnly.filter((c) => !out.localChecks.includes(c));
+  for (const c of out.macOnlyNotLocal) out.warnings.push(`Mac only command \`${c}\` is not one of the Checks section's local checks`);
+  return out;
 }
 
 // slice's line: **Estimate:** ~<low>–<high> reviewable lines, <k> behaviours (basis: …)
@@ -217,6 +286,8 @@ function main(argv) {
   switch (cmd) {
     case "thresholds":
       return print(parseThresholds(stdin()));
+    case "environment":
+      return print(parseBuildEnvironment(stdin()));
     case "classify": {
       const thresholds = parseThresholds(opts.shipping ? readFileSync(opts.shipping, "utf8") : "");
       const declined = opts.declined ? readDeclined(opts.declined, today) : [];
@@ -231,7 +302,7 @@ function main(argv) {
       throw new Error("declined takes list or add");
     }
     default:
-      throw new Error("usage: day-shift.mjs thresholds|classify|exclusion|declined …");
+      throw new Error("usage: day-shift.mjs thresholds|environment|classify|exclusion|declined …");
   }
 }
 
