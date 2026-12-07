@@ -258,7 +258,7 @@ Unattended, its last step unsubscribes the session from the PRs it opened or rev
 
 In a session without the Agent tool (a subagent), it builds the tickets inline, stops after the checks, and hands the draft PR back: "review pending: run build-spec steps 4–6 from a session with the Agent tool". The caller runs those steps.
 
-`pr-review unattended` never asks: it skips lens syncs, reviews any size, and publishes the page only where the Artifact tool exists. `references/github.md` gives each GitHub call as a REST `gh api` form first, which works in cloud sessions where `gh issue` and `gh pr` (GraphQL) are refused, and the GitHub MCP tool to use where there is no `gh`.
+`pr-review unattended` never asks: it skips lens syncs, reviews any size, publishes the page only where the Artifact tool exists, and marks a finding with options `needs-person` only when its choice is crucial; any other it approves with its recommended option. `references/github.md` gives each GitHub call as a REST `gh api` form first, which works in cloud sessions where `gh issue` and `gh pr` (GraphQL) are refused, and the GitHub MCP tool to use where there is no `gh`.
 
 ### `/ship:setup-ship`
 
