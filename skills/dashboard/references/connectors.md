@@ -57,9 +57,9 @@ Observed 2026-11-23.
 
 Observed 2026-11-23.
 
-- **Arguments:** `{ method: "get_comments", owner, repo, issue_number, perPage: 100 }` (the morning-page link).
+- **Arguments:** `{ method: "get_comments", owner, repo, issue_number, perPage: 100 }` (the morning-page link, and night-shift's status comment on stuck specs and on the specs of PRs to review).
 - **Response:** a bare array of comments, `[]` when there are none.
-- **Each comment:** `{ id, body, html_url, user: { login, ... }, author_association, reactions, created_at, updated_at }`. `author_association` is a string such as `"OWNER"`; `morningPage` trusts a night-shift comment only when it is `OWNER`, `MEMBER` or `COLLABORATOR`.
+- **Each comment:** `{ id, body, html_url, user: { login, ... }, author_association, reactions, created_at, updated_at }`. `author_association` is a string such as `"OWNER"`; `morningPage` and `statusComment` trust a night-shift comment only when it is `OWNER`, `MEMBER` or `COLLABORATOR`.
 
 ### `issue_write`
 
