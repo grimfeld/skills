@@ -97,3 +97,22 @@ test("skillAction enters the single-flight picker gate and leaves it in a finall
   assert.match(body, /finally \{[^}]*choosing\.leave\(key\)[^}]*\}/);
   assert.doesNotMatch(page, /choosingFor/);
 });
+
+test("the built page's scripts parse", () => {
+  const out = join(mkdtempSync(join(tmpdir(), "dashboard-")), "dashboard.html");
+  execFileSync("node", [script, out]);
+  const scripts = [...readFileSync(out, "utf8").matchAll(/<script>([^]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scripts.length, 2);
+  // Both run in one global scope, as the page runs them: a name declared twice fails here.
+  assert.doesNotThrow(() => new Function(scripts.join("\n;\n")));
+});
+
+test("Your move rows make no connector call of their own: Approve is the card's renderLabelAction, under a move- data-key", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Phone:/)?.[0];
+  assert.ok(section, "the Your move section is found");
+  assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce/);
+  assert.match(section, /review: \(row, cardOf\) => renderLabelAction\(\{ \.\.\.row, bucket: [^}]*\}, "move-act"\)/);
+  assert.match(page, /function renderLabelAction\(card, prefix = "act"\)/);
+  assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its card and its row");
+});
