@@ -608,6 +608,65 @@ export function shiftState(read) {
   return snapshot ? { state: "reported", snapshot } : { state: "malformed" };
 }
 
+// The cap in force: the snapshot's cap.now, called day when the hour (the viewer's local hour, 0-23) is
+// inside dayHours [start, end), night otherwise. A range with start > end wraps midnight; start = end is never day.
+export function capInForce(cap, hour) {
+  const [start, end] = cap.dayHours;
+  const day = start <= end ? hour >= start && hour < end : hour >= start || hour < end;
+  return `cap ${cap.now} (${day ? "day" : "night"})`;
+}
+
+// Everything the Shift panel shows for a valid snapshot (validSnapshot's), at now; hour: the viewer's
+// local hour, for the cap. Text only: the page writes it with textContent. url: the spec's issue, only
+// when repo is a plain owner/name (else null, and the page shows it as text). Tones: null, "warn", "bad".
+// A recovery has no tone: its outcome is free text, and nothing in the snapshot says it went well.
+export const SHIFT_STALE = 30 * 60e3; // a last pass older than this shows red
+const TOKEN_SOON = 7 * DAY;
+const BUILD_STATE = { running: "running", stalled: "stalled", limit: "at the limit" };
+const specUrl = (repo, spec) => (normaliseRepo(repo) === repo ? `https://github.com/${repo}/issues/${spec}` : null);
+const clock = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+
+function tokenHealth({ ok, expiresAt }, now) {
+  if (!ok) return { text: "token problem", tone: "bad" };
+  const left = expiresAt === null ? Infinity : Date.parse(expiresAt) - now;
+  if (left <= 0) return { text: "token expired", tone: "bad" };
+  if (left <= TOKEN_SOON) return { text: `token expires in ${Math.ceil(left / DAY)} d`, tone: "warn" };
+  return { text: "token OK", tone: null };
+}
+
+export function shiftView(snapshot, now, hour = new Date(now).getHours()) {
+  const passAge = now - Date.parse(snapshot.passAt);
+  const next = nextPassMinutes(snapshot, now);
+  const { unreachable } = snapshot.token;
+  return {
+    pass: { at: snapshot.passAt, age: `${ago(passAge)} ago`, stale: passAge > SHIFT_STALE, next: next ? `next in ${next} min` : "next pass due" },
+    cap: capInForce(snapshot.cap, hour),
+    token: tokenHealth(snapshot.token, now),
+    unreachable: unreachable.length ? { text: `${plural(unreachable.length, "repo")} unreachable`, repos: unreachable } : null,
+    builds: snapshot.builds.map((b) => ({
+      repo: b.repo, spec: b.spec, url: specUrl(b.repo, b.spec), title: b.title, host: b.host,
+      elapsed: ago(now - Date.parse(b.startedAt)),
+      state: b.state === "limit" && b.resumesAt ? `${BUILD_STATE.limit}, until ${clock(Date.parse(b.resumesAt))}` : BUILD_STATE[b.state],
+      tone: b.state === "running" ? null : "warn",
+    })),
+    recoveries: [...snapshot.recoveries].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map((r) => ({
+      repo: r.repo, spec: r.spec, url: specUrl(r.repo, r.spec), cause: r.cause, action: r.action, outcome: r.outcome,
+      age: `${ago(now - Date.parse(r.at))} ago`,
+    })),
+  };
+}
+
+// Minutes until the snapshot's next pass, rounded up; 0 once it is due.
+export const nextPassMinutes = (snapshot, now) => Math.max(0, Math.ceil((Date.parse(snapshot.nextPassAt) - now) / 60e3));
+
+// The main column with nothing to do. building: open spec:building specs across the shown projects;
+// snapshot: a valid one, or null (then as before the shift reported).
+export function clearText(building, snapshot, now) {
+  if (!snapshot) return `Nothing needs you. ${building} building.`;
+  const min = nextPassMinutes(snapshot, now);
+  return `Nothing needs you. ${building} building, ${min ? `next pass in ${min} min` : "next pass due"}.`;
+}
+
 // ---- Actions: Approve (the label step /ship:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,
 // which starts /ship:land itself.
 

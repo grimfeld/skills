@@ -1259,3 +1259,98 @@ test("shiftState: loading, not reported (no database, no document, a read error)
   const snap = SNAPSHOT();
   assert.deepEqual(shiftState({ exists: true, data: snap }), { state: "reported", snapshot: snap });
 });
+
+// ---- The Shift panel's contents (#373): what a valid snapshot shows, and the empty main column.
+import { nextPassMinutes, clearText, capInForce, shiftView } from "./board.mjs";
+
+test("nextPassMinutes: minutes to the next pass, rounded up, never negative", () => {
+  const at = (ms) => ({ nextPassAt: new Date(NOW + ms).toISOString() });
+  assert.equal(nextPassMinutes(at(6 * 60e3), NOW), 6);
+  assert.equal(nextPassMinutes(at(5 * 60e3 + 1000), NOW), 6);
+  assert.equal(nextPassMinutes(at(30e3), NOW), 1);
+  assert.equal(nextPassMinutes(at(0), NOW), 0);
+  assert.equal(nextPassMinutes(at(-20 * 60e3), NOW), 0);
+});
+
+test("clearText: the empty main column, with the next pass when there is a snapshot", () => {
+  const next = (min) => ({ ...SNAPSHOT(), nextPassAt: new Date(NOW + min * 60e3).toISOString() });
+  assert.equal(clearText(2, null, NOW), "Nothing needs you. 2 building.");
+  assert.equal(clearText(0, next(6), NOW), "Nothing needs you. 0 building, next pass in 6 min.");
+  assert.equal(clearText(3, next(1), NOW), "Nothing needs you. 3 building, next pass in 1 min.");
+  assert.equal(clearText(1, next(-3), NOW), "Nothing needs you. 1 building, next pass due.");
+});
+
+test("capInForce: cap.now, called day inside dayHours [start, end) and night outside; a range may wrap midnight", () => {
+  const cap = { now: 2, day: 2, night: 4, dayHours: [8, 20] };
+  assert.equal(capInForce(cap, 8), "cap 2 (day)");
+  assert.equal(capInForce(cap, 19), "cap 2 (day)");
+  assert.equal(capInForce({ ...cap, now: 4 }, 20), "cap 4 (night)");
+  assert.equal(capInForce({ ...cap, now: 4 }, 3), "cap 4 (night)");
+  const wraps = { now: 1, day: 1, night: 3, dayHours: [22, 6] };
+  assert.equal(capInForce(wraps, 23), "cap 1 (day)");
+  assert.equal(capInForce(wraps, 5), "cap 1 (day)");
+  assert.equal(capInForce(wraps, 12), "cap 1 (night)");
+  assert.equal(capInForce({ ...cap, dayHours: [0, 24] }, 0), "cap 2 (day)");
+  assert.equal(capInForce({ ...cap, now: 0, dayHours: [9, 9] }, 9), "cap 0 (night)");
+});
+
+test("shiftView: the last pass, its age (stale over 30 min), the next pass, the cap in force", () => {
+  const view = shiftView(SNAPSHOT(), NOW, 12);
+  assert.deepEqual(view.pass, { at: hoursAgo(0.1), age: "6 min ago", stale: false, next: "next in 6 min" });
+  assert.equal(view.cap, "cap 1 (day)");
+  assert.equal(shiftView(SNAPSHOT(), NOW, 22).cap, "cap 1 (night)");
+  const minsAgo = (m) => new Date(NOW - m * 60e3).toISOString();
+  assert.equal(shiftView(changed("passAt", minsAgo(30)), NOW, 12).pass.stale, false);
+  assert.deepEqual(shiftView(changed("passAt", minsAgo(31)), NOW, 12).pass, { at: minsAgo(31), age: "31 min ago", stale: true, next: "next in 6 min" });
+  assert.equal(shiftView(changed("passAt", hoursAgo(5)), NOW, 12).pass.age, "5 h ago");
+  assert.equal(shiftView(changed("nextPassAt", minsAgo(2)), NOW, 12).pass.next, "next pass due");
+});
+
+test("shiftView: token health, and the repos the token can't reach", () => {
+  const token = (patch) => shiftView(changed("token", { ok: true, expiresAt: null, unreachable: [], ...patch }), NOW, 12);
+  const inDays = (d) => new Date(NOW + d * 24 * 3600e3).toISOString();
+  assert.deepEqual(token({}).token, { text: "token OK", tone: null });
+  assert.deepEqual(token({ expiresAt: inDays(30) }).token, { text: "token OK", tone: null });
+  assert.deepEqual(token({ expiresAt: inDays(7) }).token, { text: "token expires in 7 d", tone: "warn" });
+  assert.deepEqual(token({ expiresAt: inDays(2.5) }).token, { text: "token expires in 3 d", tone: "warn" });
+  assert.deepEqual(token({ expiresAt: inDays(0.1) }).token, { text: "token expires in 1 d", tone: "warn" });
+  assert.deepEqual(token({ expiresAt: inDays(-1) }).token, { text: "token expired", tone: "bad" });
+  assert.deepEqual(token({ ok: false, expiresAt: inDays(30) }).token, { text: "token problem", tone: "bad" });
+  assert.equal(token({}).unreachable, null);
+  assert.deepEqual(token({ unreachable: ["acme/old"] }).unreachable, { text: "1 repo unreachable", repos: ["acme/old"] });
+  assert.deepEqual(token({ unreachable: ["acme/old", "acme/gone"] }).unreachable, { text: "2 repos unreachable", repos: ["acme/old", "acme/gone"] });
+});
+
+test("shiftView: each running build, with its link, host, elapsed time and state", () => {
+  const resumes = new Date(2026, 10, 23, 14, 5).toISOString(); // 14:05 local, whatever the zone
+  const snap = changed("builds", [
+    { repo: "acme/app", spec: 21, title: "Builders decide", host: "mac", startedAt: hoursAgo(1), state: "running" },
+    { repo: "acme/web", spec: 5, title: "Pricing table", host: "cloud", startedAt: hoursAgo(0.5), state: "stalled" },
+    { repo: "acme/web", spec: 6, title: "Footer", host: "cloud", startedAt: hoursAgo(3), state: "limit", resumesAt: resumes },
+    { repo: "not a repo", spec: 9, title: "Odd", host: "cloud", startedAt: hoursAgo(50), state: "limit", resumesAt: null },
+  ]);
+  assert.deepEqual(shiftView(snap, NOW, 12).builds, [
+    { repo: "acme/app", spec: 21, url: "https://github.com/acme/app/issues/21", title: "Builders decide", host: "mac", elapsed: "1 h", state: "running", tone: null },
+    { repo: "acme/web", spec: 5, url: "https://github.com/acme/web/issues/5", title: "Pricing table", host: "cloud", elapsed: "30 min", state: "stalled", tone: "warn" },
+    { repo: "acme/web", spec: 6, url: "https://github.com/acme/web/issues/6", title: "Footer", host: "cloud", elapsed: "3 h", state: "at the limit, until 14:05", tone: "warn" },
+    { repo: "not a repo", spec: 9, url: null, title: "Odd", host: "cloud", elapsed: "2 d", state: "at the limit", tone: "warn" },
+  ]);
+  // Only a plain owner/name links: a URL or a path in repo stays text.
+  for (const repo of ["https://github.com/acme/app", "acme/app/issues", "javascript:alert(1)//a/b"]) {
+    assert.equal(shiftView(changed("builds.0.repo", repo), NOW, 12).builds[0].url, null, repo);
+  }
+});
+
+test("shiftView: the last 7 days' recoveries, newest first, cause → action → outcome", () => {
+  const snap = changed("recoveries", [
+    { repo: "acme/app", spec: 7, at: hoursAgo(30), cause: "crashed", action: "redispatched", outcome: "ready" },
+    { repo: "acme/web", spec: 8, at: hoursAgo(2), cause: "stalled 2 h", action: "restarted", outcome: "building" },
+    { repo: "bad repo", spec: 9, at: hoursAgo(100), cause: "c", action: "a", outcome: "o" },
+  ]);
+  assert.deepEqual(shiftView(snap, NOW, 12).recoveries, [
+    { repo: "acme/web", spec: 8, url: "https://github.com/acme/web/issues/8", cause: "stalled 2 h", action: "restarted", outcome: "building", age: "2 h ago" },
+    { repo: "acme/app", spec: 7, url: "https://github.com/acme/app/issues/7", cause: "crashed", action: "redispatched", outcome: "ready", age: "30 h ago" },
+    { repo: "bad repo", spec: 9, url: null, cause: "c", action: "a", outcome: "o", age: "4 d ago" },
+  ]);
+  assert.deepEqual(shiftView(changed("recoveries", []), NOW, 12).recoveries, []);
+});
