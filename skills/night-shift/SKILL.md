@@ -90,13 +90,16 @@ Builds run on a fixed **pool** of routines, reused every night: `ship-builder-<r
    - the model
    - `allowed_tools`: `Bash`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Skill`, `Agent`, `ToolSearch`, `WebFetch`
    - `enabled: false`, so it never fires on its own
-   - `enabled_plugins: ["ship@grimfeld"]` and `extra_marketplaces` pointing at `grimfeld/skills`. If the API refuses these fields, drop them: the environment's setup script installs the plugin instead.
+   - no MCP connections, and no `enabled_plugins` or `extra_marketplaces`: builders get ship from the owner's claude.ai account plugins (README, Cloud sessions), and a builder needs no connector.
 
    Then create it with `RemoteTrigger` `create`, using a `run_once_at` an hour ahead (the API requires one schedule) and `enabled: false`.
-3. **Give each session its prompt and start it.**
+3. **Check each routine** before giving it a session: each one just created, and each reused one from the pool. `RemoteTrigger` `get` it (in the subagent of step 1, or one like it, returning only these fields) and look for MCP connections and for the `enabled_plugins` or `extra_marketplaces` fields.
+   - **Clean:** go on.
+   - **It has any:** `RemoteTrigger` `update` it to remove them, then `get` it again. Still there: don't start that routine tonight. Tell the user which routine, what it still carries, and that its specs stay `spec:ready`; give its session to a clean routine if the pool has one free, else leave those specs for another night.
+4. **Give each session its prompt and start it.**
    - Update the routine's `job_config.ccr.events` with tonight's prompt, built from `templates/builder-prompt.md` in `${CLAUDE_SKILL_DIR}`, with a fresh event `uuid`. `{{SPECS}}` is the session's specs (`#12 #15`), `{{BUGS}}` its bugs, each with its command (`#<n>: /ship:fix-me #<n> unattended [base=spec/<m>-…]`), and `{{BUG_NUMBERS}}` the bugs' numbers alone (`#20 #21`), for the token count. Check each `base=` branch against `^[A-Za-z0-9._][A-Za-z0-9._/-]*$` before writing it in. Drop the template's specs paragraph in a bugs-only session, and its bugs paragraph when there are none. For an adjust session, `{{SPECS}}` is `#<pr> adjust` and `{{SPEC}}` its spec's `#<n>`; for a build, `{{SPEC}}` is the same as `{{SPECS}}`. `{{RESUME}}` is empty, or ` resume` for a session that finishes stuck specs' open PRs instead of building them again.
    - Start it with `RemoteTrigger` `run`. One routine runs one session.
-4. **Check each session is still running.** After `run` for the last session, wait once, about two minutes, in one blocking call (not repeated sleeps). Then, for every session started tonight, call `RemoteTrigger` `list_runs` for its run's status and `get_run_log` for its log. A session has **ended** when `list_runs` shows its run finished or its log ends with the session's final result; read both, since either alone may show a run without saying its session is gone.
+5. **Check each session is still running.** After `run` for the last session, wait once, about two minutes, in one blocking call (not repeated sleeps). Then, for every session started tonight, call `RemoteTrigger` `list_runs` for its run's status and `get_run_log` for its log. A session has **ended** when `list_runs` shows its run finished or its log ends with the session's final result; read both, since either alone may show a run without saying its session is gone.
    - **Still running:** comment on each of its specs and bugs (an adjust's spec too):
 
      ```
