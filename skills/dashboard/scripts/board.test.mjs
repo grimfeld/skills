@@ -1642,3 +1642,207 @@ test("pipeline: a spec waiting on open specs notes each, linked in its repo; a c
     [21, []],
   ]);
 });
+
+// ---- Review row evidence (#309): what a Review row shows to judge the PR.
+import { reviewEvidence } from "./board.mjs";
+import { renderDecisions } from "../../build-spec/scripts/select-feedback.mjs";
+
+// A build PR's body as build-spec and pr-review write it: Try it, then Decisions, then the review.
+const DECISIONS = `<!-- build:decisions:start -->
+## Decisions made during the build
+
+- D1: **Count from the PR body** — the status comment can lag.
+  - b: the status comment only — simpler, but stale after an adjust
+- D2: **Escape every string** (chosen by the owner, was raw text) — bodies are untrusted.
+- Resumed from step 4.
+<!-- build:decisions:end -->`;
+const TRY_IT = (manual = "needed (a new screen)") => `<!-- build:try-it:start -->
+## Try it
+- **Run this branch:** \`npm run dev\`
+- **Manual testing:** ${manual}
+
+1. Open the page. The Review row shows its evidence.
+<!-- build:try-it:end -->`;
+const SCREENS = (lines) => REVIEW.replace("### Risks", `### Screens\n\n${lines.join("\n")}\n\n### Risks`);
+const buildBody = (...parts) => parts.join("\n\n");
+const evidencePr = (body, opts = {}) => ({ ...reviewPr(37, ["pr-reviewed"], opts), body });
+const status = (decisions) => statusComment([nightShift({ status: "ready", pr: 37, reason: "", decisions }, 6)]);
+
+test("reviewEvidence: the decision count is the PR body's numbered D<n> lines, not the status comment's", () => {
+  const ev = reviewEvidence("acme/app", evidencePr(buildBody(TRY_IT(), DECISIONS, REVIEW)), status(5), null);
+  assert.equal(ev.decisions, 2);
+});
+
+test("reviewEvidence: without numbered decisions, the status comment's count; without either, none", () => {
+  const unnumbered = "<!-- build:decisions:start -->\n## Decisions made during the build\n\n- Chose X over Y.\n<!-- build:decisions:end -->";
+  assert.equal(reviewEvidence("acme/app", evidencePr(buildBody(unnumbered, REVIEW)), status(3), null).decisions, 3);
+  assert.equal(reviewEvidence("acme/app", evidencePr(REVIEW), status(3), null).decisions, 3);
+  assert.equal(reviewEvidence("acme/app", evidencePr(REVIEW), null, null).decisions, null);
+});
+
+test("reviewEvidence: media is the review's Screens: a GIF or the MP4 link is a demo, shots alone are screens", () => {
+  const shot = "![Open the page](https://github.com/acme/app/raw/ship-media/pr-37/1.png)  \n_Open the page_";
+  const gif = "![Try it steps 1–2 in one run](https://github.com/acme/app/raw/ship-media/pr-37/demo.gif)";
+  const mp4 = "[Full video (MP4)](https://github.com/acme/app/raw/ship-media/pr-37/demo.mp4)";
+  const media = (body) => reviewEvidence("acme/app", evidencePr(body), null, null).media;
+  assert.equal(media(SCREENS([shot])), "screens");
+  assert.equal(media(SCREENS([shot, gif])), "demo");
+  assert.equal(media(SCREENS([shot, mp4])), "demo");
+});
+
+test("reviewEvidence: no Screens, or no review at all, is no media; a GIF outside the review doesn't count", () => {
+  const media = (body) => reviewEvidence("acme/app", evidencePr(body), null, null).media;
+  assert.equal(media(REVIEW), "none");
+  assert.equal(media("Closes #7\n\n![x](https://example.com/a.gif)"), "none");
+});
+
+test("reviewEvidence: manual testing is the Try it section's 'Manual testing: needed' line", () => {
+  const manual = (body) => reviewEvidence("acme/app", evidencePr(body), null, null).manualTesting;
+  assert.equal(manual(buildBody(TRY_IT("needed (a new screen)"), REVIEW)), true);
+  assert.equal(manual(buildBody(TRY_IT("needed"), REVIEW)), true);
+  assert.equal(manual(buildBody(TRY_IT("not needed"), REVIEW)), false);
+  assert.equal(manual(buildBody("- **Manual testing:** needed", REVIEW)), false, "outside Try it");
+  assert.equal(manual(REVIEW), false);
+});
+
+test("reviewEvidence: the try command when the snapshot lists a prepared copy of this PR, else none", () => {
+  const snap = validSnapshot(SNAPSHOT());
+  const body = buildBody(TRY_IT(), REVIEW);
+  assert.equal(reviewEvidence("acme/app", evidencePr(body), null, snap).tryCommand, "/ship:shift try acme/app#37");
+  assert.equal(reviewEvidence("Acme/App", evidencePr(body, { headRepo: "Acme/App" }), null, snap).tryCommand, "/ship:shift try Acme/App#37", "repo case ignored");
+  assert.equal(reviewEvidence("acme/api", evidencePr(body, { headRepo: "acme/api" }), null, snap).tryCommand, null, "another repo's copy");
+  assert.equal(reviewEvidence("acme/app", { ...evidencePr(body), number: 38 }, null, snap).tryCommand, null, "another PR's copy");
+  assert.equal(reviewEvidence("acme/app", evidencePr(body), null, null).tryCommand, null, "no snapshot");
+});
+
+test("reviewEvidence: a fork's PR shows nothing from its body; the status comment and snapshot still count", () => {
+  const body = buildBody(TRY_IT(), DECISIONS, SCREENS(["![d](https://x.example/demo.gif)"]));
+  const ev = reviewEvidence("acme/app", evidencePr(body, { headRepo: "evil/app" }), status(4), validSnapshot(SNAPSHOT()));
+  assert.deepEqual([ev.decisions, ev.media, ev.manualTesting, ev.tryIt], [4, "none", false, false]);
+  assert.deepEqual(ev.links, { decisions: null, tryIt: null, review: null });
+});
+
+test("reviewEvidence: counts the decisions build-spec's renderDecisions writes", () => {
+  const section = renderDecisions([
+    { n: 1, choice: "Count from the PR body", why: "the status comment can lag", alternatives: [{ letter: "b", text: "the status comment only", tradeoff: "stale after an adjust" }] },
+    { n: 2, choice: "Escape every string", was: "raw text", alternatives: [] },
+    { line: "Resumed from step 4." },
+  ]);
+  const ev = reviewEvidence("acme/app", evidencePr(buildBody(TRY_IT(), section.trimEnd(), REVIEW)), status(5), null);
+  assert.equal(ev.decisions, 2);
+});
+
+test("reviewEvidence: links to the PR's Decisions and Try it headings, and to the Full report", () => {
+  const ev = reviewEvidence("acme/app", evidencePr(buildBody(TRY_IT(), DECISIONS, REVIEW)), null, null);
+  assert.deepEqual(ev.links, {
+    decisions: "https://github.com/acme/app/pull/37#decisions-made-during-the-build",
+    tryIt: "https://github.com/acme/app/pull/37#try-it",
+    review: "https://claude.ai/artifact/49w8qQ97Gh5XNtkCBgHKev",
+  });
+});
+
+test("reviewEvidence: without a Full report the review link is its heading on the PR; a missing section has no link", () => {
+  const noReport = REVIEW.replace(/\[Full report\]\([^)]*\)/, "");
+  assert.deepEqual(reviewEvidence("acme/app", evidencePr(noReport), null, null).links,
+    { decisions: null, tryIt: null, review: "https://github.com/acme/app/pull/37#review" });
+  assert.deepEqual(reviewEvidence("acme/app", evidencePr("Closes #7"), null, null).links, { decisions: null, tryIt: null, review: null });
+});
+
+test("a Review row carries its evidence and reads 'Review: N decisions, try it, then approve'", () => {
+  const body = buildBody(TRY_IT(), DECISIONS, SCREENS(["![d](https://x.example/demo.gif)"]));
+  const comments = { 7: [nightShift({ status: "ready", pr: 37, reason: "", decisions: 9 }, 6)] };
+  const [row] = yourMove("acme/app", [], [evidencePr(body)], {}, comments, NOW, SNAPSHOT());
+  assert.equal(row.what, "Review: 2 decisions, try it, then approve");
+  assert.equal(row.decisions, 2);
+  assert.deepEqual([row.evidence.media, row.evidence.manualTesting, row.evidence.tryCommand], ["demo", true, "/ship:shift try acme/app#37"]);
+  assert.equal(row.action, "approve");
+});
+
+test("a Review row without a Try it section or a count says what it can", () => {
+  const [plain] = yourMove("acme/app", [], [evidencePr(buildBody(TRY_IT(), REVIEW))], {}, {}, NOW);
+  assert.equal(plain.what, "Review: try it, then approve");
+  assert.deepEqual([plain.evidence.media, plain.evidence.tryCommand], ["none", null]);
+  const [bare] = yourMove("acme/app", [], [evidencePr(REVIEW)], {}, {}, NOW);
+  assert.equal(bare.what, "Review, then approve");
+});
+
+test("parseReview: the 'N decisions made' line render_pr writes above the verdict isn't the verdict", () => {
+  const body = "<!-- pr-review:start -->\n## Review\n\n**3 decisions made**, see Decisions\n\n**Approve.** nothing blocking\n<!-- pr-review:end -->";
+  assert.deepEqual([parseReview(body).verdict, parseReview(body).tone, parseReview(body).line], ["Approve", "good", "Approve. nothing blocking"]);
+});
+
+// ---- Approve selected (#309): checkboxes on Review rows, approved one at a time.
+import { selectableReviews, approveQueue, approveSummary, settleApprove, prKey } from "./board.mjs";
+
+const move = (number, action, { group = "review", project = "acme/app" } = {}) => ({ group, project, number, action });
+
+test("selectableReviews: two or more Review rows Approve can run on each get a checkbox, keyed like the PR's action", () => {
+  const rows = [move(1, "approve"), move(2, "review-first"), move(3, "approve", { project: "acme/api" }), move(4, "approve", { group: "decide" })];
+  assert.deepEqual(selectableReviews(rows), ["pr:acme/app#1", "pr:acme/api#3"]);
+});
+
+test("selectableReviews: one approvable Review row, or none, gets no checkbox", () => {
+  assert.deepEqual(selectableReviews([move(1, "approve"), move(2, "review-first"), move(3, "unapprove")]), []);
+  assert.deepEqual(selectableReviews([]), []);
+  assert.deepEqual(selectableReviews(undefined), []);
+});
+
+test("approveQueue: the selected rows still selectable, in the order shown; one gone or no longer approvable is left out", () => {
+  const rows = [move(5, "approve"), move(6, "approve"), move(7, "review-first"), move(8, "approve")];
+  const selected = new Set(["pr:acme/app#8", "pr:acme/app#5", "pr:acme/app#7", "pr:acme/app#9"]);
+  assert.deepEqual(approveQueue(selected, rows).map((r) => r.number), [5, 8]);
+  assert.deepEqual(approveQueue(new Set(), rows), []);
+  // One approvable row left: nothing is selectable, so nothing runs.
+  assert.deepEqual(approveQueue(new Set(["pr:acme/app#5"]), [move(5, "approve"), move(7, "review-first")]), []);
+});
+
+test("approveSummary: every PR approved (or already) says how many; the selection empties", () => {
+  const s = approveSummary([
+    { key: "pr:acme/app#5", number: 5, status: "done", text: "Approved" },
+    { key: "pr:acme/app#8", number: 8, status: "done", text: "Already approved" },
+  ]);
+  assert.deepEqual(s, { ok: true, text: "Approved 2 of 2", errors: [], keep: [] });
+});
+
+test("approveSummary: a failed or refused Approve is listed with its error, and only those stay selected", () => {
+  const s = approveSummary([
+    { key: "pr:acme/app#5", number: 5, status: "done", text: "Approved" },
+    { key: "pr:acme/app#6", number: 6, status: "error", text: "#6 changed since the page loaded: refreshing" },
+    { key: "pr:acme/api#8", number: 8, status: "error", text: "GitHub refused: no" },
+  ]);
+  assert.deepEqual(s, { ok: false, text: "Approved 1 of 3", errors: ["#6: #6 changed since the page loaded: refreshing", "#8: GitHub refused: no"],
+    keep: ["pr:acme/app#6", "pr:acme/api#8"] });
+});
+
+test("approveSummary: a PR with no outcome (its Approve was already running) counts as not approved and stays selected", () => {
+  const s = approveSummary([{ key: "pr:acme/app#5", number: 5, status: "running", text: undefined }]);
+  assert.deepEqual(s, { ok: false, text: "Approved 0 of 1", errors: ["#5: still approving: try again once it's done"], keep: ["pr:acme/app#5"] });
+});
+
+test("approveSummary: a PR with no action state at all counts as not approved, with no outcome, and stays selected", () => {
+  const s = approveSummary([{ key: "pr:acme/app#5", number: 5, status: undefined, text: undefined }]);
+  assert.deepEqual(s, { ok: false, text: "Approved 0 of 1", errors: ["#5: no outcome: try again"], keep: ["pr:acme/app#5"] });
+});
+
+test("prKey: a PR's action key, shared by its Approve, its checkbox and Approve selected", () => {
+  assert.equal(prKey({ project: "acme/app", number: 5 }), "pr:acme/app#5");
+  assert.deepEqual(selectableReviews([move(5, "approve"), move(6, "approve")]), [prKey(move(5)), prKey(move(6))]);
+});
+
+test("settleApprove: with checkboxes still offered, the selection and the last outcome stay", () => {
+  const selected = new Set(["pr:acme/app#5"]);
+  const outcome = { status: "error", text: "Approved 0 of 1", errors: ["#5: no"] };
+  assert.deepEqual(settleApprove(selected, new Set(["pr:acme/app#5", "pr:acme/app#6"]), outcome), { selected, outcome });
+});
+
+test("settleApprove: with no checkbox offered, the selection empties and a failed run's outcome goes", () => {
+  const selected = new Set(["pr:acme/app#5"]);
+  const error = { status: "error", text: "Approved 0 of 1", errors: ["#5: no"] };
+  assert.deepEqual(settleApprove(selected, new Set(), error), { selected: new Set(), outcome: null });
+  // A success stays for its minute (renderMoves expires it); a run in progress is left alone.
+  const done = { status: "done", text: "Approved 2 of 2", errors: [], at: 1 };
+  assert.deepEqual(settleApprove(selected, new Set(), done), { selected: new Set(), outcome: done });
+  const running = { status: "running", text: "Approving 1 of 2…", errors: [] };
+  assert.deepEqual(settleApprove(selected, new Set(), running), { selected, outcome: running });
+  assert.deepEqual(settleApprove(selected, new Set(), null), { selected: new Set(), outcome: null });
+});
