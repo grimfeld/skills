@@ -28,16 +28,27 @@ function templateFile(text) {
 }
 
 // This repo upgrades through /ship:setup-ship like any other, after the PR that bumps the
-// template lands: its files are checked against the template of the version they declare.
-const installedVersion = () =>
-  Number(/^# ship\.yml version: (\d+)/.exec(readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8"))?.[1]);
-const currentVersion = () => Number(/^# ship\.yml version: (\d+)/.exec(readFileSync(join(templates, "ship.yml"), "utf8"))[1]);
+// template lands: its files are checked against the template of the version they declare, which
+// is the current version or the one before it, never older.
+const versionOf = (file) => {
+  const m = /^# ship\.yml version: (\d+)/m.exec(readFileSync(file, "utf8"));
+  assert.ok(m, `${file} has no "# ship.yml version: <n>" line`);
+  return Number(m[1]);
+};
+const installedVersion = () => versionOf(join(repo, ".github", "workflows", "ship.yml"));
+const currentVersion = () => versionOf(join(templates, "ship.yml"));
 const installedTemplate = (file) => {
   const v = installedVersion();
   if (v === currentVersion()) return join(templates, file);
   const [name, ext] = file.split(".");
   return join(templates, "history", `${name}.v${v}.${ext}`);
 };
+
+test("this repo is at the template's current version or the one before it", () => {
+  const [installed, current] = [installedVersion(), currentVersion()];
+  assert.ok(installed === current || installed === current - 1,
+    `.github/workflows/ship.yml is at version ${installed}, the template at ${current}: run /ship:setup-ship to upgrade it`);
+});
 
 test("this repo's ship.yml is its installed version's template rendered with this repo's values", () => {
   const out = render(installedTemplate("ship.yml"), thisRepo);
