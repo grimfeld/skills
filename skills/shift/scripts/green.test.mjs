@@ -400,3 +400,15 @@ test("green plan: fix jobs started today count toward the daily cap, even with n
   const other = [{ action: "fix", head: SHA("7"), started_at: "2026-12-07T23:00:00Z" }, { action: "merge", head: SHA("9"), started_at: "2026-12-08T05:00:00Z" }];
   assert.deepEqual(greenPlan(input, { jobs: [deadJob({ head: SHA("9"), starts: other })], alive: () => false, env: { SHIP_HOME: "/h" } }).start.map((s) => s.pr), [8]);
 });
+
+// --- a re-run the pass requested but never recorded (F6)
+
+test("green red: a failed check whose workflow run is past its first attempt was re-run already, comment or not", () => {
+  // The pass stopped between the re-run request and its comment: no second re-run, a fix round.
+  const c = redChoice(redOf(7, [ckRun("check", { conclusion: "failure", attempt: 2 })]));
+  assert.deepEqual([c.action, c.why], ["fix", "red"]);
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "failure", attempt: 1 })])).action, "rerun");
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "failure", attempt: "2" })])).action, "rerun");
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "cancelled", attempt: 3 })])).why, "not-code");
+  assert.equal(redChoice(redOf(7, [ckRun("check", { status: "in_progress", conclusion: null, attempt: 2 })])).why, "checks-running");
+});

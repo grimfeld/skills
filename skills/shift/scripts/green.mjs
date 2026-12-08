@@ -8,7 +8,7 @@
 //     merge|rerun|fix|none, why, reason}, with the failing `checks` ([{name, id, run}]) for rerun and
 //     fix, and the workflow `runs` for rerun. pr: {number, state, draft, head (branch), sha, headRepo,
 //     base, labels, mergeableState, behindBy, checks: [{id, name, status, conclusion, completed_at,
-//     app, run}], shift: [{marker (a shift comment's first line), created_at, author_association}]}.
+//     app, run, attempt (its workflow run's run_attempt)}], shift: [{marker (a shift comment's first line), created_at, author_association}]}.
 //     now (an ISO time, default the clock) sets the UTC day of the fix-round cap. `ship` and
 //     `changes-requested` are always none.
 //
@@ -161,13 +161,13 @@ function endedSilently(job, pr, action, defaultSha, alive) {
 // `gate` and `dependabot` jobs. `run` is the GitHub Actions workflow run (from details_url), or null.
 function prChecks(pr) {
   return (Array.isArray(pr.checks) ? pr.checks : []).filter((c) => isObject(c) && typeof c.name === "string" && !SHIP_CHECKS.has(c.name))
-    .map((c) => ({ ...c, run: /^\d{1,20}$/.test(String(c.run ?? "")) ? Number(c.run) : null, id: Number.isInteger(c.id) ? c.id : null }));
+    .map((c) => ({ ...c, run: /^\d{1,20}$/.test(String(c.run ?? "")) ? Number(c.run) : null, id: Number.isInteger(c.id) ? c.id : null, attempt: Number.isInteger(c.attempt) ? c.attempt : 1 }));
 }
 
 // The PR-green choice for one PR of `repo`. pr: {number, state, draft, head (branch), sha,
 // headRepo, base (its base branch), labels, mergeableState (GitHub's mergeable_state), behindBy
 // (the compare API's behind_by, default...head, or null), checks (its check runs, as prChecks reads
-// them), shift (its shift comments, as greenNotes reads)}; defaultBranch and defaultSha: the default
+// them, a failed one with its workflow run's `attempt`), shift (its shift comments, as greenNotes reads)}; defaultBranch and defaultSha: the default
 // branch's name and tip; now: the time, for the daily fix-round cap.
 // → {action: "merge"|"rerun"|"fix"|"none", why, reason}, and for rerun and fix the failing
 // `checks` ([{name, id, run}]), for rerun the workflow `runs` to re-run.
@@ -213,11 +213,14 @@ function checksChoice(pr, notes, now, fixStarts) {
   const atHead = notes.filter((n) => n.head === pr.sha);
   const rerunOf = (c) => atHead.filter((n) => n.green === "rerun" && (n.checks ?? []).includes(checkName(c.name))).at(-1);
   const out = (c) => ({ name: c.name, id: c.id, run: c.run });
-  const fresh = actions.filter((c) => !rerunOf(c));
+  // A workflow run past its first attempt was re-run already: by the pass, even one that stopped
+  // before its comment, or by a person. Its latest check run is the re-run's.
+  const retried = (c) => c.attempt > 1;
+  const fresh = actions.filter((c) => !rerunOf(c) && !retried(c));
   if (fresh.length) {
     return { action: "rerun", why: "failed", reason: `${names(fresh)} failed: re-run once, in case it is flaky`, checks: fresh.map(out), runs: [...new Set(fresh.map((c) => c.run))] };
   }
-  if (actions.some((c) => !(String(c.completed_at ?? "") > rerunOf(c).at))) return none("rerun-pending", "the shift re-ran its failed checks and they haven't reported since: the next pass looks again");
+  if (actions.some((c) => !retried(c) && !(String(c.completed_at ?? "") > rerunOf(c).at))) return none("rerun-pending", "the shift re-ran its failed checks and they haven't reported since: the next pass looks again");
   const red = actions.filter((c) => c.conclusion === "failure");
   if (!red.length) return none("not-code", `${names(actions)} ended ${[...new Set(actions.map((c) => c.conclusion))].join(", ")} again after a re-run: not a code failure, so the owner's to look at`);
   const stop = atHead.filter((n) => n.green === "fix" && n.status === "stopped").at(-1);
