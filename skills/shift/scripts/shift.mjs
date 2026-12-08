@@ -121,6 +121,7 @@ import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } fro
 import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { DEFAULT_CONFIG, INTERVAL, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { STARTS, readNotified, refuseWhileFailing } from "./notify.mjs";
 import { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom } from "./log.mjs";
 
 // The config and repo helpers live in config.mjs, which copies.mjs shares; they are part of this
@@ -647,6 +648,13 @@ function pidFlag(cmd, rest) {
 
 function main(argv) {
   const [cmd, ...rest] = argv;
+  // A command that starts something refuses while the token fails (notify.mjs's STARTS), as the
+  // plans that would name it are held.
+  if (STARTS.includes(cmd)) refuseWhileFailing(cmd, readNotified());
+  return route(cmd, rest);
+}
+
+function route(cmd, rest) {
   switch (cmd) {
     case "config":
       return print({ file: shiftDirs().config, ...readConfig() });
@@ -714,7 +722,8 @@ function main(argv) {
     case "recover":
       // recover.mjs never imports this script: the slots left after this pass's dispatch, and the
       // usage-limit reset, are handed over.
-      return import("./recover.mjs").then((recover) => recover.main([cmd, ...rest], {
+      return Promise.all([import("./recover.mjs"), import("./notify.mjs")]).then(([recover, notify]) => recover.main([cmd, ...rest], {
+        hold: (plan) => notify.holdForToken(plan, notify.readNotified()),
         slots: ({ repos }, lines, now) => {
           const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo)]));
           const p = passPlan({ repos: repos.map((r) => ({ ...r, issues: r.issues ?? [] })) }, { config: readConfig(), lines, now, records });

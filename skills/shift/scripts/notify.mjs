@@ -63,12 +63,20 @@ export function tokenPlan(notified, check, now = new Date()) {
 }
 
 // A plan with nothing started while the token fails: queue's dispatch and relaunch, green-plan's
-// start and rerun, copies' prepare and refresh emptied, and `token` naming the failure.
+// start and rerun, copies' prepare and refresh, recover's recoveries emptied, and `token` naming
+// the failure.
 export function holdForToken(plan, notified) {
   if (!tokenFailing(notified)) return plan;
   const held = { ...plan };
-  for (const k of ["dispatch", "relaunch", "start", "rerun", "prepare", "refresh"]) if (Array.isArray(held[k])) held[k] = [];
+  for (const k of ["dispatch", "relaunch", "start", "rerun", "prepare", "refresh", "recover"]) if (Array.isArray(held[k])) held[k] = [];
   return { ...held, token: notified.token.state };
+}
+
+// The commands that start something on their own (a session, a message into one, a green job, a
+// copy's preparer): shift.mjs refuses them while the token fails, whatever the plan said.
+export const STARTS = Object.freeze(["start-cloud", "follow-up", "green-start", "prepare-copy"]);
+export function refuseWhileFailing(cmd, notified) {
+  if (STARTS.includes(cmd) && tokenFailing(notified)) throw new Error(`the shift's token is ${notified.token.state}: ${cmd} starts nothing until it works`);
 }
 
 // --- crucial decisions waiting

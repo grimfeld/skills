@@ -196,3 +196,26 @@ test("cli: `notify` notifies each crucial decision once", () => {
   assert.equal(first.waiting, 1);
   assert.deepEqual(JSON.parse(run(["notify"], home, pass).stdout).sent, []);
 });
+
+test("cli: while the token fails, shift.mjs refuses every start: start-cloud, follow-up, green-start, prepare-copy, and recover acts on nothing", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
+  assert.equal(run(["token", "--missing"], home).status, 0);
+  for (const args of [
+    ["start-cloud", "--repo", "acme/app", "--spec", "7"],
+    ["follow-up", "--session", "cse_1", "--message", "nudge"],
+    ["green-start", "--repo", "acme/app", "--pr", "4", "--branch", "spec/7-x", "--head", "a".repeat(40), "--action", "merge"],
+    ["prepare-copy", "--repo", "acme/app", "--pr", "4"],
+  ]) {
+    const r = run(args, home, "", { SHIP_CLAUDE: "/bin/false" });
+    assert.equal(r.status, 1, args[0]);
+    assert.match(r.stderr, /token is missing: .* starts nothing/, args[0]);
+  }
+  // A cloud build quiet for 5 hours would get a nudge; held, none.
+  const at = new Date(Date.now() - 300 * 60_000).toISOString();
+  const issue = { number: 7, labels: [{ name: "spec:building" }], created_at: at, comments: [{ body: `<!-- night-shift ${JSON.stringify({ status: "dispatched", shift: "shift", host: "cloud", session: "cse_1" })} -->\nx`, created_at: at, author_association: "OWNER" }] };
+  const r = run(["recover"], home, JSON.stringify({ repos: [{ repo: "acme/app", issues: [issue], stuck: [], prs: [] }] }));
+  assert.equal(r.status, 0, r.stderr);
+  const plan = JSON.parse(r.stdout);
+  assert.deepEqual(plan.recover, []);
+  assert.equal(plan.token, "missing");
+});

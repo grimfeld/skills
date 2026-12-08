@@ -371,8 +371,9 @@ function readDependency(repo, number) {
 }
 
 // ctx, from shift.mjs (this script never imports it): slots(input, lines, now) → {free, limitReset},
-// the build slots left after this pass's dispatch and the usage-limit reset still ahead.
-export function main(argv, { slots = () => ({ free: 0, limitReset: null }) } = {}) {
+// the build slots left after this pass's dispatch and the usage-limit reset still ahead; hold(plan),
+// the plan with nothing to carry out while the token fails.
+export function main(argv, { slots = () => ({ free: 0, limitReset: null }), hold = (plan) => plan } = {}) {
   const [cmd, ...rest] = argv;
   const now = new Date();
   switch (cmd) {
@@ -385,7 +386,7 @@ export function main(argv, { slots = () => ({ free: 0, limitReset: null }) } = {
       const opts = { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {}, free, limitReset };
       const deps = {};
       for (const d of dependencyReads(input, opts)) (deps[d.repo] ??= {})[d.number] = readDependency(d.repo, d.number);
-      return print({ now: now.toISOString(), free, limitReset, ...recoveryPlan(input, { ...opts, deps }) });
+      return print(hold({ now: now.toISOString(), free, limitReset, ...recoveryPlan(input, { ...opts, deps }) }));
     }
     case "recovered": {
       const done = stdinJson();
