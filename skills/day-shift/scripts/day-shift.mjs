@@ -95,10 +95,15 @@ export function section(body = "", heading) {
 //   macOnlyNotLocal  Mac only commands that aren't local checks (each also warned about).
 // Lines are read only inside the section. A missing line, or "none", takes its default; an
 // unreadable one too, with a warning. Commands are the backticked spans of their line.
-export const ENVIRONMENT_DEFAULTS = Object.freeze({
-  declared: false, builds: "cloud", macBuildsAtOnce: 1, image: null,
-  setup: Object.freeze([]), check: Object.freeze([]), macOnly: Object.freeze([]),
-});
+// The lists (setup, check, macOnly) default to empty.
+export const ENVIRONMENT_DEFAULTS = Object.freeze({ declared: false, builds: "cloud", macBuildsAtOnce: 1, image: null });
+
+// A Build environment line: an optional bullet, the label with optional bold around it or its
+// colon, then the value as written (so a "**" inside a command stays). The committed
+// cloud-setup.sh reads Image and Setup with the same grammar.
+const ENVIRONMENT_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?(Builds|Mac builds at once|Image|Setup|Check|Mac only)(?:\*\*)?:(?:\*\*)?\s*(.*?)\s*$/i;
+// The list lines, by lowercased label: the field each fills.
+const ENVIRONMENT_LISTS = { setup: "setup", check: "check", "mac only": "macOnly" };
 
 const commands = (value) => [...value.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
 const isNone = (value) => /^(none|-)?\.?$/i.test(value.trim());
@@ -114,13 +119,12 @@ export function parseBuildEnvironment(shippingMd = "") {
   const body = section(shippingMd, "Build environment");
   if (body === null) return out;
   out.declared = true;
-  const lists = { setup: "Setup", check: "Check", macOnly: "Mac only" };
   for (const raw of body.split("\n")) {
-    const m = clean(raw).match(/^(Builds|Mac builds at once|Image|Setup|Check|Mac only):\s*(.*)$/i);
+    const m = raw.match(ENVIRONMENT_LINE);
     if (!m) continue;
     const [, name, value] = m;
     const key = name.toLowerCase();
-    const unreadable = (fallback) => out.warnings.push(`unreadable "${name}" line (${clean(raw)}); using ${fallback}`);
+    const unreadable = (fallback) => out.warnings.push(`unreadable "${name}" line (${raw.trim()}); using ${fallback}`);
     if (key === "builds") {
       const where = value.replace(/`/g, "").trim().toLowerCase();
       if (where === "cloud" || where === "mac") out.builds = where;
@@ -134,9 +138,8 @@ export function parseBuildEnvironment(shippingMd = "") {
       if (image) out.image = image;
       else if (!isNone(value)) unreadable("none");
     } else {
-      const field = Object.keys(lists).find((k) => lists[k].toLowerCase() === key);
       const found = commands(value);
-      if (found.length) out[field] = found;
+      if (found.length) out[ENVIRONMENT_LISTS[key]] = found;
       else if (!isNone(value)) unreadable("none");
     }
   }

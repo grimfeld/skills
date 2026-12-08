@@ -77,7 +77,7 @@ test("environment: a full section, as the template writes it", () => {
 
 test("environment: none values and missing lines take the defaults, without a warning", () => {
   const out = parseBuildEnvironment(checks("npm test") + environment("**Image:** none", "**Setup:** none", "**Mac only:** none"));
-  assert.deepEqual(out, { ...ENVIRONMENT_DEFAULTS, declared: true, localChecks: ["npm test"], macOnlyNotLocal: [], warnings: [] });
+  assert.deepEqual(out, { ...ENVIRONMENT_DEFAULTS, declared: true, setup: [], check: [], macOnly: [], localChecks: ["npm test"], macOnlyNotLocal: [], warnings: [] });
   assert.equal(out.builds, "cloud");
   assert.equal(out.macBuildsAtOnce, 1);
   assert.equal(out.image, null);
@@ -98,6 +98,15 @@ test("environment: a Mac only command not among the local checks is reported", (
   assert.deepEqual(out.macOnly, ["npm test", "cargo tauri build"]);
   assert.deepEqual(out.macOnlyNotLocal, ["cargo tauri build"]);
   assert.match(out.warnings.join("\n"), /cargo tauri build/);
+});
+
+test("environment: a ** glob inside a command is kept whole", () => {
+  const glob = 'npx prettier --check "**/*.md"';
+  const out = parseBuildEnvironment(checks(glob) + environment(`**Mac only:** \`${glob}\``, `**Setup:** \`ls **/*.rs\``));
+  assert.deepEqual(out.macOnly, [glob]);
+  assert.deepEqual(out.macOnlyNotLocal, []);
+  assert.deepEqual(out.setup, ["ls **/*.rs"]);
+  assert.deepEqual(out.warnings, []);
 });
 
 test("environment: unreadable lines take the defaults, with a warning each", () => {
