@@ -65,9 +65,10 @@ test("playwright in package.json proposes its browsers' install", () => {
 const PLAYWRIGHT = { setup: ["npm ci", "npx playwright install --with-deps"], check: ["node --version", "npx playwright --version"] };
 // A project with UI that doesn't depend on Playwright gets the pinned commands.
 const PINNED = { setup: ["npm ci", "npx --yes playwright@1.63.0 install --with-deps"], check: ["node --version", "npx --yes playwright@1.63.0 --version"] };
-// A project with a web UI also gets ffmpeg, to record demo videos of interaction steps.
+// A project with a web UI also gets ffmpeg, to record demo videos of interaction steps: a Setup line
+// only, since a failing Check stops the whole build and a missing ffmpeg never blocks one.
 const FFMPEG_SETUP = "command -v ffmpeg >/dev/null || (apt-get update && apt-get install -y ffmpeg)";
-const WEB = { setup: [...PINNED.setup, FFMPEG_SETUP], check: [...PINNED.check, "ffmpeg -version"] };
+const WEB = { setup: [...PINNED.setup, FFMPEG_SETUP], check: PINNED.check };
 
 test("a project with UI proposes Playwright, to capture its screens", () => {
   for (const name of ["react", "vue", "svelte", "next", "@angular/core", "vite", "lit"]) {
@@ -75,13 +76,14 @@ test("a project with UI proposes Playwright, to capture its screens", () => {
     assert.deepEqual(proposal, { ...NONE, ...WEB }, name);
     assert.ok(reasons.some((r) => r.startsWith(`\`${name}\` in package.json (a project with UI)`) && r.includes("capture its screens")), reasons.join("\n"));
     assert.ok(reasons.some((r) => r.startsWith(`\`${name}\` in package.json (a project with UI)`) && r.includes("ffmpeg, to record demo videos")), reasons.join("\n"));
+    assert.ok(!proposal.check.some((c) => c.includes("ffmpeg")), `${name}: ffmpeg is never a Check line`);
   }
 });
 
 test("a project with UI that already has Playwright gets one Playwright proposal", () => {
   const { reasons, ...proposal } = propose({ "package.json": pkg({ react: "^18" }, { "@playwright/test": "^1" }), "package-lock.json": "{}" });
   assert.deepEqual(proposal, {
-    ...NONE, setup: [...PLAYWRIGHT.setup, FFMPEG_SETUP], check: [...PLAYWRIGHT.check, "ffmpeg -version"],
+    ...NONE, setup: [...PLAYWRIGHT.setup, FFMPEG_SETUP], check: PLAYWRIGHT.check,
   });
   assert.equal(reasons.filter((r) => r.includes("playwright install")).length, 1, reasons.join("\n"));
 });

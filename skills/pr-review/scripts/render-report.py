@@ -239,7 +239,9 @@ def render_pr(view) -> str:
         # kind: image (default, also for unknown values) and gif render inline; video becomes a link, after them.
         videos = [sc for sc in brief["screens"] if sc.get("kind") == "video"]
         inline_screens = [sc for sc in brief["screens"] if sc.get("kind") != "video"]
-        caption = lambda sc: f"  \n_{sc['caption']}_" if sc.get("caption") else ""
+        def caption(sc):
+            return f"  \n_{sc['caption']}_" if sc.get("caption") else ""
+
         out += [f"![{sc.get('caption', '')}]({sc['url']})" + caption(sc) for sc in inline_screens]
         out += [f"[Full video (MP4)]({sc['url']})" + caption(sc) for sc in videos] + [""]
 

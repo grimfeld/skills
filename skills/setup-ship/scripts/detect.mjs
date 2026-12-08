@@ -18,8 +18,9 @@
 //                                       `npx --yes playwright@<version> install --with-deps`; check `npx --yes playwright@<version> --version`.
 //                                       A UI_PACKAGES package in package.json, or a Tauri app with a package.json
 //   a UI_PACKAGES package in package.json -> also ffmpeg, to record demo videos of interaction steps (not for a
-//                                       Tauri-only app: desktop apps get no media): `command -v ffmpeg >/dev/null ||
-//                                       (apt-get update && apt-get install -y ffmpeg)`; check `ffmpeg -version`
+//                                       Tauri-only app: desktop apps get no media): Setup `command -v ffmpeg >/dev/null ||
+//                                       (apt-get update && apt-get install -y ffmpeg)` and no Check, since a failing
+//                                       Check stops the whole build and a missing ffmpeg never blocks one
 //   a devcontainer, else a Dockerfile -> Image: the devcontainer's image, or the (final stage's) base image, when it is an image name
 //   a Tauri config or dependency     -> Mac only: the package.json script running `tauri build`, else `cargo tauri build`
 //   a desktop GUI crate (no Tauri)   -> Mac only: `cargo build --release`
@@ -167,8 +168,9 @@ export function detect(dir) {
         [`npx --yes playwright@${PLAYWRIGHT_VERSION} --version`], " (Playwright, pinned, to capture its screens)");
     }
   }
-  // A web UI only (a Tauri-only desktop app gets no media): ffmpeg, to record demo videos.
-  if (ui) add(`\`${ui}\` in package.json (a project with UI)`, [FFMPEG], ["ffmpeg -version"], " (ffmpeg, to record demo videos of interaction steps)");
+  // A web UI only (a Tauri-only desktop app gets no media): ffmpeg, to record demo videos. Setup
+  // only, no Check: a failing Check stops the whole build, and a missing ffmpeg never blocks one.
+  if (ui) add(`\`${ui}\` in package.json (a project with UI)`, [FFMPEG], [], " (ffmpeg, to record demo videos of interaction steps; no Check, since a missing ffmpeg never blocks a build)");
 
   // Image: a devcontainer says what the project develops in; else the Dockerfile's base.
   const docker = read(dir, "Dockerfile");
