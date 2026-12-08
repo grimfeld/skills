@@ -16,7 +16,13 @@
 //   classify [--shipping <file>] [--declined <file>] [--today YYYY-MM-DD] [--now <iso>] < specs.json
 //     Sorts spec:ready specs into small (to propose), tonight (left for tonight),
 //     dispatched (a dispatch comment under an hour old: its builder hasn't
-//     relabelled it yet) and declined (said no to today).
+//     relabelled it yet) and declined (said no to today). A dispatch followed by an
+//     `environment` status has ended: that build stopped at its environment check.
+//
+//   builds [--today YYYY-MM-DD] < specs.json
+//     The builds a new session takes over: [{number, title, dispatched_at}] for each
+//     spec whose in-flight dispatch (its latest, unless an `environment` status came
+//     after it) is a day one made today.
 //
 //   exclusion --side day|night [--since <iso>] < specs.json
 //     Whether the other shift is building. Prints {blocked, reason, specs}.
@@ -168,7 +174,9 @@ export function sizeSaysSmall(body) {
   return /\bsmall\b/i.test(size) && /\b(one|1|single|a)\s+(small\s+)?PR\b/i.test(size);
 }
 
-export function dispatches(issue) {
+// The night-shift status comments by someone with write access, oldest first:
+// [{status, shift, created_at}].
+function statuses(issue) {
   const out = [];
   for (const c of issue.comments ?? []) {
     if (!TRUSTED_AUTHORS.has(c.author_association)) continue;
@@ -176,13 +184,24 @@ export function dispatches(issue) {
     if (!m) continue;
     let json;
     try { json = JSON.parse(m[1]); } catch { continue; }
-    if (json.status !== "dispatched") continue;
-    out.push({ shift: json.shift === "day" ? "day" : "night", created_at: c.created_at });
+    out.push({ status: json.status, shift: json.shift === "day" ? "day" : "night", created_at: c.created_at });
   }
   return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
 
+export const dispatches = (issue) =>
+  statuses(issue).filter((s) => s.status === "dispatched").map(({ shift, created_at }) => ({ shift, created_at }));
+
 export const latestDispatch = (issue) => dispatches(issue).at(-1) ?? null;
+
+// The latest dispatch, unless an `environment` status came after it: that build
+// stopped at its environment check, and the spec is back to spec:ready.
+export function inFlightDispatch(issue) {
+  const all = statuses(issue);
+  const i = all.findLastIndex((s) => s.status === "dispatched");
+  if (i < 0 || all.slice(i + 1).some((s) => s.status === "environment")) return null;
+  return { shift: all[i].shift, created_at: all[i].created_at };
+}
 const labelsOf = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
 
 export function classify(specs, thresholds = DEFAULTS, { declined = [], now = new Date().toISOString() } = {}) {
@@ -190,7 +209,7 @@ export function classify(specs, thresholds = DEFAULTS, { declined = [], now = ne
   for (const spec of specs) {
     if (!labelsOf(spec).includes("spec:ready")) continue;
     const row = { number: spec.number, title: spec.title ?? "" };
-    const last = latestDispatch(spec);
+    const last = inFlightDispatch(spec);
     if (last && Date.parse(now) - Date.parse(last.created_at) < PENDING_DISPATCH_MS) {
       out.dispatched.push(row);
       continue;
@@ -238,6 +257,20 @@ export function exclusion(specs, side, { since } = {}) {
     return { blocked: true, reason: "tonight's evening run has dispatched", specs: dispatchedToday };
   }
   return { blocked: false, reason: "", specs: [] };
+}
+
+// The builds a new day-shift session takes over: every spec whose in-flight dispatch
+// (inFlightDispatch) is a day one made on `today` (local date). A build that ended at
+// its environment check has no in-flight dispatch, so it isn't reported again.
+export function dayBuilds(specs, today = localDate()) {
+  const out = [];
+  for (const spec of specs) {
+    const d = inFlightDispatch(spec);
+    if (d?.shift === "day" && localDate(new Date(d.created_at)) === today) {
+      out.push({ number: spec.number, title: spec.title ?? "", dispatched_at: d.created_at });
+    }
+  }
+  return out;
 }
 
 export function readDeclined(file, today) {
@@ -299,6 +332,8 @@ function main(argv) {
       const declined = opts.declined ? readDeclined(opts.declined, today) : [];
       return print({ thresholds, ...classify(JSON.parse(stdin()), thresholds, { declined, now: opts.now }) });
     }
+    case "builds":
+      return print(dayBuilds(JSON.parse(stdin()), today));
     case "exclusion":
       return print(exclusion(JSON.parse(stdin()), opts.side, { since: opts.since ?? localMorning() }));
     case "declined": {
@@ -308,7 +343,7 @@ function main(argv) {
       throw new Error("declined takes list or add");
     }
     default:
-      throw new Error("usage: day-shift.mjs thresholds|environment|classify|exclusion|declined …");
+      throw new Error("usage: day-shift.mjs thresholds|environment|classify|builds|exclusion|declined …");
   }
 }
 

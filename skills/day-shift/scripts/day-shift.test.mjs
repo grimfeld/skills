@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, dayBuilds, readDeclined, addDeclined, localDate, localMorning, DEFAULTS } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -192,6 +192,38 @@ test("classify: only spec:ready specs; a fresh dispatch counts as dispatched, an
   ], DEFAULTS, { now });
   assert.deepEqual(out.dispatched.map((s) => s.number), [11]);
   assert.deepEqual(out.small.map((s) => s.number), [12]);
+});
+
+test("classify: a dispatch that ended in an environment failure isn't in flight", () => {
+  const body = sliced("~50–80 reviewable lines, 1 behaviour");
+  const environment = (created_at, author_association = "OWNER") => ({
+    body: '<!-- night-shift {"status":"environment","host":"cloud","pr":null,"reason":"node: node --version failed","output":"x","decisions":0,"rounds":0} -->\nnight-shift: environment failure',
+    created_at, author_association,
+  });
+  const out = classify([
+    spec(13, ["spec:ready"], body, [dispatch("day", "2026-11-24T11:30:00Z"), environment("2026-11-24T11:34:00Z")]),
+    spec(14, ["spec:ready"], body, [environment("2026-11-24T09:00:00Z"), dispatch("day", "2026-11-24T11:30:00Z")]),
+    spec(15, ["spec:ready"], body, [dispatch("day", "2026-11-24T11:30:00Z"), environment("2026-11-24T11:34:00Z", "NONE")]),
+  ], DEFAULTS, { now });
+  assert.deepEqual(out.small.map((s) => s.number), [13]); // ended: proposed again
+  assert.deepEqual(out.dispatched.map((s) => s.number), [14, 15]); // a newer dispatch, or a forged status, keeps it in flight
+});
+
+test("dayBuilds: a new session adopts specs whose in-flight dispatch is a day one made today", () => {
+  const environment = (created_at, author_association = "OWNER") => ({
+    body: '<!-- night-shift {"status":"environment","mode":"build","host":"cloud","pr":null,"reason":"node: node --version failed","output":"x","decisions":0,"rounds":0} -->\nnight-shift: environment failure',
+    created_at, author_association,
+  });
+  const today = localDate(new Date("2026-11-24T12:00:00Z"));
+  const specs = [
+    spec(40, ["spec:building"], "", [dispatch("day", "2026-11-24T12:00:00Z")]),
+    spec(41, ["spec:ready"], "", [dispatch("day", "2026-11-24T12:00:00Z"), environment("2026-11-24T12:04:00Z")]),
+    spec(42, ["spec:building"], "", [dispatch("night", "2026-11-24T12:00:00Z")]),
+    spec(43, ["spec:building"], "", [dispatch("day", "2026-11-20T12:00:00Z")]),
+    spec(44, ["spec:stuck"], "", [dispatch("day", "2026-11-24T12:00:00Z"), environment("2026-11-24T12:04:00Z", "NONE")]),
+  ];
+  assert.deepEqual(dayBuilds(specs, today).map((s) => s.number), [40, 44]);
+  assert.deepEqual(run(["builds", "--today", today], JSON.stringify(specs)).map((s) => s.number), [40, 44]);
 });
 
 test("classify: a declined spec is set aside, not proposed", () => {
