@@ -1,7 +1,7 @@
 // node --test skills/dashboard/scripts/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toCards, counts, ago, BUCKETS, normaliseRepo, mergeProjects, sortBucket, LANDED_WINDOW, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, skillFor, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
+import { toCards, ago, normaliseRepo, mergeProjects, LANDED_WINDOW, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, skillFor, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW - h * 3600e3).toISOString();
@@ -139,11 +139,6 @@ test("an item matching several rules appears once, in the earliest bucket", () =
   ]);
 });
 
-test("counts gives every bucket, zero included", () => {
-  const cards = toCards("acme/app", [issue(1, ["spec:draft"]), issue(2, ["spec:stuck"]), issue(3, ["spec:ready"])], [], {}, NOW);
-  assert.deepEqual(counts(cards), { "needs-you": 2, ready: 1, "in-flight": 0, landed: 0 });
-});
-
 test("ago reads in minutes, then hours up to two days, then days", () => {
   assert.deepEqual([ago(20 * 60e3), ago(31 * 3600e3), ago(47.5 * 3600e3), ago(50 * 3600e3), ago(-5)], ["20 min", "31 h", "47 h", "2 d", "1 min"]);
 });
@@ -162,10 +157,6 @@ test("a merged PR has landed, even with pr-reviewed and ship still on", () => {
   assert.deepEqual(pick(toCards("acme/app", [], prs, {}, NOW)), [[62, "pr", "landed", "merged"]]);
 });
 
-test("each bucket carries the colour tone the page styles it with", () => {
-  assert.deepEqual(BUCKETS.map((b) => [b.id, b.tone]), [["needs-you", "needs"], ["ready", "ready"], ["in-flight", "flight"], ["landed", "landed"]]);
-});
-
 test("normaliseRepo turns a pasted repo into owner/name, and rejects anything else", () => {
   assert.deepEqual(
     ["https://github.com/o/r.git/", "  acme/app ", "github.com/acme/app", "acme/my.repo-2", "acme", "a/b/c", "acme/ap p", "", "https://gitlab.com/o/r", null].map(normaliseRepo),
@@ -176,13 +167,6 @@ test("normaliseRepo turns a pasted repo into owner/name, and rejects anything el
 test("mergeProjects keeps each repo once, ignoring case, in first-seen order and spelling", () => {
   assert.deepEqual(mergeProjects(["Acme/App", "acme/api"], ["acme/app", "zed/x", "ACME/API"]), ["Acme/App", "acme/api", "zed/x"]);
   assert.deepEqual(mergeProjects(undefined, ["a/b"]), ["a/b"]);
-});
-
-test("within a bucket, what has waited longest comes first; Landed shows the newest first", () => {
-  const cards = [{ n: 1, since: hoursAgo(5) }, { n: 2, since: hoursAgo(50) }, { n: 3, since: hoursAgo(1) }];
-  assert.deepEqual(sortBucket(cards, "needs-you").map((c) => c.n), [2, 1, 3]);
-  assert.deepEqual(sortBucket(cards, "landed").map((c) => c.n), [3, 1, 2]);
-  assert.deepEqual(cards.map((c) => c.n), [1, 2, 3], "the input is left alone");
 });
 
 test("Landed covers the last 7 days", () => {
@@ -1573,4 +1557,122 @@ test("choiceOf: the form's choice as answerDoc takes it", () => {
 test("answerWriteError: a database the page can't reach says DB_UNREACHABLE", () => {
   assert.equal(DB_UNREACHABLE, "This page can't reach its database: reload it, then answer again.");
   for (const code of ["not_granted", "capability_disabled", "capability_removed", "revoked"]) assert.equal(answerWriteError({ code }), DB_UNREACHABLE, code);
+});
+
+// ---- Pipeline panels (#301, ticket #370): the rail's Specs and PRs stage lists.
+
+import { pipeline, joinPipelines, PIPELINE } from "./board.mjs";
+
+const stageOf = (p, panel) => Object.fromEntries(Object.entries(p[panel]).map(([id, items]) => [id, items.map((i) => i.number)]));
+const ownPr = (number, labels, { head = `branch-${number}`, ...opts } = {}) => ({ ...pr(number, labels, opts), head: ref(head) });
+
+test("PIPELINE names each panel's stages in order, with their tones", () => {
+  assert.deepEqual(PIPELINE.specs.map((s) => [s.id, s.title, s.tone]), [
+    ["draft", "Draft", "draft"], ["stuck", "Stuck", "stuck"], ["ready", "Ready", "ready"],
+    ["building", "Building", "flight"], ["inReview", "In review", "review"], ["landed", "Landed 7 d", "landed"],
+  ]);
+  assert.deepEqual(PIPELINE.prs.map((s) => [s.id, s.title, s.tone]), [
+    ["toReview", "To review", "review"], ["approved", "Approved", "landed"], ["adjusting", "Being adjusted", "ready"], ["blocked", "Blocked", "warn"],
+  ]);
+});
+
+test("pipeline: each spec label is its stage; designs waiting are open design:ready issues; other issues are in none", () => {
+  const issues = [
+    issue(1, ["spec:draft"]), issue(2, ["spec:stuck"]), issue(3, ["spec:ready"]), issue(4, ["spec:building"]), issue(5, ["spec:in-review"]),
+    issue(6, ["design:ready"]), issue(7, ["bug"]), issue(8, ["spec:ready"], { state: "CLOSED", updated: hoursAgo(5) }),
+    issue(9, ["design:ready"], { state: "CLOSED" }), issue(10, [{ name: "spec:draft" }]),
+  ];
+  const p = pipeline("acme/app", issues, [], {}, NOW);
+  assert.deepEqual(stageOf(p, "specs"), { draft: [1, 10], stuck: [2], ready: [3], building: [4], inReview: [5], landed: [8] });
+  assert.deepEqual(p.designs.map((d) => d.number), [6]);
+  assert.deepEqual(p.specs.ready[0], { project: "acme/app", number: 3, title: "Issue 3", url: "https://github.com/acme/app/issues/3", since: hoursAgo(2), notes: [] });
+});
+
+test("pipeline: a spec with two stage labels is in one stage, the one needing the owner first", () => {
+  const p = pipeline("acme/app", [issue(1, ["spec:ready", "spec:stuck"])], [], {}, NOW);
+  assert.deepEqual(stageOf(p, "specs"), { draft: [], stuck: [1], ready: [], building: [], inReview: [], landed: [] });
+});
+
+test("pipeline: Landed holds specs closed in the last 7 days (closing updates them), newest first", () => {
+  const closed = (n, h) => issue(n, ["spec:in-review"], { state: "CLOSED", updated: hoursAgo(h) });
+  const p = pipeline("acme/app", [closed(1, 24 * 7 + 1), closed(2, 24 * 7 - 1), closed(3, 1), issue(4, ["bug"], { state: "CLOSED", updated: hoursAgo(1) })], [], {}, NOW);
+  assert.deepEqual(p.specs.landed.map((i) => i.number), [3, 2]);
+});
+
+test("pipeline: stages list what has waited longest first", () => {
+  const p = pipeline("acme/app", [issue(1, ["spec:ready"], { updated: hoursAgo(1) }), issue(2, ["spec:ready"], { updated: hoursAgo(9) })], [], {}, NOW);
+  assert.deepEqual(p.specs.ready.map((i) => i.number), [2, 1]);
+});
+
+test("pipeline: a builder's draft PR is no PR stage item, only a note on its spec", () => {
+  const prs = [ownPr(40, [], { draft: true, head: "spec/4-thing" })];
+  const p = pipeline("acme/app", [issue(4, ["spec:building"])], prs, {}, NOW);
+  assert.deepEqual(stageOf(p, "prs"), { toReview: [], approved: [], adjusting: [], blocked: [] });
+  assert.deepEqual(p.specs.building[0].notes, [{ text: "draft PR #40", url: "https://github.com/acme/app/pull/40" }]);
+});
+
+test("pipeline: Building and In review name their spec's ready PR; other stages don't", () => {
+  const prs = [ownPr(40, ["pr-reviewed"], { head: "spec/4-a" }), ownPr(50, [], { head: "spec/5-b" }), ownPr(30, [], { head: "spec/3-c" })];
+  const p = pipeline("acme/app", [issue(3, ["spec:ready"]), issue(4, ["spec:in-review"]), issue(5, ["spec:building"])], prs, {}, NOW);
+  assert.deepEqual(p.specs.inReview[0].notes, [{ text: "→ PR #40", url: "https://github.com/acme/app/pull/40" }]);
+  assert.deepEqual(p.specs.building[0].notes, [{ text: "→ PR #50", url: "https://github.com/acme/app/pull/50" }]);
+  assert.deepEqual(p.specs.ready[0].notes, []);
+});
+
+test("pipeline: a spec the shift is building notes its host, from a valid snapshot only", () => {
+  const snap = SNAPSHOT(); // builds acme/app#21 on the mac
+  const p = pipeline("Acme/App", [issue(21, ["spec:building"])], [], {}, NOW, snap);
+  assert.deepEqual(p.specs.building[0].notes, [{ text: "mac", url: null }]);
+  assert.deepEqual(pipeline("acme/app", [issue(21, ["spec:building"])], [], {}, NOW, { ...snap, passAt: "never" }).specs.building[0].notes, []);
+  assert.deepEqual(pipeline("acme/web", [issue(21, ["spec:building"])], [], {}, NOW, snap).specs.building[0].notes, [], "another repo's spec 21");
+});
+
+test("pipeline: each own-repo ready PR is in its PR stage; drafts, unreviewed, closed and forks' PRs are in none", () => {
+  const prs = [
+    ownPr(1, ["pr-reviewed"]), ownPr(2, ["pr-reviewed", "ship"]), ownPr(3, ["pr-reviewed", "changes-requested"]), ownPr(4, ["ship"]),
+    ownPr(5, []), ownPr(6, ["pr-reviewed"], { draft: true }), ownPr(7, ["pr-reviewed"], { state: "closed", merged: true, merged_at: hoursAgo(1) }),
+    { ...pr(8, ["pr-reviewed", "ship"]), head: ref("x", "mallory/app") },
+  ];
+  assert.deepEqual(stageOf(pipeline("acme/app", [], prs, {}, NOW), "prs"), { toReview: [1], approved: [2, 4], adjusting: [3], blocked: [] });
+});
+
+test("pipeline: Blocked holds ready PRs with a failing check or a conflict, reviewed or not; an unread PR isn't blocked", () => {
+  const prs = [ownPr(1, []), ownPr(2, ["pr-reviewed"]), ownPr(3, ["pr-reviewed"]), ownPr(4, ["pr-reviewed"], { draft: true })];
+  const checks = {
+    1: { check_runs: [failingRun("e2e", "timed_out")], statuses: [] },
+    2: { check_runs: [], statuses: [], mergeable_state: "dirty" },
+    3: { unknown: true },
+    4: { check_runs: [failingRun("e2e")], statuses: [] },
+  };
+  const p = pipeline("acme/app", [], prs, checks, NOW);
+  assert.deepEqual(stageOf(p, "prs"), { toReview: [3], approved: [], adjusting: [], blocked: [1, 2] });
+  assert.deepEqual(p.prs.blocked.map((i) => i.notes), [[{ text: "e2e: timed out", url: null }], [{ text: "conflicts with main", url: null }]]);
+});
+
+test("pipeline: a PR fitting several stages is in exactly one: Blocked, then Approved, then Being adjusted, then To review", () => {
+  const red = { check_runs: [failingRun("e2e")], statuses: [] };
+  const prs = [
+    ownPr(1, ["pr-reviewed", "ship", "changes-requested"]), ownPr(2, ["pr-reviewed", "ship", "changes-requested"]),
+    ownPr(3, ["pr-reviewed", "changes-requested"]), ownPr(4, ["pr-reviewed"]),
+  ];
+  const p = pipeline("acme/app", [], prs, { 1: red }, NOW);
+  assert.deepEqual(stageOf(p, "prs"), { toReview: [4], approved: [2], adjusting: [3], blocked: [1] });
+  const all = Object.values(p.prs).flat().map((i) => i.number).sort();
+  assert.deepEqual(all, [1, 2, 3, 4], "each once");
+});
+
+test("pipeline: PR items carry the label step they offer, so Approved ones can be un-approved", () => {
+  const p = pipeline("acme/app", [], [ownPr(2, ["pr-reviewed", "ship"]), { ...ownPr(4, ["pr-reviewed"]), body: REVIEW }], {}, NOW);
+  assert.equal(p.prs.approved[0].action, "unapprove");
+  assert.equal(p.prs.approved[0].url, "https://github.com/acme/app/pull/2");
+  assert.equal(p.prs.toReview[0].action, "approve");
+});
+
+test("joinPipelines: every project's items, each stage in waiting order (Landed newest first)", () => {
+  const a = pipeline("acme/app", [issue(1, ["spec:ready"], { updated: hoursAgo(1) }), issue(2, ["spec:ready"], { state: "CLOSED", updated: hoursAgo(5) })], [], {}, NOW);
+  const b = pipeline("acme/web", [issue(9, ["spec:ready"], { updated: hoursAgo(4) }), issue(8, ["spec:ready"], { state: "CLOSED", updated: hoursAgo(2) })], [ownPr(3, ["ship"])], {}, NOW);
+  const j = joinPipelines([a, b]);
+  assert.deepEqual(j.specs.ready.map((i) => `${i.project}#${i.number}`), ["acme/web#9", "acme/app#1"]);
+  assert.deepEqual(j.specs.landed.map((i) => `${i.project}#${i.number}`), ["acme/web#8", "acme/app#2"]);
+  assert.deepEqual(joinPipelines([]), { designs: [], specs: { draft: [], stuck: [], ready: [], building: [], inReview: [], landed: [] }, prs: { toReview: [], approved: [], adjusting: [], blocked: [] } });
 });
