@@ -111,6 +111,30 @@
 //     why: unmanaged|closed|not-ready|fork|branch|no-spec|unflagged|previewed|not-prepared|
 //     preparing|failed, message}.
 //
+//   green-choice < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "pr": {…}}
+//     The PR-green choice for one ready PR (spec #317), by greenChoice below: {action: merge|none,
+//     why, reason}. pr: {number, state, draft, head (branch), sha, headRepo, base, labels,
+//     mergeableState, behindBy, shift: [{marker (a shift comment's first line), created_at,
+//     author_association}]}. `ship` and `changes-requested` are always none.
+//
+//   green-plan < pass.json
+//     The pass's green plan, by greenPlan below: pass.json's repos each with `defaultBranch`, `defaultSha` and
+//     `green` (their open PRs, as green-choice takes one). Reads the job records and shift.log (no
+//     job starts before a usage limit's reset). Prints {limitReset, start, running, waiting, none}.
+//
+//   green-start --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>
+//     Starts one job: the PR's branch in its worktree (~/.ship/worktrees/<owner>-<repo>/green-pr-<n>)
+//     when still at <sha>, then `claude -p "/ship:shift green <owner/repo>#<n>" --permission-mode
+//     dontAsk --allowedTools <GREEN_TOOLS>` there, detached, recorded in
+//     ~/.ship/shift/green/<owner>-<repo>-<n>.json with its output in .log. Prints {started: true,
+//     pid, path, log} or {started: false, why: "moved", sha}.
+//
+//   green-marker < {fields} / green-comment < {fields, defaultBranch} / green-section < [comments]
+//     The shift's PR comment marker (<!-- ship:shift {…} -->), the comment posted after a push and
+//     its confirming review, and the PR body's shift section (ship:shift markers, one line per
+//     push), by greenMarker, greenComment and greenSection below. green-section prints nothing
+//     when the shift never pushed.
+//
 //   log < {"event": "<name>", …}
 //     Appends the event to ~/.ship/shift/shift.log (0600), with its time, and prints it. Events
 //     the shift reads: dispatched {repo, number, host, session|record: {id, log}}, uncertain
@@ -913,6 +937,221 @@ export function prepareCopy(repo, pr, env = process.env) {
   }
 }
 
+// --- keeping ready PRs green (spec #317): the PR-green choice, the shift's marked PR comments,
+// and the job that merges the default branch in and runs the confirming review
+
+const SHA40 = /^[0-9a-f]{40}$/;
+const BUILD_BRANCH = /^(?:spec|fix)\/\d+-/; // build-spec's spec/<n>-…, fix-me's fix/<n>-…
+const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+export const GREEN_ACTIONS = Object.freeze(["merge"]);
+const GREEN_STATUSES = Object.freeze(["pushed", "resolved", "stopped"]);
+const GREEN_REASONS = Object.freeze(["push-rejected", "contradiction", "conflict"]); // merge-default-in.md's stops
+
+// One line of text, safe inside the marker's HTML comment and a Markdown list: no newline, no `<`
+// or `>` (so no `-->`), at most 200 characters.
+const oneLine = (s) => String(s ?? "").replace(/[\r\n\t]+/g, " ").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ {2,}/g, " ").trim().slice(0, 200);
+
+// The shift's marker on a PR comment: <!-- ship:shift {json} -->. Every value is checked, so what
+// the next pass reads back (greenChoice, greenSection, the daily fix-round count) is only ever the
+// shift's own fields. fields: {green: "merge", status: pushed|resolved|stopped, reason (a stop's,
+// from merge-default-in.md), why, head (the PR's head before the push), pushed (the SHA pushed),
+// default (the default branch's tip merged), review (the confirming review's verdict, one line)}.
+export function greenMarker(fields) {
+  const f = isObject(fields) ? fields : {};
+  if (!GREEN_ACTIONS.includes(f.green)) throw new Error(`green must be one of ${GREEN_ACTIONS.join(", ")}: ${JSON.stringify(f.green)}`);
+  if (!GREEN_STATUSES.includes(f.status)) throw new Error(`status must be one of ${GREEN_STATUSES.join(", ")}: ${JSON.stringify(f.status)}`);
+  if (f.status === "stopped" ? !GREEN_REASONS.includes(f.reason) : f.reason !== undefined) throw new Error(`reason: a stop's is one of ${GREEN_REASONS.join(", ")}, and only a stop has one: ${JSON.stringify(f.reason)}`);
+  if (f.why !== undefined && !/^[a-z-]{1,32}$/.test(f.why)) throw new Error(`why: ${JSON.stringify(f.why)}`);
+  for (const k of ["head", "pushed", "default"]) {
+    if (f[k] !== undefined && !SHA40.test(f[k])) throw new Error(`${k} must be a full commit SHA: ${JSON.stringify(f[k])}`);
+  }
+  if (!f.head) throw new Error("head: the PR's head before the push");
+  const out = { green: f.green, status: f.status };
+  for (const k of ["reason", "why", "head", "pushed", "default"]) if (f[k] !== undefined) out[k] = f[k];
+  if (f.review !== undefined) out.review = oneLine(f.review);
+  return `<!-- ship:shift ${JSON.stringify(out)} -->`;
+}
+
+// A marker line back to its fields, or null.
+export function parseGreen(marker) {
+  const m = String(marker ?? "").match(/^<!-- ship:shift (\{.*\}) -->/);
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[1]);
+    return isObject(j) && GREEN_ACTIONS.includes(j.green) && GREEN_STATUSES.includes(j.status) ? j : null;
+  } catch { return null; }
+}
+
+// The shift's own marked comments on a PR, oldest first: {marker (the comment's first line),
+// created_at, author_association}, only from someone with write access, as {…fields, at}.
+export function greenNotes(comments) {
+  return (comments ?? []).filter((c) => isObject(c) && TRUSTED.has(c.author_association))
+    .map((c) => ({ ...parseGreen(c.marker), at: String(c.created_at ?? "") }))
+    .filter((n) => n.green).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+// The PR-green choice for one PR of `repo`. pr: {number, state, draft, head (branch), sha,
+// headRepo, base (its base branch), labels, mergeableState (GitHub's mergeable_state), behindBy
+// (the compare API's behind_by, default...head, or null), shift (its shift comments, as greenNotes
+// reads)}; defaultBranch and defaultSha: the default branch's name and tip. → {action: "merge"|"none", why, reason}.
+// A PR the owner approved (`ship`) or sent back (`changes-requested`) is never anything but none.
+// #336 adds red and flaky checks and the daily fix-round cap here, after the label checks.
+export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null } = {}) {
+  const none = (why, reason) => ({ action: "none", why, reason });
+  if (!isObject(pr) || pr.state !== "open") return none("closed", "the PR is merged or closed");
+  const labels = labelNames(pr);
+  if (labels.includes("ship")) return none("approved", "it carries `ship`: the owner approved this head");
+  if (labels.includes("changes-requested")) return none("changes-requested", "it carries `changes-requested`: it waits for an adjust");
+  if (pr.draft) return none("draft", "the PR is a draft: its build isn't done");
+  if (!isRepo(pr.headRepo) || !sameRepo(pr.headRepo, repo)) return none("fork", "the PR's branch isn't in the repo itself (a fork)");
+  if (typeof pr.head !== "string" || !BRANCH.test(pr.head) || !SHA40.test(String(pr.sha))) return none("branch", "the PR's branch name or head isn't shell-safe");
+  if (!BUILD_BRANCH.test(pr.head)) return none("not-build", "ship didn't build it (its branch isn't spec/<n>-… or fix/<n>-…)");
+  if (defaultBranch && pr.base !== undefined && pr.base !== defaultBranch) return none("stacked", `it is based on \`${oneLine(pr.base)}\`, not the default branch: \`/ship:land\` brings it up to date after its parent`);
+  const conflicting = pr.mergeableState === "dirty";
+  const behind = Number.isInteger(pr.behindBy) ? pr.behindBy > 0 : pr.mergeableState === "behind" ? true : null;
+  if (!conflicting && behind === false) return none("up-to-date", "it contains the default branch and doesn't conflict");
+  if (!conflicting && behind === null) return none("unknown", "GitHub didn't say whether it is behind: the next pass looks again");
+  const last = greenNotes(pr.shift).at(-1);
+  if (last?.status === "stopped" && last.head === pr.sha && (!defaultSha || last.default === defaultSha)) {
+    return none("stopped", `the shift stopped at this head and this default branch tip already (${last.reason}): it tries again once either moves`);
+  }
+  if (conflicting) return { action: "merge", why: "conflicting", reason: "it conflicts with the default branch" };
+  return { action: "merge", why: "behind", reason: Number.isInteger(pr.behindBy) ? `${pr.behindBy} commit${pr.behindBy === 1 ? "" : "s"} behind the default branch` : "behind the default branch" };
+}
+
+const short = (sha) => String(sha).slice(0, 7);
+
+// The comment the job posts after a push and its confirming review: the marker, then one line.
+// fields: greenMarker's, with status pushed, `pushed` set, and defaultBranch (its name).
+export function greenComment(fields) {
+  const f = isObject(fields) ? fields : {};
+  if (typeof f.defaultBranch !== "string" || !BRANCH.test(f.defaultBranch)) throw new Error(`defaultBranch: not a shell-safe branch name: ${JSON.stringify(f.defaultBranch)}`);
+  if (f.status !== "pushed" || !f.pushed) throw new Error("a push comment has status pushed and the SHA pushed");
+  const { defaultBranch, ...marker } = f;
+  const how = { behind: ", which was behind it", conflicting: ", which conflicted with it (the resolution is in the comment above)" }[f.why] ?? "";
+  const review = f.review ? `: ${oneLine(f.review)}` : " ran";
+  return `${greenMarker(marker)}\nshift: merged \`${defaultBranch}\` into this PR${how}, and pushed ${short(f.pushed)}. Confirming review on ${short(f.pushed)}${review}.\n`;
+}
+
+// The PR body's shift section, spliced just below the review section (update-pr-body.py
+// --markers ship:shift): one line per shift push, oldest first, from the shift's own comments.
+// The review section itself is pr-review's: its next render would drop a line added inside it.
+// → the section's text, or null when the shift never pushed.
+export function greenSection(comments) {
+  const pushes = greenNotes(comments).filter((n) => n.status === "pushed" && n.pushed);
+  if (!pushes.length) return null;
+  const when = (at) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(at) ? `${at.slice(0, 10)} ${at.slice(11, 16)} UTC` : "at an unknown time");
+  const what = { merge: "merged the default branch in" };
+  return [
+    "<!-- ship:shift:start -->",
+    "**Kept up to date by the shift.** The review above is the confirming review of its latest push.",
+    ...pushes.map((n) => `- ${when(n.at)}: ${what[n.green]}${n.why ? ` (${n.why})` : ""}, pushed ${short(n.pushed)}; confirming review: ${n.review || "ran"}.`),
+    "<!-- ship:shift:end -->",
+    "",
+  ].join("\n");
+}
+
+// The job's worktree: beside the Mac runner's build worktrees and the prepared copies.
+export const greenPath = (repo, pr, env = process.env) => join(shipDirs(repo, env).worktrees, `green-pr-${Number(pr)}`);
+
+// One pass's green plan. input: pass.json, each repo with `defaultBranch`, `defaultSha` and `green` (its open PRs
+// as greenChoice reads them); jobs: the job records ({repo, pr, head, pid, path}); alive(pid);
+// limitReset: a usage limit's reset still ahead, or null. One job per repo at a time, lowest PR
+// first: a job is a headless claude session, and two on one repo would race on its clone.
+// → {start: [{repo, pr, branch, head, why, path}], running: [<job>], waiting: [{repo, pr, why:
+//    busy|usage-limit|paused}], none: [{repo, pr, why, reason}]}
+export function greenPlan(input, { jobs = [], alive = pidAlive, limitReset: reset = null, env = process.env } = {}) {
+  const out = { start: [], running: [], waiting: [], none: [] };
+  for (const r of (input?.repos ?? []).filter((x) => isRepo(x?.repo))) {
+    const live = jobs.filter((j) => isRepo(j?.repo) && sameRepo(j.repo, r.repo) && alive(j.pid));
+    out.running.push(...live);
+    let busy = live.length > 0;
+    const paused = shiftPaused(r.shipping);
+    for (const pr of [...(r.green ?? [])].filter(isObject).sort((a, b) => a.number - b.number)) {
+      const n = Number(pr.number);
+      const c = greenChoice(r.repo, pr, { defaultBranch: r.defaultBranch ?? null, defaultSha: r.defaultSha ?? null });
+      if (c.action === "none") { out.none.push({ repo: r.repo, pr: n, why: c.why, reason: c.reason }); continue; }
+      const why = reset ? "usage-limit" : paused ? "paused" : busy ? "busy" : null;
+      if (why) { out.waiting.push({ repo: r.repo, pr: n, why }); continue; }
+      busy = true;
+      out.start.push({ repo: r.repo, pr: n, branch: pr.head, head: pr.sha, why: c.why, path: greenPath(r.repo, n, env) });
+    }
+  }
+  return out;
+}
+
+// What the job may run without asking: a merge and its resolution need git and the project's local
+// checks (any command), and the confirming review needs Agent for its lenses and Write for its
+// scratch files. No web: the job's code lands without review (untrusted-input.md).
+export const GREEN_TOOLS = Object.freeze(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent"]);
+
+// claude's arguments for one job: `/ship:shift green <owner/repo>#<pr>`, headless. Never --bare.
+export function greenArgv(repo, pr) {
+  checkRepo(repo);
+  if (!PR_NUMBER.test(String(pr))) throw new Error(`pr must be a PR number: ${JSON.stringify(pr)}`);
+  return ["-p", `/ship:shift green ${repo}#${Number(pr)}`, "--permission-mode", "dontAsk", "--allowedTools", GREEN_TOOLS.join(",")];
+}
+
+// The job records: ~/.ship/shift/green/<owner>-<repo>-<pr>.json, one per PR, and the job's output
+// beside it (.log).
+const greenDir = (env) => join(shiftDirs(env).dir, "green");
+const greenFile = (repo, pr, env) => join(greenDir(env), `${checkRepo(repo).replace("/", "-")}-${Number(pr)}`);
+
+export function readGreenJobs(env = process.env) {
+  const dir = greenDir(env);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((n) => n.endsWith(".json")).flatMap((n) => {
+    try {
+      const j = JSON.parse(readFileSync(join(dir, n), "utf8"));
+      return isObject(j) && isRepo(j.repo) && Number.isInteger(j.pr) ? [j] : [];
+    } catch { return []; }
+  }).sort((a, b) => a.repo.localeCompare(b.repo) || a.pr - b.pr);
+}
+
+// Starts one job: fetches the PR's branch into ship's clone, puts it in the job's worktree, checks
+// it is still at `head` (the head the pass read), then starts `claude <greenArgv>` there, detached,
+// with the Mac runner's variables (the shift's token included: the job pushes and comments).
+// → {started: true, pid, path, log} or {started: false, why: "moved", sha}. $SHIP_CLAUDE stands in
+// for claude, $SHIP_COPY_REMOTE for the repo's URL (tests).
+export function startGreen({ repo, pr, branch, head }, env = process.env) {
+  checkRepo(repo);
+  if (!PR_NUMBER.test(String(pr))) throw new Error(`pr must be a PR number: ${JSON.stringify(pr)}`);
+  if (typeof branch !== "string" || !BRANCH.test(branch)) throw new Error(`not a shell-safe branch name: ${JSON.stringify(branch)}`);
+  if (!SHA40.test(String(head))) throw new Error(`head must be a full commit SHA: ${JSON.stringify(head)}`);
+  const path = greenPath(repo, pr, env);
+  const { clone } = shipDirs(repo, env);
+  if (!existsSync(join(clone, ".git"))) {
+    mkdirSync(dirname(clone), { recursive: true, mode: PRIVATE_DIR });
+    git(["clone", "--quiet", "--", env.SHIP_COPY_REMOTE || `https://github.com/${repo}.git`, clone]);
+  }
+  git(["fetch", "--quiet", "origin", `refs/heads/${branch}`], clone);
+  const sha = git(["rev-parse", "FETCH_HEAD"], clone).trim();
+  if (sha !== head) return { started: false, why: "moved", sha };
+  if (existsSync(join(path, ".git"))) {
+    try { git(["merge", "--abort"], path); } catch { /* no merge in progress */ }
+    git(["checkout", "--quiet", "--detach", "--force", sha], path);
+  } else {
+    mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR });
+    git(["worktree", "prune"], clone);
+    git(["worktree", "add", "--quiet", "--detach", path, sha], clone);
+  }
+  privateDirs(shiftDirs(env));
+  mkdirSync(greenDir(env), { recursive: true, mode: PRIVATE_DIR });
+  chmodSync(greenDir(env), PRIVATE_DIR);
+  const file = greenFile(repo, pr, env);
+  const log = `${file}.log`;
+  const fd = openSync(log, "a", PRIVATE_FILE);
+  const child = spawn(env.SHIP_CLAUDE || "claude", greenArgv(repo, pr), { cwd: path, detached: true, stdio: ["ignore", fd, fd], env: builderEnv(env) });
+  child.on("error", () => { /* recorded with no pid: the next pass reads it as ended */ });
+  child.unref();
+  closeSync(fd);
+  const record = { repo, pr: Number(pr), branch, head, path, pid: child.pid ?? null, started_at: new Date().toISOString(), log };
+  const tmp = `${file}.json.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { mode: PRIVATE_FILE });
+  renameSync(tmp, `${file}.json`);
+  return { started: true, pid: record.pid, path, log };
+}
+
 // --- the pass's command line
 
 // The plugin's root, three folders up from this script: install renders the pass's tools from it.
@@ -1233,6 +1472,29 @@ function main(argv) {
     }
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
+    case "green-choice": {
+      const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+      return print(greenChoice(checkRepo(input.repo), input.pr ?? null, { defaultBranch: input.defaultBranch ?? null, defaultSha: input.defaultSha ?? null }));
+    }
+    case "green-plan": {
+      const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+      const reset = limitReset(readLog(shiftDirs()), new Date());
+      const plan = greenPlan(input, { jobs: readGreenJobs(), limitReset: reset });
+      return print({ limitReset: reset, ...plan });
+    }
+    case "green-start": {
+      const pr = flag(rest, "--pr");
+      if (!PR_NUMBER.test(pr ?? "")) throw new Error("green-start takes --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>");
+      return print(startGreen({ repo: checkRepo(flag(rest, "--repo")), pr: Number(pr), branch: flag(rest, "--branch"), head: flag(rest, "--head") }));
+    }
+    case "green-marker":
+      return process.stdout.write(greenMarker(JSON.parse(readFileSync(0, "utf8") || "null")) + "\n");
+    case "green-comment":
+      return process.stdout.write(greenComment(JSON.parse(readFileSync(0, "utf8") || "null")));
+    case "green-section": {
+      const section = greenSection(JSON.parse(readFileSync(0, "utf8") || "[]"));
+      return process.stdout.write(section ?? "");
+    }
     case "start-cloud": {
       const spec = flag(rest, "--spec");
       const bug = flag(rest, "--bug");
@@ -1240,7 +1502,7 @@ function main(argv) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|manual-testing|copies [--plan-only]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|manual-testing|copies [--plan-only]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section");
   }
 }
 
