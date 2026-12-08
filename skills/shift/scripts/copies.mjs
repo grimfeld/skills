@@ -209,15 +209,16 @@ export function copyPlan(input, { managed = [], copies = [], records = {}, alive
     let free = environment.macBuildsAtOnce - own.filter((x) => SLOT_STATES.has(x?.state)).length - mine.filter(live).length;
     const prs = new Map(r.prs.map((pr) => [Number(pr.number), pr]));
     const due = { refresh: [], prepare: [] };
+    // A paused repo starts no preparer: no new copy and no refresh, so no PR code runs for it.
+    const paused = shiftPaused(r.shipping);
     for (const c of mine) {
       const pr = prs.get(c.pr);
       const e = copyEligibility(r.repo, pr);
       if (live(c) || e.why === "unknown") out.keep.push(c);
       else if (!e.eligible) out.remove.push({ repo: r.repo, pr: c.pr, path: copyPath(r.repo, c.pr, env), why: e.why });
-      else if (c.headSha !== pr.sha || c.state === "preparing") due.refresh.push(pr);
+      else if (!paused && (c.headSha !== pr.sha || c.state === "preparing")) due.refresh.push(pr);
       else out.keep.push(c);
     }
-    const paused = shiftPaused(r.shipping);
     for (const pr of [...prs.values()].sort((a, b) => a.number - b.number)) {
       if (!mine.some((c) => c.pr === Number(pr.number)) && copyEligibility(r.repo, pr).eligible && !paused) due.prepare.push(pr);
     }
@@ -328,10 +329,12 @@ export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, 
   const log = `${copyStem(repo, pr, env)}.log`;
   if (!copy || copy.path !== path) return no("not-prepared", "not prepared yet: a pass prepares it in a free Mac slot, after the builds. Try again in a few minutes.");
   if (copy.state === "preparing") {
-    if (alive(copy.pid)) return no("preparing", `it is being prepared (since ${copy.started_at ?? "a moment ago"}; output in ${log}).`);
+    if (alive(copy.pid)) return no("preparing", `it is being prepared (output in ${log}).`);
     return no("not-prepared", "its preparer stopped before finishing: the next pass prepares it again.");
   }
-  if (copy.state === "failed") return no("failed", `preparing it failed: ${copy.error ?? "unknown error"} (output in ${log}). It is prepared again when the branch moves.`);
+  // The record's error and times are written where the copy's build can write too: the message
+  // names only the log, which the owner reads as the PR's own output.
+  if (copy.state === "failed") return no("failed", `preparing it failed (output in ${log}). It is prepared again when the branch moves.`);
   const steps = runBranchSteps(runBranch(shipping), gathered.head);
   const stale = copy.headSha !== gathered.sha;
   const odd = steps?.notUnderstood ? ` Its Run a branch command isn't understood (${steps.notUnderstood}): start the app by hand in that folder.` : "";
