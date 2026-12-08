@@ -35,14 +35,20 @@ export function gifVerdict(bytes, attempt) {
 export class DemoVideoError extends Error {}
 const fail = (msg) => { throw new DemoVideoError(msg); };
 
-const esc = (chars) => (s) => s.replace(chars, "\\$&");
+// The levels ffmpeg reads a drawtext text= value at, each escaping the characters it takes as special.
+const escapeLevel = (special) => (s) => s.replace(special, "\\$&");
+const expansion = escapeLevel(/[\\%]/g);
+const optionValue = escapeLevel(/[\\':]/g);
+const filtergraph = escapeLevel(/[\\'[\],;]/g);
+// Innermost first: the order the comment below lists them.
+const DRAWTEXT_LEVELS = [expansion, optionValue, filtergraph];
 
 // A caption as drawtext's text= value inside a filtergraph, escaped at each level ffmpeg reads it:
 // drawtext's own expansion (\ %), the filter's option value (\ ' :), the filtergraph (\ ' [ ] , ;).
 // Line breaks become spaces: a caption is one line.
 export function escapeDrawtext(text) {
   const line = String(text).replace(/\r?\n/g, " ").trim();
-  return esc(/[\\'[\],;]/g)(esc(/[\\':]/g)(esc(/[\\%]/g)(line)));
+  return DRAWTEXT_LEVELS.reduce((s, level) => level(s), line);
 }
 
 function checkSteps(steps) {
