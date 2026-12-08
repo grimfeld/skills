@@ -442,13 +442,19 @@ function moveRow(group, kind, project, item, what, since, now) {
 }
 
 // Decide: a stuck spec. Its reason and age come from its latest status comment when that says stuck;
-// its PR is specPr's, else the comment's PR number (linked in this repo).
-function decideRow(project, issue, { prs, comments, now }) {
+// its PR is specPr's, else the comment's PR number (linked in this repo). When the shift's snapshot
+// has a question for it (decisionFor), the question is the what line, the row carries it as ask, and
+// its PR is the decision's when it names one.
+function decideRow(project, issue, { prs, comments, now, snapshot }) {
   const status = statusComment(comments?.[issue.number]);
   const stuck = status?.status === "stuck" ? status : null;
   const pr = specPr(project, issue.number, prs) ?? (status?.pr != null ? prLink(project, status.pr) : null);
   const reason = stuck?.reason || (pr ? "Stuck: see the PR" : "Stuck: see the spec");
-  return { ...moveRow("decide", "spec", project, issue, reason, stuck?.at ?? issue.updated_at, now), reason, pr };
+  const row = { ...moveRow("decide", "spec", project, issue, reason, stuck?.at ?? issue.updated_at, now), reason, pr };
+  const ask = decisionFor(project, issue.number, snapshot);
+  if (!ask) return row;
+  const { pr: askPr, ...rest } = ask;
+  return { ...row, what: ask.question, pr: askPr ?? pr, ask: rest };
 }
 
 // Review: a reviewed PR waiting for the owner's verdict. decisions: the status comment's count on the
@@ -509,14 +515,16 @@ const MOVE_RULES = {
 //   issues, prs, now: as toCards takes them
 //   checks: as toCards takes them, each also carrying pull_request_read get's mergeable_state when read
 //   comments: { [specNumber]: issue_read get_comments items }, for the specs commentSpecs names
+//   snapshot: the shift's snapshot document as read (validated here), or null
 // Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
-//   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null)
+//   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null), and, only
+//     when the snapshot has a question for the spec, ask (decisionFor's, without its pr)
 //   review: review (trustedReview), decisions (a count or null), action (prAction)
 //   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
 //   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
 //   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
-export function yourMove(project, issues, prs, checks, comments, now) {
-  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now };
+export function yourMove(project, issues, prs, checks, comments, now, snapshot = null) {
+  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now, snapshot };
   const place = (rules, item) => { const rule = rules.find((r) => r.when(item, ctx)); return rule ? rule.row(project, item, ctx) : null; };
   return [...(issues ?? []).map((i) => place(MOVE_RULES.issues, i)), ...(prs ?? []).map((p) => place(MOVE_RULES.prs, p))].filter(Boolean);
 }
@@ -674,6 +682,66 @@ export function clearText(building, snapshot, now) {
   if (!snapshot) return `Nothing needs you. ${building} building.`;
   return `Nothing needs you. ${building} building, ${nextPassText(snapshot, now)}.`;
 }
+
+// ---- Decide: answering a crucial decision (#306). The shift's snapshot lists the questions stuck specs
+// wait on (decisions); the page shows one on its spec's Decide row and writes the owner's answer to
+// the dashboard's database at answerKey, never to GitHub. The next pass copies it into the spec's
+// Owner decisions, resumes the build and deletes the document (the shift's side, #292). The answer:
+//   { option?: <an option's key>, text?: <free text>, answeredAt: ISO time, by: <the viewer's user id> }
+// with exactly one of option and text.
+export const ANSWERS = "answers";
+export const ANSWER_MAX = 2000; // free text, in characters
+const SHOWN_OPTIONS = 4;
+
+// The answer document's path for a project's spec: answers/<owner>~<repo>~<spec>, owner and repo
+// spelled as the project is.
+export const answerKey = (project, spec) => `${ANSWERS}/${project.split("/").join("~")}~${spec}`;
+
+// The snapshot's question for a project's spec: its decisions entry whose repo is the project (ignoring
+// case) and whose spec is the number, from a snapshot validSnapshot accepts. → { kind: "question", key
+// (answerKey), question, category, options (the first SHOWN_OPTIONS, in order), other (the free-text
+// choice's label), pr ({ number, url } in the project, or null) }, or null.
+// A later kind ("tried twice": Retry / Give guidance / Close) fills the same fields.
+export function decisionFor(project, spec, snapshot) {
+  const snap = snapshot ? validSnapshot(snapshot) : null;
+  const d = snap?.decisions.find((x) => x.repo.toLowerCase() === project.toLowerCase() && x.spec === spec);
+  if (!d) return null;
+  return {
+    kind: "question", key: answerKey(project, spec), question: d.question, category: d.category,
+    options: d.options.slice(0, SHOWN_OPTIONS).map(({ key, text, recommended }) => ({ key, text, recommended })),
+    other: "Other", pr: d.pr == null ? null : prLink(project, d.pr),
+  };
+}
+
+const answerText = (v) => typeof v === "string" && v !== "" && v.length <= ANSWER_MAX;
+const answerShape = shape({ option: optional((v) => typeof v === "string" && v !== ""), text: optional(answerText), answeredAt: SNAP.time, by: (v) => typeof v === "string" && v !== "" });
+
+// The answer, when its shape holds (exactly one of option and text); else null.
+export const validAnswer = (doc) => (answerShape(doc) && (doc.option != null) !== (doc.text != null) ? doc : null);
+
+// The answer document for a choice ({ option } or { text }), at now (ms), by (the viewer's id).
+// → { doc }, or { error } with the words to show under Answer, when nothing is written.
+export function answerDoc(choice, now, by) {
+  const option = typeof choice?.option === "string" && choice.option !== "" ? choice.option : null;
+  const text = !option && typeof choice?.text === "string" ? choice.text.trim() : "";
+  if (!option && !text) return { error: "pick an option or write an answer" };
+  if (text.length > ANSWER_MAX) return { error: `keep the answer under ${ANSWER_MAX} characters` };
+  if (typeof by !== "string" || by === "") return { error: "couldn't tell who you are: try again" };
+  return { doc: { ...(option ? { option } : { text }), answeredAt: new Date(now).toISOString(), by } };
+}
+
+// A read of the answers collection (its document snapshots) → Map(answerKey → answer), valid ones only.
+export function answersFrom(docs) {
+  const out = new Map();
+  for (const d of docs ?? []) {
+    const answer = d?.exists ? validAnswer(d.data()) : null;
+    if (answer) out.set(`${ANSWERS}/${d.id}`, answer);
+  }
+  return out;
+}
+
+// What was answered, in words: the option's text (its key when the snapshot no longer lists it), or the free text.
+export const answeredText = (answer, ask) => answer.text ?? ask?.options.find((o) => o.key === answer.option)?.text ?? answer.option;
 
 // ---- Actions: Approve (the label step /ship:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,
 // which starts /ship:land itself.
