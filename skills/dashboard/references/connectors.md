@@ -93,3 +93,11 @@ Observed 2026-11-23.
 - **Arguments:** exactly `{ prompt, title, source_url: "https://github.com/<owner>/<repo>", environment_id }` (`startSession`).
 - **What the page assumes:** the tool's description says it "returns the new session's ID and status". `sessionLink` in `board.mjs` looks for the id as `session_id`, `id`, `session.id` or `session.session_id`, in `payload` or in a JSON text block, and links `https://claude.ai/code/<id>` only when it is a plain id. Otherwise the page links the viewer's sessions at `https://claude.ai/code`. The tests assume `{ session_id: "session_…", status }`.
 - **Errors:** shown through `writeError`, as for `issue_write`. A code in `WRITE_DEFINITE` is a definite refusal. Any other code is shown as "it may have gone through". The page never retries, since a failed start may still have made a session.
+
+## The dashboard's database (`db`)
+
+Not a connector: the page's own database, declared beside `mcp` in `SKILL.md`, with one rule (`read` and `write` at `admin`: the owner and editors only). The page reaches it in one function, `readSnapshot`, which `build.test.mjs` pins: one `get` of one document, never a write.
+
+- **Document:** `shift/snapshot` (`SHIFT_DOC` in `board.mjs`), written by the shift (#292) on each pass. Its shape is the one `validSnapshot` in `board.mjs` checks (all of it, `decisions` and `tryCopies` included; extra fields are allowed).
+- **Read:** `(await claude.use("db")).doc("shift/snapshot").get()` resolves `{ exists, data() }`. A missing document and one this viewer may not read look the same (`exists: false`). A failure rejects with `{ code, message }` (`not_granted`, `unavailable`, `revoked`, ...).
+- **What the page shows** (`shiftState` in `board.mjs`): no database on this view, no document, or a failed read: "The shift hasn't reported. Is `/ship:shift install` done?", with a failed read's code in the line's title (`timeout` when the first read hasn't answered in 10 seconds; a later answer still replaces it). A document that fails `validSnapshot`: "shift: no data". The read is never retried on its own; Refresh and the 5-minute timer read again.

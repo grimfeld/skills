@@ -252,6 +252,17 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .rail .project .land { grid-column: 1 / -1; width: 100%; }
 .rail .project.is-error .btn { justify-self: end; }
 .project .name .row-error { font-family: var(--font-body); font-weight: 400; }
+/* Rail panels: the Shift panel first (the shift's snapshot, from the dashboard's database). */
+.panel { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0; }
+.panel > h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.shift-body { display: grid; gap: 6px; min-width: 0; }
+.shift-body p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.shift-body .shift-off { color: var(--muted); }
+.shift-body code { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+.shift-skeleton { display: grid; gap: 8px; padding-block: 2px; }
+.shift-skeleton span { display: block; height: 14px; border-radius: 6px; background: var(--skeleton); animation: pulse 1.4s ease-in-out infinite; }
+.shift-skeleton span:first-child { width: 60%; }
+.shift-skeleton span + span { width: 85%; }
 @media (max-width: 720px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .move { grid-template-columns: minmax(0, 1fr); }
@@ -363,7 +374,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <h2 class="moves-title" id="moves-title" tabindex="-1">Your move</h2>
     <div class="groups" id="groups"></div>
   </main>
-  <aside class="rail" aria-label="Projects and buckets">
+  <aside class="rail" aria-label="Shift, projects and buckets">
+    <section class="panel shift" id="shift" aria-labelledby="shift-title" aria-busy="true">
+      <h2 id="shift-title">Shift</h2>
+      <div class="shift-body" id="shift-body"></div>
+    </section>
     <div class="toolbar">
       <form class="addrepo" id="addrepo" autocomplete="off">
         <label class="sr-only" for="addrepo-name">Repository to add</label>
@@ -1249,14 +1264,72 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   setInterval(() => {
     if (!state.mcp || document.hidden) return;
     for (const load of loads.values()) load.poll?.();
+    loadShift();
   }, REFETCH);
 
   // A file-read refusal (or a lost connector) is re-tested from the start: boot() asks the
   // connector for its tools again and clears the refusal, so Add repo and Rescan come back if allowed.
   async function refresh() {
     if (!state.mcp || connectorShowing() || state.fileReads) return boot();
+    loadShift();
     try { await state.mcp.invalidate(GH); } catch { stopAll(); syncWatches(); }
     for (const load of loads.values()) { load.poll?.(true); readChecks(load, true); readShip(load); }
+  }
+
+  // ---- The Shift panel: each pass, the shift (#292) writes board.mjs's SHIFT_DOC into this page's
+  // database. The page only reads it, in readSnapshot and nowhere else (build.test.mjs checks): once
+  // per load, on Refresh and on the 5-minute timer. The page also declares `user`, unused for now:
+  // it is for answering decisions on the page (#306), whose answers record who gave them (`by`).
+
+  const SHIFT_WAIT = 10e3; // the database can stay silent (viewer not answering, network): stop the skeleton
+  let shiftRead = { loading: true };
+  let shiftSeq = 0;
+
+  // The page's one database call: a single read of the snapshot. Never rejects.
+  async function readSnapshot() {
+    const db = await use("db");
+    if (!db) return { db: false };
+    try {
+      const doc = await db.doc(SHIFT_DOC).get();
+      return { exists: doc.exists, data: doc.exists ? doc.data() : undefined };
+    } catch (e) {
+      return { error: e?.code };
+    }
+  }
+
+  // Reads it again; until the answer, the panel keeps what it shows (the skeleton only on the first load).
+  async function loadShift() {
+    const seq = ++shiftSeq;
+    const timer = setTimeout(() => {
+      if (seq === shiftSeq && shiftRead.loading) { shiftRead = { error: "timeout" }; renderShift(); }
+    }, SHIFT_WAIT);
+    const read = await readSnapshot();
+    clearTimeout(timer);
+    if (seq !== shiftSeq) return;
+    shiftRead = read;
+    renderShift();
+  }
+
+  // A valid snapshot's contents (#373 fills this in).
+  function renderSnapshot(snap) {
+    const at = Date.parse(snap.passAt);
+    return [el("p", { class: "shift-pass" }, "Last pass ",
+      el("time", { datetime: snap.passAt, title: new Date(at).toLocaleString(), text: ago(Date.now() - at) }), " ago")];
+  }
+
+  const SHIFT_PANEL = {
+    loading: () => [el("div", { class: "shift-skeleton", "aria-label": "Loading" }, el("span"), el("span"))],
+    // No database here, no snapshot yet, or a read that failed (its code on hover).
+    unreported: ({ code }) => [el("p", { class: "shift-off", ...(code ? { title: `Couldn't read the shift's snapshot (${code})` } : {}) },
+      "The shift hasn't reported. Is ", el("code", { text: "/ship:shift install" }), " done?")],
+    malformed: () => [el("p", { class: "shift-off", text: "shift: no data" })],
+    reported: ({ snapshot }) => renderSnapshot(snapshot),
+  };
+
+  function renderShift() {
+    const panel = shiftState(shiftRead);
+    $("shift").setAttribute("aria-busy", String(panel.state === "loading"));
+    $("shift-body").replaceChildren(...SHIFT_PANEL[panel.state](panel));
   }
 
   // ---- Rendering
@@ -1562,6 +1635,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   function paint() {
+    renderShift(); // its age moves on with the page's minute tick
     const list = projects();
     const box = $("projects");
     box.replaceChildren(el("h2", { text: "Projects" }));
@@ -1620,6 +1694,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     $("app").hidden = false;
     syncToolbar();
     render();
+    loadShift();
     if (canDiscover() && !store.get("found", null)) await runDiscover();
     else scanNote();
   }
