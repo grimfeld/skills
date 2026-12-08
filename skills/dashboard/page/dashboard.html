@@ -245,7 +245,7 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .move-option-text { overflow-wrap: anywhere; min-width: 0; }
 .move-option .rec { font-size: 12px; color: var(--good); border: 1px solid color-mix(in srgb, var(--good) 45%, var(--line)); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
 .move-option.other { flex-wrap: wrap; }
-.move-other-text { flex: 1 1 200px; min-width: 0; min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 14px; }
+.move-other-text { flex: 1 1 200px; min-width: 0; min-height: 36px; padding: 4px 10px; border: 1px solid var(--muted); border-radius: 8px; background: var(--bg); font-size: 14px; }
 .move-answered, .move-answer-given { margin: 4px 0 0; font-size: 14px; }
 .move-answered strong { color: var(--good); font-weight: 600; }
 .move-answer-given { color: var(--muted); overflow-wrap: anywhere; }
@@ -311,6 +311,7 @@ a.shift-ref:hover { text-decoration: underline; color: var(--accent); }
   .move-act { justify-items: stretch; max-width: none; }
   .move-act .btn { width: 100%; }
   .move-option { min-height: 44px; }
+  .move-other-text { font-size: 16px; }
   .move-act .act-note, .move-act .act-error, .move-act .act-done { text-align: left; }
   .project .name a { display: inline-flex; align-items: center; min-height: 44px; }
 }
@@ -965,13 +966,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // Answer, on a Decide row with the shift's question or a tried-twice spec (board.mjs's decisionFor): the page's one database
   // write, a set of the answer document (answerDoc) at the row's answerKey, never anything on GitHub.
-  // writeAnswer refuses any other path or shape (build.test.mjs checks it is the only write); the shift
-  // reads the document, copies it into the spec and deletes it.
-  const ANSWER_PATH = /^answers\/[^/~]+~[^/~]+~\d+$/;
+  // writeAnswer refuses any other path (board.mjs's isAnswerKey) or shape (build.test.mjs checks it is
+  // the only write); the shift reads the document, checks it, copies it into the spec and deletes it.
   async function writeAnswer(key, doc) {
-    if (!ANSWER_PATH.test(key) || !validAnswer(doc)) throw { shown: "This page doesn't write that." };
+    if (!isAnswerKey(key) || !validAnswer(doc)) throw { shown: "This page doesn't write that." };
     const db = await use("db");
-    if (!db) throw { shown: "This page can't reach its database: reload it, then answer again." };
+    if (!db) throw { shown: DB_UNREACHABLE };
     try {
       await db.doc(key).set(doc);
     } catch (e) {
@@ -984,11 +984,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   function answerAction(row) {
     const { key } = row.ask;
     runAction(`answer:${key}`, "answer", row.project, { label: `#${row.number}`, running: "Saving the answer for" }, async () => {
-      const form = answerForms.get(key) ?? {};
-      const choice = form.choice === OTHER ? { text: form.text ?? "" } : form.choice ? { option: form.choice } : {};
+      const choice = choiceOf(answerForms.get(key));
       const user = await use("user");
       const made = answerDoc(choice, Date.now(), user ? await user.id() : null);
-      if (made.error) throw { shown: `${made.error[0].toUpperCase()}${made.error.slice(1)}.` };
+      if (made.error) throw { shown: made.error };
       try {
         await writeAnswer(key, made.doc);
       } catch (e) {
@@ -1657,13 +1656,17 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const href = safeUrl(url, ["github.com"]);
     return href ? el("a", { class: "btn", href, target: "_blank", rel: "noopener noreferrer", "data-key": key, "aria-label": `${text}: ${what} (opens in a new tab)`, text }) : null;
   };
+  // A Decide row's Open PR (with preferPr, when its PR is known) or Open spec.
+  const openLink = (row, { preferPr = false } = {}) => {
+    const key = `move-open:${row.project}#${row.number}`;
+    return preferPr && row.pr ? moveLink(key, row.pr.url, "Open PR", `PR #${row.pr.number}`) : moveLink(key, row.url, "Open spec", `#${row.number}`);
+  };
 
   // Each group's button. cardOf: the rail's card for the same item (its bucket goes with an Approve).
   const MOVE_ACTIONS = {
     // Open PR, or the spec when no PR is known.
     // With the shift's question, or when it tried twice: Answer and a small Open spec or PR (answerButtons).
-    decide: (row) => (row.ask ? answerButtons(row) : [row.pr ? moveLink(`move-open:${row.project}#${row.number}`, row.pr.url, "Open PR", `PR #${row.pr.number}`)
-      : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`)]),
+    decide: (row) => (row.ask ? answerButtons(row) : [openLink(row, { preferPr: true })]),
     // Approve, exactly the rail card's: same action, same state, its error under the button.
     review: (row, cardOf) => renderLabelAction({ ...row, bucket: cardOf(row)?.bucket ?? "needs-you" }, "move-act"),
     // Continue: the rail card's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
@@ -1687,8 +1690,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // otherAt: a tried-twice row's Give guidance sits between Retry and Close); once answered, what was
   // answered instead. Every render rebuilds the row, so the choice, the typed text and "more" live here,
   // by answerKey, and the inputs carry data-keys (renderAll puts focus and the caret back).
-  const OTHER = "\u0000other"; // the form's Other choice: no option key can be it (a key is snapshot text)
-  const answerForms = new Map(); // answerKey -> { choice: an option key | OTHER | undefined, text }
+  const answerForms = new Map(); // answerKey -> { choice: an option key | OTHER_CHOICE | undefined, text } (board.mjs's choiceOf)
   const questionsOpen = new Set(); // answerKeys whose question shows whole
   const formOf = (key) => answerForms.get(key) ?? answerForms.set(key, { choice: undefined, text: "" }).get(key);
   // A change of choice clears an error left under Answer by the last try.
@@ -1715,12 +1717,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     };
     const rows = options.map((o) => el("label", { class: "move-option" }, radio(o.key, `move-answer:${id}:${o.key}`),
       el("span", { class: "move-option-text", text: o.text }), o.recommended ? el("span", { class: "rec", text: "recommended" }) : null));
-    const otherRadio = radio(OTHER, `move-other:${id}`);
+    const otherRadio = radio(OTHER_CHOICE, `move-other:${id}`);
     const text = el("input", { type: "text", class: "move-other-text", maxlength: String(ANSWER_MAX), "aria-label": `${other}: your answer`, "data-key": `move-text:${id}` });
     text.value = form.text;
-    // Typing (or just going into the box) picks Other.
-    const pickOther = () => { if (!otherRadio.checked) { otherRadio.checked = true; choose(key, { choice: OTHER }); } };
-    text.addEventListener("focus", pickOther);
+    // Typing in the box, or clicking it, picks Other; tabbing through it changes nothing.
+    const pickOther = () => { if (!otherRadio.checked) { otherRadio.checked = true; choose(key, { choice: OTHER_CHOICE }); } };
+    text.addEventListener("click", pickOther);
     text.addEventListener("input", () => { pickOther(); formOf(key).text = text.value; });
     rows.splice(otherAt, 0, el("label", { class: "move-option other" }, otherRadio, el("span", { class: "move-option-text", text: `${other}:` }), text));
     return [el("fieldset", { class: "move-options", "aria-labelledby": `what-${id}` }, ...rows)];
@@ -1729,15 +1731,14 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   function answerButtons(row) {
     const { key, kind } = row.ask;
     // A tried-twice row opens its PR when one is known (the cause is on it); a question's, the spec.
-    const openSpec = kind === "tried" && row.pr ? moveLink(`move-open:${row.project}#${row.number}`, row.pr.url, "Open PR", `PR #${row.pr.number}`)
-      : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`);
-    openSpec?.classList.add("small");
-    if (answerOf(key)) return [openSpec];
+    const open = openLink(row, { preferPr: kind === "tried" });
+    open?.classList.add("small");
+    if (answerOf(key)) return [open];
     const act = actions.get(`answer:${key}`);
     const running = act?.status === "running";
     const [button] = actionButton({ key: `move-act:${row.project}#${row.number}`, text: running ? "Answering…" : "Answer", primary: true, busy: running,
       hint: "Saves your answer for the shift's next pass", onClick: () => answerAction(row) });
-    return [button, act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null, openSpec];
+    return [button, act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null, open];
   }
 
   // The question's "more": shown only when the clamp cuts it (measured after each paint and on resize).
