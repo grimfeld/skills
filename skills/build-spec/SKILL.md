@@ -266,7 +266,7 @@ Skipped for a spec handed back at step 3 (no Agent tool): the caller runs it.
    - Previews "none": leave out the Preview line. Previews set but no URL found: "- **Preview:** Preview not found yet: see the PR's deployments".
    - Run a branch "none": leave out the command line. Both lines out: one line instead, "- **Check it out:** `git fetch origin <branch> && git switch --detach FETCH_HEAD`", with the branch filled in.
    - Manual testing: "- **Manual testing:** needed (<reason>)", or "needed" alone with no reason, or "- **Manual testing:** not needed".
-   - Try it on the Mac: only for a flagged PR (needed) with no preview URL; the shift prepares a testable copy of it on the Mac, which that command opens. Leave the line out otherwise.
+   - Try it on the Mac: only when the build's own spec (the `<n>` of its `spec/<n>-` branch, the one spec the shift reads) says needed and there is no preview URL; the shift prepares a testable copy of it on the Mac, which that command opens. Leave the line out otherwise, an absorbed spec's flag included: the Manual testing line still says needed for it, and the owner tries it from the Run this branch line.
    - No hand-checkable criterion: the list is the one line "Nothing to check by hand: the tests cover this spec."
 6. **Splice it** above Decisions: `uv run --no-project python ${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/update-pr-body.py --markers build:try-it --before build:decisions <pr> /tmp/build-spec-<n>/try-it.md`. Without `gh`, the "Splice a section into a PR body" row of `${CLAUDE_PLUGIN_ROOT}/references/github.md`, with the same `--markers build:try-it --before build:decisions`. A later run replaces the section in place.
 

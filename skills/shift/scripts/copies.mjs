@@ -27,7 +27,8 @@
 //     under refs/ship/, those refs alone and no FETCH_HEAD, retrying once on a lock. Before that
 //     fetch, the only git call but the clone with credentials, it checks the clone holds nothing a
 //     copy's build could have planted (cloneTampered: config keys ship didn't write, hooks), and
-//     clones it again if so. It checks the branch out into the copy's worktree
+//     clones it again if so; the clone and fetch read no global or system git config, with ship's
+//     own credential helper and the remote's protocol only (credentialedGit). It checks the branch out into the copy's worktree
 //     (~/.ship/copies/worktrees/<owner>-<repo>/try-pr-<n>), reused only when the clone still lists
 //     it as its worktree; then runs the default branch's Build environment Setup commands and the
 //     Run a branch command's build steps in it. Every other git call runs with copyEnv's variables,
@@ -47,7 +48,7 @@
 // Errors print `shift: <message>` on stderr and exit 1.
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { setPriority } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shift.mjs";
@@ -213,15 +214,16 @@ export function copyPlan(input, { managed = [], copies = [], records = {}, alive
     let free = environment.macBuildsAtOnce - own.filter((x) => SLOT_STATES.has(x?.state)).length - mine.filter(live).length;
     const prs = new Map(r.prs.map((pr) => [Number(pr.number), pr]));
     const due = { refresh: [], prepare: [] };
+    // A paused repo starts no preparer: no new copy and no refresh, so no PR code runs for it.
+    const paused = shiftPaused(r.shipping);
     for (const c of mine) {
       const pr = prs.get(c.pr);
       const e = copyEligibility(r.repo, pr);
       if (live(c) || e.why === "unknown") out.keep.push(c);
       else if (!e.eligible) out.remove.push({ repo: r.repo, pr: c.pr, path: copyPath(r.repo, c.pr, env), why: e.why });
-      else if (c.headSha !== pr.sha || c.state === "preparing") due.refresh.push(pr);
+      else if (!paused && (c.headSha !== pr.sha || c.state === "preparing")) due.refresh.push(pr);
       else out.keep.push(c);
     }
-    const paused = shiftPaused(r.shipping);
     for (const pr of [...prs.values()].sort((a, b) => a.number - b.number)) {
       if (!mine.some((c) => c.pr === Number(pr.number)) && copyEligibility(r.repo, pr).eligible && !paused) due.prepare.push(pr);
     }
@@ -332,10 +334,12 @@ export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, 
   const log = `${copyStem(repo, pr, env)}.log`;
   if (!copy || copy.path !== path) return no("not-prepared", "not prepared yet: a pass prepares it in a free Mac slot, after the builds. Try again in a few minutes.");
   if (copy.state === "preparing") {
-    if (alive(copy.pid)) return no("preparing", `it is being prepared (since ${copy.started_at ?? "a moment ago"}; output in ${log}).`);
+    if (alive(copy.pid)) return no("preparing", `it is being prepared (output in ${log}).`);
     return no("not-prepared", "its preparer stopped before finishing: the next pass prepares it again.");
   }
-  if (copy.state === "failed") return no("failed", `preparing it failed: ${copy.error ?? "unknown error"} (output in ${log}). It is prepared again when the branch moves.`);
+  // The record's error and times are written where the copy's build can write too: the message
+  // names only the log, which the owner reads as the PR's own output.
+  if (copy.state === "failed") return no("failed", `preparing it failed (output in ${log}). It is prepared again when the branch moves.`);
   const steps = runBranchSteps(runBranch(shipping), gathered.head);
   const stale = copy.headSha !== gathered.sha;
   const odd = steps?.notUnderstood ? ` Its Run a branch command isn't understood (${steps.notUnderstood}): start the app by hand in that folder.` : "";
@@ -432,6 +436,22 @@ export function cloneTampered(clone, remote, git) {
   return null;
 }
 
+// The environment and config of the clone and fetch that hold credentials. A copy's build runs as
+// the owner and can write ~/.gitconfig (or the system config) as well as the clone's: so these two
+// calls read neither (GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1), drop every credential
+// helper and use ship's own, which answers github.com alone with GH_TOKEN (or GITHUB_TOKEN), and
+// allow only the remote's own protocol: https, or file for an absolute local path (--remote).
+// Any other remote throws. → {env, pre}.
+const SHIP_HELPER = '!f() { cat >/dev/null; test "$1" = get || return 0; t="${GH_TOKEN:-$GITHUB_TOKEN}"; test -n "$t" || return 0; echo username=x-access-token; echo "password=$t"; }; f';
+export function credentialedGit(remote, env = process.env) {
+  const proto = /^https:\/\/[^\s]+$/.test(remote ?? "") ? "https" : isAbsolute(String(remote ?? "")) && !/^-/.test(remote) ? "file" : null;
+  if (!proto) throw new Error(`the copies' clone source must be an https URL or an absolute local path: ${JSON.stringify(remote ?? null)}`);
+  return {
+    env: { ...builderEnv(env), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    pre: ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${SHIP_HELPER}`, "-c", "protocol.allow=never", "-c", `protocol.${proto}.allow=always`],
+  };
+}
+
 // `area`'s clone, fetched: checked first (cloneTampered) and, when anything was planted in it,
 // deleted and cloned again, with no checkout and no hooks; then `refspecs` alone are fetched, no
 // FETCH_HEAD written. The clone and the fetch are the only git calls with credentials (a private
@@ -444,7 +464,8 @@ export function syncSideClone(repo, area, { env = process.env, remote, refspecs,
     log(`the ${area === "copies" ? "copies'" : "green jobs'"} clone ${why}: cloning it again`);
     rmSync(dirs.clone, { recursive: true, force: true });
   }
-  const withCredentials = makeGit({ env: builderEnv(env), bin, pre: [...COPY_GIT_CONFIG, ...FETCH_GIT_CONFIG], cwd: dirs.home, clean: scrub });
+  const cred = credentialedGit(remote, env);
+  const withCredentials = makeGit({ env: cred.env, bin, pre: [...COPY_GIT_CONFIG, ...FETCH_GIT_CONFIG, ...cred.pre], cwd: dirs.home, clean: scrub });
   let how = "fetched";
   if (!existsSync(join(dirs.clone, ".git"))) {
     rmSync(dirs.clone, { recursive: true, force: true });
