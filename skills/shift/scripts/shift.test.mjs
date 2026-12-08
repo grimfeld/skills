@@ -158,6 +158,25 @@ test("cli: snapshot prints a document the dashboard reads, from an empty pass", 
   assert.equal(doc.cap.night, 4);
 });
 
+test("cli: snapshot reads a stuck PR's Stuck section itself (SHIP_GH): the decision has the PR and its parsed options", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  mkdirSync(home, { recursive: true });
+  const gh = join(home, "fake-gh");
+  const body = "## Stuck\n**Question:** Drop or migrate?\n**Category:** Irreversible data changes\n**Options:**\n- **A** Migrate (recommended)\n- **B** Drop\n";
+  writeFileSync(gh, `#!/usr/bin/env node\nconst a = process.argv.slice(2);\nif (a.includes("repos/acme/app/pulls/9")) process.stdout.write(${JSON.stringify(body)});\nelse process.exit(1);\n`, { mode: 0o755 });
+  const night = (json, at) => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\nx`, created_at: at, author_association: "OWNER" });
+  const input = JSON.stringify({ repos: [{ repo: "acme/app", issues: [], prs: [{ number: 9, draft: false, head: "spec/4-x", sha: "a".repeat(40) }], stuck: [{ number: 4, title: "T", labels: [{ name: "spec:stuck" }], comments: [
+    night({ status: "stuck", pr: 9, reason: "crucial (data): drop the column?" }, "2026-12-08T10:00:00Z"),
+  ] }] }] });
+  const out = spawnSync("node", [script, "snapshot"], { encoding: "utf8", input, env: { ...process.env, SHIP_HOME: home, HOME: home, SHIP_GH: gh } });
+  assert.equal(out.status, 0, out.stderr);
+  const [d] = JSON.parse(out.stdout).decisions;
+  assert.deepEqual({ ...d, since: undefined }, {
+    repo: "acme/app", spec: 4, pr: 9, question: "Drop or migrate?", category: "Irreversible data changes", since: undefined,
+    options: [{ key: "a", text: "Migrate", recommended: true }, { key: "b", text: "Drop", recommended: false }],
+  });
+});
+
 test("cli: add, list, remove keep the config in SHIP_HOME/shift, private", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   let out = cli(home, "list");
