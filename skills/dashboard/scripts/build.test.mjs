@@ -210,7 +210,22 @@ test("the repo filter makes no connector call: the pills only store the choice, 
   // Each project's pipeline is built once per paint.
   assert.equal([...paint.matchAll(/pipelineOf\(/g)].length, 1, "one pipelineOf per project per paint");
   // Review links stay trusted: board.mjs's parsing, through outLink (Full report on claude.ai only).
-  const facts = page.match(/function reviewFacts\(item, prefix\) \{[^]*?\n  \}\n/)?.[0];
-  assert.match(facts, /link\(r\?\.reportUrl, "Full report", "report", CLAUDE_ONLY\)/);
-  assert.match(facts, /const a = outLink\(url, text,/);
+  const facts = page.match(/function reviewFacts\(item, prefix, \{ links = true \} = \{\}\) \{[^]*?\n  \}\n/)?.[0];
+  assert.match(facts, /factLink\(item, prefix, r\?\.reportUrl, "Full report", "report", CLAUDE_ONLY\)/);
+  assert.match(page, /const factLink = \(item, prefix, url, text, kind, hosts\) => \{\n\s*const a = outLink\(url, text,/);
+});
+
+test("a Review row's evidence line links only through factLink, to GitHub or the claude.ai report, and sets the try command as text", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const details = page.match(/const MOVE_DETAILS = \{[^]*?\n  \};\n/)?.[0];
+  assert.ok(details, "MOVE_DETAILS is found");
+  assert.doesNotMatch(details, /innerHTML|href:/);
+  const links = [...details.matchAll(/factLink\(row, "move", ([^,]+), "([^"]+)", "\w+"(?:, (\[[^\]]*\]))?\)/g)].map((m) => [m[1], m[2], m[3] ?? null]);
+  assert.deepEqual(links, [
+    ["ev?.links.decisions", "Read decisions", '["github.com"]'],
+    ["ev?.links.tryIt", "Try it", '["github.com"]'],
+    ["ev?.links.review", "Full review", '["claude.ai", "github.com"]'],
+    ["row.review?.previewUrl", "Preview", null],
+  ]);
+  assert.match(details, /el\("code", \{ [^\n]*text: ev\.tryCommand \}\)/);
 });

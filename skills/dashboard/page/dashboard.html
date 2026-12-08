@@ -187,6 +187,8 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .move-ctx .fact-bad { color: var(--danger); }
 .move-ctx a.fact-link { color: var(--accent); }
 .move-ctx .fact-crucial { color: var(--danger); }
+/* A Review row's evidence line: the Mac copy's command, then where to read and try the PR. */
+.move-evidence .try-command { font-size: 12px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; overflow-wrap: anywhere; user-select: all; }
 /* A Decide row with the shift's question: the question clamped to 3 lines ("more" opens it), the options under it. */
 .move-what.move-question { -webkit-line-clamp: 3; line-clamp: 3; }
 .move-what.move-question.is-open { display: block; overflow: visible; }
@@ -1452,20 +1454,20 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // A PR's review facts (board.mjs's prFacts): its riskFact, the PR it lands after when stacked, and
   // its review's Full report (claude.ai only) and Preview links, all from trusted parsing
   // (trustedReview, landsAfter). A Review row's under move-, a PR stage item's under stage- data-keys.
-  // A spec item has none.
-  function reviewFacts(item, prefix) {
+  // A spec item has none. links: false leaves the two links out (a Review row gives them on its
+  // evidence line, reviewEvidence).
+  const factLink = (item, prefix, url, text, kind, hosts) => {
+    const a = outLink(url, text, `${prefix}-${kind}:${item.project}#${item.number}`, hosts);
+    a?.classList.add("fact-link");
+    a?.setAttribute("aria-label", `${text} for PR #${item.number} (opens in a new tab)`);
+    return a;
+  };
+  function reviewFacts(item, prefix, { links = true } = {}) {
     const r = item.review;
-    const id = `${item.project}#${item.number}`;
-    const link = (url, text, kind, hosts) => {
-      const a = outLink(url, text, `${prefix}-${kind}:${id}`, hosts);
-      a?.classList.add("fact-link");
-      a?.setAttribute("aria-label", `${text} for PR #${item.number} (opens in a new tab)`);
-      return a;
-    };
     return [
       riskFact(r),
       item.landsAfter ? el("span", { text: `lands after #${item.landsAfter}` }) : null,
-      link(r?.reportUrl, "Full report", "report", CLAUDE_ONLY), link(r?.previewUrl, "Preview", "preview"),
+      ...(links ? [factLink(item, prefix, r?.reportUrl, "Full report", "report", CLAUDE_ONLY), factLink(item, prefix, r?.previewUrl, "Preview", "preview")] : []),
     ].filter(Boolean);
   }
   // A PR's Approve or Un-approve (a Review row's Approve, an Approved stage item's Un-approve), with its
@@ -1535,18 +1537,44 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const MOVE_FACTS = {
     // A shift question's category ("crucial: scope").
     decide: (row) => (row.ask?.category ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
-    // Its verdict, then reviewFacts (risks or out of date, lands after, Full report, Preview).
+    // Its verdict, its media and "manual testing needed" (board.mjs's reviewEvidence), then reviewFacts
+    // (risks or out of date, lands after); the links are on the row's evidence line (MOVE_DETAILS).
     review: (row) => {
       const r = row.review;
-      if (!r) return [el("span", { text: "not reviewed yet" }), ...reviewFacts(row, "move")];
-      const verdict = r.verdict && !r.outOfDate ? el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` }) : null;
-      return [verdict, ...reviewFacts(row, "move")].filter(Boolean);
+      const verdict = !r ? el("span", { text: "not reviewed yet" })
+        : r.verdict && !r.outOfDate ? el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` }) : null;
+      const ev = row.evidence;
+      return [verdict, MEDIA_FACT[ev?.media] ? el("span", { text: MEDIA_FACT[ev.media] }) : null,
+        ev?.manualTesting ? el("span", { class: "fact-warn", text: "manual testing needed" }) : null,
+        ...reviewFacts(row, "move", { links: false })].filter(Boolean);
     },
     // The failing check's cause, in words ("timed out"); a conflict is all in the what line.
     unblock: (row) => (row.check ? [el("span", { class: "fact-bad", text: row.check.cause })] : []),
     // The design itself (claude.ai only: board.mjs's designLink).
     turn: (row) => (row.designUrl ? [el("a", { class: "fact-link", href: row.designUrl, target: "_blank", rel: "noopener noreferrer",
       "data-key": `move-design:${row.project}#${row.number}`, "aria-label": `Open design for #${row.number} (opens in a new tab)`, text: "Open design" })] : []),
+  };
+
+  // A Review row's media, in words; "none" says nothing.
+  const MEDIA_FACT = { screens: "screenshots", demo: "demo video" };
+
+  // Lines under a row's context line, by group. A Review row's evidence line: the Mac copy's command
+  // when the shift prepared one, then Read decisions, Try it, Full review and Preview, each only when
+  // the PR has it. Every URL is board.mjs's (built from the project, or the review's claude.ai Full
+  // report) and checked again by outLink; the command is built there too and set as text.
+  const MOVE_DETAILS = {
+    review: (row) => {
+      const ev = row.evidence;
+      const id = `${row.project}#${row.number}`;
+      const parts = [
+        ev?.tryCommand ? el("span", {}, "Mac copy ready: ", el("code", { class: "mono try-command", "data-key": `move-try:${id}`, text: ev.tryCommand })) : null,
+        factLink(row, "move", ev?.links.decisions, "Read decisions", "decisions", ["github.com"]),
+        factLink(row, "move", ev?.links.tryIt, "Try it", "tryit", ["github.com"]),
+        factLink(row, "move", ev?.links.review, "Full review", "report", ["claude.ai", "github.com"]),
+        factLink(row, "move", row.review?.previewUrl, "Preview", "preview"),
+      ].filter(Boolean);
+      return parts.length ? [el("p", { class: "move-ctx move-evidence" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])))] : [];
+    },
   };
 
   // A link styled as a row's button, to GitHub (the URL is built from the project, never read from a body).
@@ -1669,7 +1697,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const act = (MOVE_ACTIONS[row.group]?.(row) ?? []).filter(Boolean);
     const what = row.ask ? questionLine(row) : [el("p", { class: "move-what", title: row.what, text: row.what })];
     return el("article", { class: `move${row.ask ? " has-ask" : ""}`, "data-project": row.project, "data-move": `${row.project}#${row.number}` },
-      el("div", { class: "move-text" }, ...what, ctx, ...(row.ask ? answerBody(row) : [])),
+      el("div", { class: "move-text" }, ...what, ctx, ...(MOVE_DETAILS[row.group]?.(row) ?? []), ...(row.ask ? answerBody(row) : [])),
       act.length ? el("div", { class: "move-act" }, ...act) : null);
   }
 
