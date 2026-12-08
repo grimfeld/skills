@@ -25,7 +25,9 @@ Deploying after a merge stays with the project's CD. This skill checks that one 
 Files, in `${CLAUDE_SKILL_DIR}`:
 - `templates/ship.yml` (the workflow) and `templates/shipping.md` (the doc). The workflow's first line, `# ship.yml version: <n>`, is the template's version; `shipping.md` follows it.
 - `templates/history/ship.v<n>.yml` and `shipping.v<n>.md`: every earlier version, as released. An upgrade renders the installed version from them to tell the project's own edits from the template's.
+- `scripts/cloud-setup.sh`: the setup script, committed into the project as `.claude/hooks/ship-cloud-setup.sh` (step 3). In a cloud session it pulls the Build environment's Image and runs its Setup commands; it needs nothing from the plugin.
 - `${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs`: its `environment` command reads a `shipping.md`'s Build environment section (step 4.2).
+- `scripts/detect.mjs`: proposes the Build environment lines from the repo's files (step 1.10). Its test is `scripts/detect.test.mjs`.
 - `scripts/render.mjs`: renders the current templates from a values file (step 4). Its test, `scripts/render.test.mjs`, also checks that this plugin's own repository matches the render with `scripts/this-repo.values.json`: a change to a template, or to grimfeld/skills' `ship.yml` or `shipping.md`, updates the others in the same PR.
 
 Changes to GitHub settings reach outside the repository, so show them all first and apply them only after a yes.
@@ -61,6 +63,7 @@ Read only, except the required-checks sync on a current install (step 0), which 
 7. **Bookkeeping files.** These are files most PRs touch, so they conflict often and need no review once merged together: glossaries, changelogs, docs indexes. Count how many of the last 30 merged PRs touch each file (`gh pr view <n> --json files`). Files touched by about 30% or more that are docs or indexes, not code or tests, are the candidates.
 8. **Cloud environments.** List the user's cloud environments with their IDs and names (`list_environments` from the Claude Code remote tools, where this session has them). Note the one named like the repository, if any. Where nothing can list them, ask for an `env_…` ID in step 2 instead, or "none chosen".
 9. **Upgrade only: what goes away.** List the open PRs with auto-merge on (`gh pr list --state open --limit 1000 --json number,autoMergeRequest`) and the open PRs labelled `conflicts` (`gh pr list --state open --limit 1000 --label conflicts`), and in `command` mode the open landing-batch PRs (head branch starting with the installed `LAND_BRANCH_PREFIX`). Version 2 took `ship` off a `conflicts` PR, so putting it back re-approves the PR, including anything pushed since: in the plan, list each one, and put `ship` back only on those the user confirms.
+10. **Build environment,** on a fresh install or an upgrade from version 6 or older. Run `node ${CLAUDE_SKILL_DIR}/scripts/detect.mjs <repo folder>`. It prints JSON: the proposed `setup`, `check` and `macOnly` commands, an `image` (or `null`), and `reasons`, the file each came from. It reads only the repo's files and is a proposal, not a decision.
 
 Done when you hold every item above.
 
@@ -81,7 +84,8 @@ Otherwise, ask the user the open choices in one `AskUserQuestion` round, giving 
 - **Bookkeeping files:** the candidates from step 1.7, as globs. A conflict only in these files is mechanical to resolve.
 - **Cloud environment:** the one `/ship:night-shift` creates builder routines in, from step 1.8, or "none chosen". Recommend the one named like the repository.
 - **Try it:** where previews come from, and the command that runs a branch, from step 1.4's Previews and Run a branch findings. Each can be "none".
-- **Build environment:** what a build needs, as `shipping.md`'s Build environment section explains: **Builds** (`cloud` or `mac`), **Mac builds at once** (a number), **Image** (a container image, or "none"), **Setup** commands that install the project's toolchains, **Check** commands that prove each one works, and **Mac only** local checks a cloud session can't run. Recommend `cloud`, 1, and "none" for the rest unless the user names the project's toolchains. Setup commands run again in every session, so recommend ones that skip what is already installed (`command -v <tool> >/dev/null || <install>`).
+- **Build environment:** what a build needs, as `shipping.md`'s Build environment section explains: **Builds** (`cloud` or `mac`), **Mac builds at once** (a number), **Image** (a container image, or "none"), **Setup** commands that install the project's toolchains, **Check** commands that prove each one works, and **Mac only** local checks a cloud session can't run. Recommend `cloud` and 1. For Image, Setup, Check and Mac only, show step 1.10's proposal with its reasons, and ask which lines the user accepts; write only those, and "none" for a line they accept nothing of. Setup commands run again in every session, so recommend ones that skip what is already installed (`command -v <tool> >/dev/null || <install>`).
+  - A proposed Mac only command is a desktop build, rarely already a local check: offer to add it to the local checks along with it.
   - Each Mac only command must be one of the local checks, character for character. Refuse any that isn't: name it, and ask again until the user makes it a local check or drops it from Mac only. Write nothing before then.
 
 When step 1.1 planned a Repository group, there is no history to read: don't ask the required checks or bookkeeping files (take step 1.1's defaults), and recommend `merge` as the merge method.
@@ -107,7 +111,9 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
   - `.claude/settings.json`:
     - add `extraKnownMarketplaces.grimfeld` (`{"source": {"source": "github", "repo": "grimfeld/skills"}}`)
     - add `enabledPlugins["ship@grimfeld"] = true`
-    - keep everything already there
+    - add a `SessionStart` hook that runs the setup script in cloud sessions: append `{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ship-cloud-setup.sh\"", "timeout": 600}]}` to `hooks.SessionStart`. Skip it when a `SessionStart` hook's command already names `.claude/hooks/ship-cloud-setup.sh`, so a re-run adds no second one.
+    - keep everything already there: every other key, and every other hook, `SessionStart` ones included
+  - `.claude/hooks/ship-cloud-setup.sh`: a copy of `${CLAUDE_SKILL_DIR}/scripts/cloud-setup.sh`, replacing any older copy. It does nothing outside a cloud session (`CLAUDE_CODE_REMOTE` not `true`) or without a Build environment section; in one, it pulls the Image, runs each Setup command, prints the ones that fail and exits 0, so the session starts and the builder's Check decides.
   - One line in `CLAUDE.md` (or `AGENTS.md`): "How work ships: `docs/agents/shipping.md`."
 - **Repository settings**, applied after the PR merges:
   - Upgrade only: the upgrade steps.
@@ -137,7 +143,7 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
   - Create a fine-grained token for this repository with Pull requests read/write.
   - Add it as the Dependabot secret `SHIP_TOKEN`: run `gh secret set SHIP_TOKEN --app dependabot --repo <owner>/<repo>` in a separate terminal, not with `!` in the Claude session (it can't prompt there and saves an empty value), or paste the token at `https://github.com/<owner>/<repo>/settings/secrets/dependabot`.
   - Why it's needed: a label added with GitHub's default token doesn't start other workflows, so without it the `ship` label `dependabot` adds never turns the `ship` status green.
-  - Cloud sessions don't install plugins from `.claude/settings.json`. Point the user to the `grimfeld/skills` README's cloud setup script for their cloud environment.
+  - Cloud sessions now install the project's toolchains from the repo's `SessionStart` hook. If the cloud environment's setup script installs them too, the user can remove those lines from it; the hook doesn't run in multi-repo sessions, where the builder's own check runs Setup instead.
 
 ## 4. Write the files
 
@@ -177,7 +183,7 @@ Work in a branch, through a worktree if the project's docs say so.
    - Pin any `uses:` in `ship.yml` the way the repo's other workflows do. If they pin to commit SHAs, pin these too (`actions/checkout@<sha> # vX.Y.Z`): a repo that requires SHAs fails the whole workflow at startup over one tag.
    - Check the Build environment: `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs environment < <shipping.md>` prints the section as it reads it. Its `macOnlyNotLocal` lists the Mac only commands that aren't local checks: with any, refuse as step 2 says, naming each, and write nothing. Each of its `warnings` is a line it couldn't read: fix the value and render again.
    - Done when `ship.yml` parses as YAML (`ruby -ryaml -e 'YAML.load_file(ARGV[0])'` or `python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))'`, whichever exists). If `actionlint` is installed, run it too.
-3. **Settings and `CLAUDE.md`:** edit them in place.
+3. **Settings, setup script and `CLAUDE.md`:** edit `.claude/settings.json` and `CLAUDE.md` in place, and copy the setup script, as step 3 lists. Done when `.claude/settings.json` parses as JSON with its earlier keys unchanged.
 4. **Commit and open the PR.**
    - Body: what each file does, the settings that follow the merge, and the user's to-do list from step 3.
    - Open it as ready, not draft. It's the one PR that can't carry its own gate yet, so the user merges it themselves.
@@ -198,7 +204,7 @@ Re-read each setting to confirm it took:
 2. Report:
    - what changed
    - what was verified
-   - what's still on the user's list (the `SHIP_TOKEN` Dependabot secret, the cloud setup script, and the to-dos of each version passed)
+   - what's still on the user's list (the `SHIP_TOKEN` Dependabot secret, the cloud environment's setup script lines the hook replaces, and the to-dos of each version passed)
    - the CD finding from step 1.4
    - with Previews "none": that the project has no preview deploys, so a build PR's Try it section has no preview link, and that turning them on in the project's CD (Vercel or Netlify preview deployments, or a workflow that deploys each PR) would give one. Change nothing to make them.
    - that `/ship:land` lands the approved PRs
@@ -247,4 +253,4 @@ Each entry also gives what rendering that version needs beyond the current rules
   - Nothing to ask. Nothing else changes: no labels, ruleset changes, upgrade steps or user to-dos.
 - **7:** `shipping.md` gains a "Build environment" section: where builds run (`__BUILDS__`, `cloud` or `mac`), how many Mac builds run at once (`__MAC_BUILDS_AT_ONCE__`, default 1), a container image (`__BUILD_IMAGE__`), and the Setup, Check and Mac only commands (`__BUILD_SETUP__`, `__BUILD_CHECK__`, `__BUILD_MAC_ONLY__`, lists). Each Mac only command is one of the local checks. `ship.yml` changes only its version line.
   - Rendering: version 6's base renders with the current rules (`scripts/render.mjs`); it has no "Build environment" section.
-  - Ask only for the six Build environment values (step 2), with your proposal for each, and check Mac only as step 2 says. No new labels, ruleset changes, upgrade steps or user to-dos.
+  - Ask only for the six Build environment values (step 2), with step 1.10's proposal for each, and check Mac only as step 2 says. No new labels, ruleset changes, upgrade steps or user to-dos.
