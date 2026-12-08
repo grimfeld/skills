@@ -734,6 +734,22 @@ test("plan: a commented Mac dispatch whose record is still held is relaunched; a
   assert.deepEqual(queue([repoOf("acme/a", [dispatched(1, "r1")])], { cap: 4 }).relaunch, []);
 });
 
+test("plan: while a usage-limit reset is ahead, a held Mac build isn't relaunched; it is after the reset", () => {
+  const lines = [
+    logLine({ at: "2026-12-08T22:51:00Z", event: "dispatched", repo: "acme/a", number: 3, host: "mac", record: { id: "r3", log: "~/l3" } }),
+    JSON.stringify({ at: "2026-12-08T22:55:00Z", event: "usage-limit", reset: "2026-12-09T03:00:00Z", parsed: true, message: "x" }),
+  ];
+  const commented = issue(3, { labels: ["spec:building"], comments: [note({ status: "dispatched", shift: "shift", host: "mac", record: { id: "r3", log: "~/l3" } }, "2026-12-08T22:52:00Z")] });
+  const opts = (now) => ({ config: { ...parseConfig(""), caps: { day: 4, night: 4 } }, lines, now, records: { "acme/a": [held("r3")] } });
+  const during = passPlan({ repos: [repoOf("acme/a", [commented])] }, opts(PLAN_NOW));
+  assert.equal(during.limitReset, "2026-12-09T03:00:00Z");
+  assert.deepEqual(during.relaunch, []);
+  assert.equal(during.inFlight, 1);
+  const later = passPlan({ repos: [repoOf("acme/a", [commented])] }, opts(new Date("2026-12-09T03:10:00Z")));
+  assert.equal(later.limitReset, null);
+  assert.deepEqual(later.relaunch, [{ repo: "acme/a", number: 3, record: "r3" }]);
+});
+
 test("cli: queue reads the Mac runner's records and lists a held one in flight for relaunch", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   const [file] = queueBuilds("acme/app", "shift", [{ specs: [5] }], { env: { SHIP_HOME: home }, hold: true });

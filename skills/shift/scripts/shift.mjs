@@ -59,7 +59,7 @@
 //     dispatch: [{repo, number, title, kind: spec|bug, host: cloud|mac, rule, reason}],
 //     uncommented: [{repo, number, host, session|record}], relaunch: [{repo, number, record: <id>}],
 //     skipped: [{repo, number, why: paused|stuck|uncertain|mac-full, reason}]}. While a usage-limit
-//     stop's reset is ahead (limitReset), dispatch is empty. A build in flight counts against the
+//     stop's reset is ahead (limitReset), dispatch and relaunch are empty. A build in flight counts against the
 //     cap: a trusted dispatch comment no build status has ended (day-shift.mjs's shiftInFlight), or
 //     a start shift.log has and GitHub doesn't, newer than the issue's latest status: `uncommented`
 //     (its dispatched comment is due) or a timed-out start (`uncertain`), held for one pass while
@@ -398,7 +398,7 @@ function allocate(tiers, { free, after, macFree, skipped }) {
 
 // The pass's plan, from what the skill gathered ({repos: [as queue takes them]}), the config
 // (caps, hours, repo order) and the log: the cap for `now`, the usage-limit reset still ahead
-// (then nothing is dispatched), and queue's dispatches, rotating after the log's last dispatch,
+// (then nothing is dispatched or relaunched), and queue's dispatches, rotating after the log's last dispatch,
 // with the log's starts GitHub doesn't show yet (loggedStarts).
 export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new Date(), records = {} } = {}) {
   const cap = capFor(now, config);
@@ -410,6 +410,9 @@ export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new
   };
   const repos = [...(input?.repos ?? [])].sort((a, b) => order(a) - order(b));
   const plan = queue(repos, { cap: reset ? 0 : cap, after, logged: loggedStarts(lines), now, records });
+  // A held Mac build launched now would run against an account out of quota: its record stays
+  // held, and the first pass after the reset launches it.
+  if (reset) plan.relaunch = [];
   return { now: now.toISOString(), cap, limitReset: reset, after, ...plan };
 }
 
