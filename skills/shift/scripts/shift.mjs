@@ -93,6 +93,12 @@
 //     /ship:shift status. See supervise.mjs, which holds their rules; this script only dispatches
 //     their command lines. `lock` records when each pass started (last-pass.json) for status.
 //
+//   token [--missing] / notify < pass.json
+//     Telling the owner (spec #316): the token's check and the notifications for a failing token
+//     and a crucial decision waiting. See notify.mjs. While the last check failed, queue,
+//     green-plan and copies start nothing (their dispatch, relaunch, start, rerun, prepare and
+//     refresh are empty, and `token` names the failure).
+//
 //   green-choice < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "now", "pr": {…}}
 //     The PR-green choice for one ready PR (spec #317), by greenChoice below: {action:
 //     merge|rerun|fix|none, why, reason}, with the failing `checks` ([{name, id, run}]) for rerun and
@@ -923,9 +929,10 @@ export function renderPlist({ label = LABEL, programArgs, workingDirectory, log,
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 // The script launchd runs: the token goes from the Keychain into GH_TOKEN and nowhere else,
-// then claude runs one pass from the shift's directory. No token: it says so and starts nothing.
-export function renderWrapper({ claude, dir, tools = passTools() }) {
-  for (const [what, path] of [["claude", claude], ["dir", dir]]) {
+// then claude runs one pass from the shift's directory. No token: it says so, records it and
+// notifies the owner once (`shift.mjs token --missing`, with node's absolute path), and starts nothing.
+export function renderWrapper({ claude, dir, tools = passTools(), node = process.execPath, script = join(HERE, "shift.mjs") }) {
+  for (const [what, path] of [["claude", claude], ["dir", dir], ["node", node], ["script", script]]) {
     if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`${what} must be an absolute path: ${JSON.stringify(path)}`);
   }
   return [
@@ -933,6 +940,7 @@ export function renderWrapper({ claude, dir, tools = passTools() }) {
     "# Written by /ship:shift install: launchd runs this about every 10 minutes. Holds no secret.",
     'GH_TOKEN="$(/usr/bin/security find-generic-password -s ship-shift -a github -w)" || {',
     '  echo "shift: no shift token in the Keychain (service ship-shift, account github): run /ship:shift install" >&2',
+    `  ${shq(node)} ${shq(script)} token --missing >/dev/null 2>&1`,
     "  exit 1",
     "}",
     "export GH_TOKEN",
@@ -1111,11 +1119,20 @@ function main(argv) {
       if (Number.isNaN(now.getTime())) throw new Error("--now takes an ISO time");
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
       const records = Object.fromEntries((input?.repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => [r.repo, readRecords(r.repo)]));
-      return print(passPlan(input, { config: readConfig(), lines: readLog(shiftDirs()), now, records }));
+      const plan = passPlan(input, { config: readConfig(), lines: readLog(shiftDirs()), now, records });
+      return import("./notify.mjs").then((notify) => print(notify.holdForToken(plan, notify.readNotified())));
     }
     case "log":
       return print(appendLog(shiftDirs(), JSON.parse(readFileSync(0, "utf8") || "null")));
+    case "token":
+    case "notify":
+      return import("./notify.mjs").then((notify) => notify.main([cmd, ...rest]));
     case "copies":
+      return import("./notify.mjs").then((notify) => {
+        const notified = notify.readNotified();
+        if (notify.tokenFailing(notified)) return print(notify.holdForToken({ prepare: [], refresh: [], remove: [], keep: [], waiting: [] }, notified));
+        return import("./copies.mjs").then((copies) => copies.main([cmd, ...rest]));
+      });
     case "prepare-copy":
     case "try":
       return import("./copies.mjs").then((copies) => copies.main([cmd, ...rest]));
@@ -1133,7 +1150,7 @@ function main(argv) {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
       const reset = limitReset(readLog(shiftDirs()), new Date());
       const plan = greenPlan(input, { jobs: readGreenJobs(), limitReset: reset });
-      return print({ limitReset: reset, ...plan });
+      return import("./notify.mjs").then((notify) => print(notify.holdForToken({ limitReset: reset, ...plan }, notify.readNotified())));
     }
     case "green-start": {
       const pr = flag(rest, "--pr");
@@ -1155,7 +1172,7 @@ function main(argv) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section|classify|status --status <file>");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify");
   }
 }
 

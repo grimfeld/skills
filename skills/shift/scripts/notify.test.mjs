@@ -1,0 +1,198 @@
+// node --test skills/shift/scripts/notify.test.mjs
+process.env.TZ = "UTC";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { tokenState, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT } from "./notify.mjs";
+import { renderStatus, tokenLines } from "./supervise.mjs";
+
+const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
+const NOW = new Date("2026-12-08T12:00:00Z");
+const ago = (min) => new Date(NOW.getTime() - min * 60_000).toISOString();
+const marked = (json, created_at, author_association = "OWNER") => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\ntext`, created_at, author_association });
+const stuckIssue = (number, reason, at = ago(30), association = "OWNER") => ({ number, labels: [{ name: "spec:stuck" }], comments: [marked({ status: "stuck", reason }, at, association)] });
+
+// --- the token's health
+
+test("token: a check that succeeds is ok; none in GH_TOKEN is missing; a 401 is expired", () => {
+  assert.deepEqual(tokenState({ hasToken: true, status: 0, stderr: "" }), { state: "ok", why: "" });
+  assert.deepEqual(tokenState({ hasToken: false }), { state: "missing", why: "no token in the Keychain (service ship-shift, account github)" });
+  assert.equal(tokenState({ hasToken: true, status: 1, stderr: "gh: Bad credentials (HTTP 401)\n" }).state, "expired");
+  assert.equal(tokenState({ hasToken: true, status: 1, stderr: "HTTP 401: Unauthorized" }).state, "expired");
+});
+
+test("token: another failure (the network, GitHub down) is unknown, not a token failure", () => {
+  const s = tokenState({ hasToken: true, status: 1, stderr: "error connecting to api.github.com\n" });
+  assert.equal(s.state, "unknown");
+  assert.equal(s.why, "error connecting to api.github.com");
+});
+
+test("token: the reason never carries a token-shaped string", () => {
+  const s = tokenState({ hasToken: true, status: 1, stderr: "gh: bad github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz (HTTP 401)" });
+  assert.ok(!s.why.includes("github_pat_11ABCDEFG"), s.why);
+});
+
+test("token: notifies on the first failing check, not again while it keeps failing, and again after it worked", () => {
+  const first = tokenPlan({}, { state: "expired", why: "HTTP 401" }, NOW);
+  assert.equal(first.send.length, 1);
+  assert.match(first.send[0].message, /expired/);
+  assert.equal(first.next.token.state, "expired");
+  assert.equal(first.next.token.since, NOW.toISOString());
+
+  const later = new Date(NOW.getTime() + 600_000);
+  const again = tokenPlan(first.next, { state: "expired", why: "HTTP 401" }, later);
+  assert.equal(again.send.length, 0);
+  assert.equal(again.next.token.since, NOW.toISOString(), "the episode keeps its start");
+
+  const missing = tokenPlan(again.next, { state: "missing", why: "no token" }, later);
+  assert.equal(missing.send.length, 0, "missing after expired is the same episode");
+
+  const ok = tokenPlan(missing.next, { state: "ok", why: "" }, later);
+  assert.equal(ok.send.length, 0);
+  assert.equal(ok.next.token.state, "ok");
+  assert.equal(tokenPlan(ok.next, { state: "expired", why: "HTTP 401" }, later).send.length, 1, "a new episode notifies");
+});
+
+test("token: an unknown check keeps the last state and notifies nothing", () => {
+  const failing = { token: { state: "expired", since: ago(20), why: "HTTP 401" } };
+  assert.deepEqual(tokenPlan(failing, { state: "unknown", why: "offline" }, NOW), { send: [], next: failing });
+  assert.deepEqual(tokenPlan({}, { state: "unknown", why: "offline" }, NOW).send, []);
+});
+
+test("token: a failing one holds the pass's starts: no dispatch, no relaunch, no green job or re-run, no copy", () => {
+  const failing = { token: { state: "missing", since: ago(5), why: "no token" } };
+  assert.equal(tokenFailing(failing), true);
+  assert.equal(tokenFailing({ token: { state: "ok" } }), false);
+  assert.equal(tokenFailing({}), false);
+  const plan = { cap: 4, inFlight: 1, dispatch: [{ repo: "a/b", number: 1 }], relaunch: [{ repo: "a/b", record: "r" }], uncommented: [], skipped: [] };
+  assert.deepEqual(holdForToken(plan, failing), { ...plan, dispatch: [], relaunch: [], token: "missing" });
+  assert.equal(holdForToken(plan, {}), plan);
+  const green = { start: [{ pr: 1 }], rerun: [{ pr: 2 }], running: [], waiting: [], none: [] };
+  assert.deepEqual(holdForToken(green, failing), { ...green, start: [], rerun: [], token: "missing" });
+});
+
+// --- crucial decisions waiting
+
+test("decision: a stuck reason naming a crucial question, a person's sign-off or the spec is a decision", () => {
+  for (const r of ["crucial (security and access): who may see drafts", "contradicts the spec's 'no new deps'", "needs-person finding: auth change", "crucial (money or the outside world): needs sign-off", "a decision for the owner: which store", "question: drop the old table?"]) {
+    assert.equal(isDecision(r), true, r);
+  }
+});
+
+test("decision: a mechanical stuck reason is not", () => {
+  for (const r of ["depends on #315, which is stuck", "red check after 2 fix rounds", "review head mismatch", "ticket #12 couldn't be built", "session check: ship plugin missing", ""]) {
+    assert.equal(isDecision(r), false, r);
+  }
+});
+
+test("decision: the stuck specs waiting on one, keyed by repo, number and the stuck comment's time; untrusted comments don't count", () => {
+  const repos = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): drop the column?"), stuckIssue(5, "red check after 2 fix rounds"), stuckIssue(6, "crucial (x): y", ago(10), "NONE")] }];
+  assert.deepEqual(decisionWaits(repos), [{ key: "acme/app#4", repo: "acme/app", number: 4, at: ago(30), why: "crucial (data): drop the column?" }]);
+});
+
+test("decision: notified once per decision, not every pass; a new stuck on the same spec is a new one", () => {
+  const repos = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): drop the column?")] }];
+  const first = notifyPlan({}, repos);
+  assert.equal(first.send.length, 1);
+  assert.equal(first.send[0].title, "Ship: a decision waits for you");
+  assert.match(first.send[0].message, /^acme\/app#4: crucial \(data\): drop the column\?$/);
+  assert.equal(notifyPlan(first.next, repos).send.length, 0);
+  const restuck = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): still?", ago(1))] }];
+  assert.equal(notifyPlan(first.next, restuck).send.length, 1);
+});
+
+test("decision: a settled one is forgotten; a repo left out of the pass keeps what was notified", () => {
+  const prev = { decisions: { "acme/app#4": ago(30), "acme/other#9": ago(50) } };
+  const { next } = notifyPlan(prev, [{ repo: "acme/app", stuck: [] }]);
+  assert.deepEqual(next.decisions, { "acme/other#9": ago(50) });
+});
+
+test("decision: the token state is kept when decisions are planned", () => {
+  const prev = { token: { state: "expired", since: ago(5) }, decisions: {} };
+  assert.deepEqual(notifyPlan(prev, []).next.token, prev.token);
+});
+
+test("decision: the message is one short line, with no line break or markup", () => {
+  const repos = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial: a\nb <!-- c -->" + "x".repeat(300))] }];
+  const [n] = notifyPlan({}, repos).send;
+  assert.ok(!n.message.includes("\n"));
+  assert.ok(!n.message.includes("<"));
+  assert.ok(n.message.length <= 160, n.message.length);
+});
+
+// --- raising it on the Mac
+
+test("notification: osascript gets the text as arguments, never inside the script it runs", () => {
+  const argv = notificationArgv({ title: 'T "x"', message: 'say "hi" & do shell script "rm -rf ~"' });
+  assert.equal(argv[0], "/usr/bin/osascript");
+  assert.deepEqual(argv.slice(1, 3), ["-e", NOTIFY_SCRIPT]);
+  assert.deepEqual(argv.slice(3), ['T "x"', 'say "hi" & do shell script "rm -rf ~"']);
+  assert.ok(!NOTIFY_SCRIPT.includes("hi"));
+  assert.match(NOTIFY_SCRIPT, /on run argv/);
+});
+
+// --- status
+
+test("status: a failing token is said first, then the rest", () => {
+  const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [] }], installed: false, lastPass: { at: ago(4) }, now: NOW, token: { state: "expired", since: ago(30), why: "HTTP 401" } });
+  const lines = text.split("\n");
+  assert.match(lines[0], /^The shift's token failed at 11:30 \(expired: HTTP 401\): no pass dispatches until it works\./);
+  assert.match(lines[1], /install/);
+  assert.match(text, /acme\/app: nothing building/);
+});
+
+test("status: a working or never-checked token says nothing", () => {
+  assert.deepEqual(tokenLines(null, NOW), []);
+  assert.deepEqual(tokenLines({ state: "ok" }, NOW), []);
+  assert.match(tokenLines({ state: "missing", since: ago(3), why: "no token" }, NOW)[0], /missing/);
+});
+
+// --- the command line
+
+const run = (args, home, input = "", env = {}) => spawnSync(process.execPath, [script, ...args], { input, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, SHIP_HOME: join(home, ".ship"), SHIP_NO_NOTIFY: "1", ...env } });
+
+test("cli: `token --missing` records the failure, notifies once, and queue then dispatches nothing", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
+  const first = run(["token", "--missing"], home);
+  assert.equal(first.status, 0, first.stderr);
+  const out = JSON.parse(first.stdout);
+  assert.equal(out.ok, false);
+  assert.equal(out.state, "missing");
+  assert.equal(out.notified, true);
+  const file = join(home, ".ship", "shift", "notified.json");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(run(["token", "--missing"], home).stdout).notified, false);
+
+  writeFileSync(join(home, ".ship", "shift", "config.json"), JSON.stringify({ repos: ["acme/app"] }));
+  const pass = { repos: [{ repo: "acme/app", shipping: "", issues: [{ number: 1, title: "x", labels: [{ name: "spec:ready" }], created_at: ago(60), comments: [] }] }] };
+  const q = run(["queue"], home, JSON.stringify(pass));
+  assert.equal(q.status, 0, q.stderr);
+  const plan = JSON.parse(q.stdout);
+  assert.deepEqual(plan.dispatch, []);
+  assert.equal(plan.token, "missing");
+});
+
+test("cli: `token` with GH_TOKEN checks it with gh, and never prints it", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
+  const bin = join(home, "bin");
+  spawnSync("mkdir", ["-p", bin]);
+  writeFileSync(join(bin, "gh"), '#!/bin/sh\necho "gh: Bad credentials (HTTP 401)" >&2\nexit 1\n', { mode: 0o755 });
+  const r = run(["token"], home, "", { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "github_pat_SECRET0123456789abcdef" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes("SECRET") && !r.stderr.includes("SECRET"));
+  assert.equal(JSON.parse(r.stdout).state, "expired");
+  assert.ok(!readFileSync(join(home, ".ship", "shift", "notified.json"), "utf8").includes("SECRET"));
+});
+
+test("cli: `notify` notifies each crucial decision once", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
+  const pass = JSON.stringify({ repos: [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): drop it?")] }] });
+  const first = JSON.parse(run(["notify"], home, pass).stdout);
+  assert.deepEqual(first.sent.map((s) => s.message), ["acme/app#4: crucial (data): drop it?"]);
+  assert.equal(first.waiting, 1);
+  assert.deepEqual(JSON.parse(run(["notify"], home, pass).stdout).sent, []);
+});

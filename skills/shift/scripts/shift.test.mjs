@@ -330,10 +330,18 @@ test("wrapper: with no token in the Keychain it says so and starts no pass", () 
   writeFileSync(join(bin, "claude"), `#!/bin/sh\necho ran > '${dir}/ran'\n`, { mode: 0o755 });
   const sh = renderWrapper({ claude: join(bin, "claude"), dir });
   writeFileSync(join(dir, "pass.sh"), sh);
-  const out = spawnSync("/bin/sh", [join(dir, "pass.sh")], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+  const out = spawnSync("/bin/sh", [join(dir, "pass.sh")], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", SHIP_HOME: join(dir, "ship"), SHIP_NO_NOTIFY: "1" } });
   if (out.status === 0) return; // a Mac whose Keychain has the item: nothing to check here
   assert.match(out.stderr, /no shift token in the Keychain/);
   assert.throws(() => readFileSync(join(dir, "ran")));
+  // It records the missing token, which notifies the owner and holds the next passes' starts.
+  assert.equal(JSON.parse(readFileSync(join(dir, "ship", "shift", "notified.json"), "utf8")).token.state, "missing");
+});
+
+test("wrapper: records a missing token with node's and shift.mjs's absolute paths, the token never named", () => {
+  const sh = renderWrapper({ claude: "/c/claude", dir: "/d", node: "/n/node", script: "/p/shift.mjs" });
+  assert.match(sh, /^  '\/n\/node' '\/p\/shift\.mjs' token --missing >\/dev\/null 2>&1$/m);
+  assert.throws(() => renderWrapper({ claude: "/c/claude", dir: "/d", node: "node" }), /absolute/);
 });
 
 test("wrapper: quotes paths with spaces and quotes; refuses relative ones", () => {

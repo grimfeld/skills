@@ -32,6 +32,7 @@ Everything is in `~/.ship/shift/` on the Mac (`$SHIP_HOME` moves `~/.ship`, as f
 - `queue`, `start-cloud`, `comment`, `log`: a pass's dispatch, used as "Dispatch" says. The log, `shift.log` in the same directory, holds one JSON line per dispatch, per start that timed out (`uncertain`) and per usage-limit stop.
 - `green-plan`, `green-start`, `green-choice`, `green-marker`, `green-comment`, `green-section`: keeping ready PRs green, used as "Keep ready PRs green" and "green" say. Each job's record and output are in `green/` in the same directory; its worktree is `~/.ship/worktrees/<owner>-<repo>/green-pr-<n>`.
 - `classify`, `status --status <file>`: supervision, used as "Supervise" and "status" say (their rules are in `${CLAUDE_SKILL_DIR}/scripts/supervise.mjs`). `lock` records when each pass started, in `last-pass.json` in the same directory, for `status`'s next pass time.
+- `token`, `notify`: telling the owner, used as "A pass" and "Supervise" say (their rules are in `${CLAUDE_SKILL_DIR}/scripts/notify.mjs`). They record the token's last check and the decisions already notified in `notified.json` in the same directory, and raise a desktop notification themselves (macOS's `osascript`, the text passed as its arguments), so a pass needs no tool beyond its own. While the last check failed, `queue`, `green-plan` and `copies` start nothing.
 - `copies`, `prepare-copy`, `try <owner/repo>#<pr>`: prepared copies of flagged PRs, used as "Prepared copies" and "try" say; `prepare-copy` is the preparer `copies` starts, never run by hand. Each copy's record and output are in `copies/` in the same directory; the copy itself is a worktree of the copies' own clone (apart from the Mac runner's), `~/.ship/copies/worktrees/<owner>-<repo>/try-pr-<n>`. (The Manual testing flag is read by build-spec's `spec-flags.mjs`.)
 
 ## The shift's token
@@ -42,7 +43,7 @@ The pass gets GitHub access from a fine-grained token kept in the Keychain (serv
 GH_TOKEN=$(security find-generic-password -s ship-shift -a github -w) gh api repos/<owner>/<repo> --jq .full_name
 ```
 
-In a pass, `GH_TOKEN` already holds it (the job's wrapper set it): use `gh` as is.
+In a pass, `GH_TOKEN` already holds it (the job's wrapper set it): use `gh` as is. When the wrapper can't read it from the Keychain, it starts no pass and runs `shift.mjs token --missing`, which records that and notifies the owner.
 
 With no such item (`security` exits non-zero: the shift isn't installed yet, or this isn't a Mac), check with your own `gh` login instead and say once that the reach shown is your login's, not the shift's token's.
 
@@ -75,7 +76,7 @@ Prints, per managed repo, the builds in flight (host, since when, state), what w
 2. For each repo, with the shift's token as "The shift's token" says (or your own login, saying so once):
    - `reachable`: whether `gh api repos/<owner>/<repo> --jq .full_name` succeeds. Unreachable: gather nothing more for it.
    - `issues`, `stuck` and `prs`, as "Supervise" gathers them.
-3. Write `{"repos": [{"repo", "reachable", "issues", "stuck", "prs"}, …]}` to a file in a new `mktemp -d` folder, run `shift.mjs status --status <file>`, and print its output as is. It says to run `/ship:shift add` when no repo is managed, and to run `install` first when the job isn't installed.
+3. Write `{"repos": [{"repo", "reachable", "issues", "stuck", "prs"}, …]}` to a file in a new `mktemp -d` folder, run `shift.mjs status --status <file>`, and print its output as is. It says to run `/ship:shift add` when no repo is managed, that the shift's token is failing first when the last pass's check failed (missing or expired: no pass dispatches until it works), and to run `install` first when the job isn't installed.
 
 ## try <owner/repo>#<pr>
 
@@ -145,11 +146,12 @@ Both need the owner's Mac. Run `uname -s`; anything but `Darwin`: say "The shift
 A pass runs headless (`claude -p`), most often from the job: it can't ask anyone anything.
 
 1. **Take the lock** before anything else: `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs lock --pid $PPID` (`$PPID` in your Bash command is your own `claude` process, so the lock ends with you). With `"acquired": false`, print "Another pass (pid <pid>) is still running: this one stops." and stop, without unlocking. Acquired, it prints `tmp`, the pass's folder for its files.
-2. Dispatch (below).
-3. Supervise (below).
-4. Prepared copies (below).
-5. Keep ready PRs green (below).
-6. **Release the lock** at the end, whatever happened before, after an error too: `shift.mjs unlock --pid $PPID`.
+2. **Check the token:** `shift.mjs token`. It checks `GH_TOKEN` with one `gh api user` call (the token never in its output), records the result and, on the first failing check since it last worked, raises a desktop notification. With `"ok": false` (`missing` or `expired`), print "The shift's token is <state> (<why>): this pass starts nothing." and go to step 7: every step below needs GitHub. `unknown` (GitHub or the network failed, not the token) keeps the last check's result: go on.
+3. Dispatch (below).
+4. Supervise (below).
+5. Prepared copies (below).
+6. Keep ready PRs green (below).
+7. **Release the lock** at the end, whatever happened before, after an error too: `shift.mjs unlock --pid $PPID`.
 
 ### Dispatch
 
@@ -194,7 +196,8 @@ After Dispatch, the pass classifies every build in flight or just reported, in e
    - `limit`: stopped at the usage limit, with its `reset`;
    - `crashed`: its session or Mac process ended without a status comment;
    - `ready`, `stuck` or `environment`: a status comment after its dispatch reported it (or a label set since: `spec:in-review`, `spec:stuck`).
-3. **Report** one line per build not `running` (`<repo>#<n> <host>: <state> (<why>)`) and how many run.
+3. **Notify:** `shift.mjs notify < <tmp>/pass.json`. For each `spec:stuck` spec whose latest trusted stuck status names a decision for a person (a crucial question, a `needs-person` finding, a sign-off), it raises one desktop notification, once per stuck comment: not again on later passes, and again only when the spec is stuck anew. It answers nothing. It prints `sent` and how many are `waiting`.
+4. **Report** one line per build not `running` (`<repo>#<n> <host>: <state> (<why>)`), how many run, and each notification sent.
 
 ### Prepared copies
 
