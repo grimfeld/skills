@@ -28,8 +28,9 @@
 // dontAsk --session-id <uuid>` in its worktree, with night-shift's builder template filled and
 // host `mac`. At most "Mac builds at once" (the clone's default-branch shipping.md) run
 // together. `caffeinate -is -w <runner pid>` holds while any build runs. A build is not
-// sandboxed: it runs as the owner, so claude and git get only BUILDER_ENV's variables. $SHIP_CLAUDE,
-// $SHIP_CAFFEINATE and $SHIP_GIT name stand-ins for the three commands.
+// sandboxed: it runs as the owner, so claude and git get only BUILDER_ENV's variables. A build
+// still running after $SHIP_MAC_BUILD_HOURS (default 5) is stopped, its record saying so.
+// $SHIP_CLAUDE and $SHIP_CAFFEINATE name stand-ins for those two commands.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -119,6 +120,18 @@ export function fillBuilderPrompt(template, { repo, build, host = "mac" }) {
   if (left) throw new Error(`builder template placeholder left unfilled: ${left[0]}`);
   return out;
 }
+
+// How long one build may run before the runner stops it: $SHIP_MAC_BUILD_HOURS, else 5 hours,
+// a cloud session's own limit. A stuck builder would otherwise hold a slot, and the Mac awake, for good.
+export const DEFAULT_BUILD_HOURS = 5;
+export function buildTimeLimitMs(env = process.env) {
+  const raw = env.SHIP_MAC_BUILD_HOURS;
+  if (raw === undefined || raw === "") return DEFAULT_BUILD_HOURS * 3600_000;
+  const hours = Number(raw);
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error(`SHIP_MAC_BUILD_HOURS must be a number of hours above 0, not ${raw}`);
+  return Math.round(hours * 3600_000);
+}
+const KILL_GRACE_MS = 30_000;
 
 export const claudeArgs = (prompt, session) =>
   ["-p", prompt, "--allowedTools", BUILDER_ALLOWED_TOOLS.join(","), "--permission-mode", "dontAsk", "--session-id", session];
@@ -240,17 +253,25 @@ function unlock(dirs) {
   if (runnerPid(dirs) === process.pid) try { unlinkSync(join(dirs.builds, "runner.lock")); } catch { /* gone */ }
 }
 
-// Runs the repo's queued builds to the end. Resolves with {built} or {skipped}.
+// Runs the repo's queued builds to the end. Resolves with {ran} (builds started and ended,
+// whatever their outcome) or {skipped}.
 export async function runQueue(repo, opts = {}) {
   const env = opts.env ?? process.env;
   const dirs = shipDirs(repo, env);
-  const gitBin = opts.git ?? env.SHIP_GIT ?? "git";
+  const gitBin = "git";
   const claudeBin = opts.claude ?? env.SHIP_CLAUDE ?? "claude";
   const caffeinateBin = opts.caffeinate ?? env.SHIP_CAFFEINATE ?? "caffeinate";
   const template = opts.template ?? readFileSync(TEMPLATE, "utf8");
   const log = opts.log ?? ((line) => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
   const childEnv = builderEnv(opts.childEnv ?? process.env);
   const remote = opts.remote ?? `https://github.com/${repo}.git`;
+  let timeLimitMs = opts.timeLimitMs;
+  if (timeLimitMs === undefined) {
+    try { timeLimitMs = buildTimeLimitMs(env); } catch (e) {
+      timeLimitMs = DEFAULT_BUILD_HOURS * 3600_000;
+      log(`${e.message}; using ${DEFAULT_BUILD_HOURS} h`);
+    }
+  }
 
   privateDir(dirs.builds, dirs.home);
   if (!lockRunner(dirs)) return { skipped: "another runner is building this repo" };
@@ -268,7 +289,7 @@ export async function runQueue(repo, opts = {}) {
   let atOnce = 1;
   let awake = null;
   const running = new Map();
-  let built = 0;
+  let ran = 0;
   // caffeinate -w also lets go if this runner dies.
   const keepAwake = () => {
     if (awake) return;
@@ -310,15 +331,29 @@ export async function runQueue(repo, opts = {}) {
         const prompt = fillBuilderPrompt(template, { repo, build: record });
         fd = openSync(record.log, "a", PRIVATE_FILE);
         keepAwake();
-        const child = spawn(claudeBin, claudeArgs(prompt, session), { cwd: worktree, stdio: ["ignore", fd, fd], env: childEnv });
+        // Its own process group, so the time limit stops claude and whatever it started.
+        const child = spawn(claudeBin, claudeArgs(prompt, session), { cwd: worktree, stdio: ["ignore", fd, fd], env: childEnv, detached: true });
         closeSync(fd);
         fd = undefined;
         let failed = null;
+        let timedOut = false;
+        let killer = null;
+        const stop = (signal) => {
+          try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
+        };
+        const limit = child.pid ? setTimeout(() => {
+          timedOut = true;
+          log(`${record.id}: time limit (${timeLimitMs / 3600_000} h) reached; stopping it`);
+          stop("SIGTERM");
+          killer = setTimeout(() => stop("SIGKILL"), KILL_GRACE_MS);
+        }, timeLimitMs) : null;
         child.on("error", (e) => { failed = e; });
         child.on("close", (code, signal) => {
+          clearTimeout(limit);
+          clearTimeout(killer);
           if (failed) return end({ error: `${claudeBin}: ${failed.code ?? failed.message}` });
           if (code === 0) try { git(["worktree", "remove", "--force", worktree], dirs.clone); } catch (e) { log(e.message); }
-          end({ exit_code: code, signal });
+          end({ exit_code: code, signal, error: timedOut ? `stopped at the time limit (${timeLimitMs / 3600_000} h)` : null });
         });
         if (child.pid) updateRecord(dirs, record.id, { pid: child.pid });
         log(`started ${record.id} (pid ${child.pid ?? "none"})`);
@@ -333,7 +368,7 @@ export async function runQueue(repo, opts = {}) {
       const queued = readRecords(repo, env).filter((r) => r.state === "queued" && !running.has(r.id));
       while (running.size < atOnce && queued.length) {
         const record = queued.shift();
-        const done = startBuild(record).then(() => { running.delete(record.id); built++; });
+        const done = startBuild(record).then(() => { running.delete(record.id); ran++; });
         running.set(record.id, done);
       }
       if (running.size) {
@@ -350,8 +385,8 @@ export async function runQueue(repo, opts = {}) {
     release();
     unlock(dirs);
   }
-  log(`runner ${process.pid} done: ${built} built`);
-  return { built };
+  log(`runner ${process.pid} done: ${ran} ran`);
+  return { ran };
 }
 
 // --- start: queue, then the detached runner

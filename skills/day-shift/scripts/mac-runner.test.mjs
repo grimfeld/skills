@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   BUILDER_ALLOWED_TOOLS, RECORD_VERSION, normalizeBuilds, fillBuilderPrompt, shipDirs, queueBuilds,
-  readRecords, claudeArgs, runQueue, pidAlive, builderEnv,
+  readRecords, claudeArgs, runQueue, pidAlive, builderEnv, buildTimeLimitMs,
 } from "./mac-runner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -44,7 +44,7 @@ setTimeout(() => {
   fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ e: "end", id }) + "\\n");
   console.log("built " + id);
   process.exit(/#99\\b/.test(id) ? 3 : 0);
-}, Number(process.env.FAKE_CLAUDE_MS || 150));
+}, /#98\\b/.test(id) ? 60000 : /#97\\b/.test(id) ? 800 : 150);
 `);
   const caffeinate = join(dir, "fake-caffeinate");
   writeFileSync(caffeinate, `#!/usr/bin/env node
@@ -190,7 +190,7 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
     env, remote: remote(2), claude: fake.claude, caffeinate: fake.caffeinate, template,
     childEnv: { ...process.env, CLAUDE_CODE_SESSION_ID: "parent", CLAUDECODE: "1", AWS_SECRET_ACCESS_KEY: "secret" },
   });
-  assert.equal(result.built, 4);
+  assert.equal(result.ran, 4);
   const events = fake.read();
   const starts = events.filter((e) => e.e === "start");
   assert.deepEqual(starts.map((e) => e.id), ["#303 #305", "#310", "#311", "#99"], "queue order");
@@ -253,14 +253,40 @@ test("runner: a missing claude ends its build with an error; a missing caffeinat
   assert.match(r.error, /ENOENT/);
 });
 
+test("runner: a build past its time limit is stopped and its record says so", async () => {
+  const home = tmp();
+  const env = { SHIP_HOME: home };
+  const fake = standIns(home);
+  queueBuilds("acme/app", "night", [{ specs: [98] }, { specs: [310] }], { env });
+  const t0 = Date.now();
+  const result = await runQueue("acme/app", { env, remote: remote(1), claude: fake.claude, caffeinate: fake.caffeinate, template, timeLimitMs: 400, log: () => {} });
+  assert.ok(Date.now() - t0 < 20000, "the stuck build doesn't hold the queue");
+  assert.equal(result.ran, 2);
+  const [stuck, next] = readRecords("acme/app", env);
+  assert.equal(stuck.state, "ended");
+  assert.equal(stuck.signal, "SIGTERM");
+  assert.match(stuck.error, /time limit/);
+  assert.equal(next.exit_code, 0);
+  assert.equal(next.error, null);
+  assert.equal(fake.read().filter((e) => e.e === "end").map((e) => e.id).includes("#98"), false);
+});
+
+test("runner: the time limit comes from SHIP_MAC_BUILD_HOURS, 5 hours by default", () => {
+  assert.equal(buildTimeLimitMs({}), 5 * 3600_000);
+  assert.equal(buildTimeLimitMs({ SHIP_MAC_BUILD_HOURS: "8" }), 8 * 3600_000);
+  assert.equal(buildTimeLimitMs({ SHIP_MAC_BUILD_HOURS: "0.5" }), 1800_000);
+  assert.throws(() => buildTimeLimitMs({ SHIP_MAC_BUILD_HOURS: "soon" }), /SHIP_MAC_BUILD_HOURS/);
+  assert.throws(() => buildTimeLimitMs({ SHIP_MAC_BUILD_HOURS: "0" }), /SHIP_MAC_BUILD_HOURS/);
+});
+
 test("start: returns at once with the runner detached; the runner builds the queue", async () => {
   const home = tmp();
   const fake = standIns(home);
   const t0 = Date.now();
   const out = JSON.parse(execFileSync(process.execPath, [runner, "start", "--repo", "acme/app", "--shift", "night", "--remote", remote(1)], {
-    input: JSON.stringify([{ specs: [303] }]),
+    input: JSON.stringify([{ specs: [97] }]),
     encoding: "utf8",
-    env: { ...process.env, SHIP_HOME: home, SHIP_CLAUDE: fake.claude, SHIP_CAFFEINATE: fake.caffeinate, FAKE_CLAUDE_MS: "800" },
+    env: { ...process.env, SHIP_HOME: home, SHIP_CLAUDE: fake.claude, SHIP_CAFFEINATE: fake.caffeinate },
   }));
   assert.ok(Date.now() - t0 < 700, "start doesn't wait for the build");
   assert.equal(out.runner.started, true);
