@@ -891,3 +891,291 @@ test("singleFlight: a holder whose work throws or picks nothing releases the gat
   assert.equal(gate.holder(), null);
   assert.equal(await run("skill:c/d#2", async () => "started"), "started");
 });
+
+// ---- Your move: the main column's groups (spec #299).
+import { statusComment } from "./board.mjs";
+
+// night-shift's status comment on a spec (skills/build-spec/SKILL.md, step 6).
+const nightShift = (json, hours, author_association = "OWNER") => ({
+  body: `<!-- night-shift ${typeof json === "string" ? json : JSON.stringify(json)} -->\nnight-shift: stuck: https://github.com/acme/app/pull/40. One sentence.`,
+  created_at: hoursAgo(hours), user: { login: "someone" }, author_association,
+});
+
+test("statusComment: the newest trusted night-shift comment gives status, PR, reason, decisions and when", () => {
+  const comments = [
+    nightShift({ status: "stuck", pr: 40, reason: "older reason", decisions: 1, rounds: 1 }, 30),
+    remark(5),
+    nightShift({ status: "stuck", pr: 41, reason: "a red check: e2e fails", decisions: 3, rounds: 2 }, 4),
+  ];
+  assert.deepEqual(statusComment(comments), { status: "stuck", pr: 41, reason: "a red check: e2e fails", decisions: 3, at: hoursAgo(4) });
+});
+
+test("statusComment: a newer comment from someone without write access, or with broken JSON, is skipped", () => {
+  const good = nightShift({ status: "stuck", pr: 40, reason: "needs a person", decisions: 2 }, 10);
+  assert.equal(statusComment([good, nightShift({ status: "ready", pr: 40, reason: "", decisions: 0 }, 1, "NONE")]).status, "stuck");
+  assert.equal(statusComment([good, nightShift('{"status":"ready",', 1)]).reason, "needs a person");
+  assert.equal(statusComment([remark(1), morning("https://claude.ai/artifact/a", 2)]), null);
+  assert.equal(statusComment([]), null);
+});
+
+test("statusComment: fields of the wrong type read as none; the reason is kept as plain text", () => {
+  const odd = nightShift({ status: 3, pr: "41", reason: ["<b>x</b>"], decisions: -1 }, 2);
+  assert.deepEqual(statusComment([odd]), { status: null, pr: null, reason: "", decisions: null, at: hoursAgo(2) });
+  const html = nightShift({ status: "stuck", pr: 2.5, reason: "  <img src=x onerror=alert(1)> ", decisions: 0 }, 2);
+  assert.deepEqual(statusComment([html]), { status: "stuck", pr: null, reason: "<img src=x onerror=alert(1)>", decisions: 0, at: hoursAgo(2) });
+});
+
+import { yourMove, YOUR_MOVE, prSpec, groupMoves, buildingCount, commentSpecs } from "./board.mjs";
+
+const stuckSpec = (number, extra = {}) => ({ ...issue(number, ["spec:stuck"], extra), title: `Spec ${number}` });
+
+test("a stuck spec is a Decide row: its status comment's reason, its PR, repo, number and age", () => {
+  const prs = [{ ...branchPr(40, "spec/7-archive", "main"), labels: [] }];
+  const comments = { 7: [nightShift({ status: "stuck", pr: 40, reason: "e2e fails on the archive page", decisions: 2 }, 5)] };
+  const [row] = yourMove("acme/app", [stuckSpec(7, { updated: hoursAgo(1) })], prs, {}, comments, NOW);
+  assert.deepEqual(row, {
+    group: "decide", kind: "spec", project: "acme/app", number: 7, title: "Spec 7", url: "https://github.com/acme/app/issues/7",
+    what: "e2e fails on the archive page", since: hoursAgo(5), age: "5 h",
+    reason: "e2e fails on the archive page", pr: { number: 40, url: "https://github.com/acme/app/pull/40" },
+  });
+});
+
+test("Decide: without a status comment the row falls back to the PR, else the spec; its age is the spec's", () => {
+  const prs = [{ ...branchPr(40, "spec/7-archive", "main"), labels: [] }];
+  const [withPr] = yourMove("acme/app", [stuckSpec(7)], prs, {}, {}, NOW);
+  assert.equal(withPr.what, "Stuck: see the PR");
+  assert.equal(withPr.since, hoursAgo(2));
+  assert.deepEqual(withPr.pr, { number: 40, url: "https://github.com/acme/app/pull/40" });
+  const [bare] = yourMove("acme/app", [stuckSpec(8)], [], {}, {}, NOW);
+  assert.equal(bare.what, "Stuck: see the spec");
+  assert.equal(bare.pr, null);
+});
+
+test("Decide: with no PR found, the status comment's PR number links a PR in this repo", () => {
+  const comments = { 7: [nightShift({ status: "stuck", pr: 52, reason: "depends on #3, which isn't built", decisions: 0 }, 3)] };
+  const [row] = yourMove("acme/app", [stuckSpec(7)], [], {}, comments, NOW);
+  assert.deepEqual(row.pr, { number: 52, url: "https://github.com/acme/app/pull/52" });
+});
+
+test("Decide: a latest status comment that isn't stuck gives no reason; a fork's PR on the spec's branch isn't the spec's", () => {
+  const comments = { 7: [nightShift({ status: "stuck", reason: "old", pr: null }, 9), nightShift({ status: "ready", pr: null, reason: "", decisions: 1 }, 3)] };
+  const prs = [{ ...branchPr(41, "spec/7-archive", "main", {}, "evil/app"), labels: [] }];
+  const [row] = yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW);
+  assert.equal(row.what, "Stuck: see the spec");
+  assert.equal(row.pr, null);
+});
+
+test("closed stuck specs and other issues are no Decide rows", () => {
+  const issues = [stuckSpec(1, { state: "CLOSED" }), issue(2, ["spec:ready"]), issue(3, ["spec:building"])];
+  assert.deepEqual(yourMove("acme/app", issues, [], {}, {}, NOW), []);
+});
+
+const reviewPr = (number, labels, { head = `spec/${number - 30}-thing`, headRepo = "acme/app", ...opts } = {}) =>
+  ({ ...pr(number, labels, opts), body: REVIEW, head: ref(head, headRepo) });
+
+test("a reviewed PR is a Review row: decisions from its spec's status comment, its review and Approve", () => {
+  const comments = { 7: [nightShift({ status: "ready", pr: 37, reason: "", decisions: 4, rounds: 1 }, 6)] };
+  const [row] = yourMove("acme/app", [], [reviewPr(37, ["pr-reviewed"], { updated: hoursAgo(1) })], {}, comments, NOW);
+  assert.equal(row.group, "review");
+  assert.equal(row.kind, "pr");
+  assert.equal(row.what, "Review: 4 decisions, then approve");
+  assert.equal(row.title, "PR 37");
+  assert.equal(row.url, "https://github.com/acme/app/pull/37");
+  assert.equal(row.age, "1 h");
+  assert.equal(row.decisions, 4);
+  assert.equal(row.review.verdict, "Approve with suggestions");
+  assert.equal(row.action, "approve");
+});
+
+test("Review: one decision reads singular; no spec branch or no status comment gives no count", () => {
+  const one = { 7: [nightShift({ status: "ready", pr: 37, reason: "", decisions: 1 }, 6)] };
+  assert.equal(yourMove("acme/app", [], [reviewPr(37, ["pr-reviewed"])], {}, one, NOW)[0].what, "Review: 1 decision, then approve");
+  const [plain] = yourMove("acme/app", [], [reviewPr(38, ["pr-reviewed"], { head: "fix-typo" })], {}, one, NOW);
+  assert.equal(plain.what, "Review, then approve");
+  assert.equal(plain.decisions, null);
+  assert.equal(yourMove("acme/app", [], [reviewPr(37, ["pr-reviewed"])], {}, {}, NOW)[0].decisions, null);
+});
+
+test("Review: a fork's PR on a spec branch gets no decision count and no believed review", () => {
+  const comments = { 7: [nightShift({ status: "ready", pr: 37, reason: "", decisions: 4 }, 6)] };
+  const [row] = yourMove("acme/app", [], [reviewPr(37, ["pr-reviewed"], { headRepo: "evil/app" })], {}, comments, NOW);
+  assert.equal(row.decisions, null);
+  assert.equal(row.review, null);
+  assert.equal(row.action, "review-first");
+});
+
+test("only ready, reviewed PRs without ship or changes-requested are Review rows", () => {
+  const prs = [
+    reviewPr(31, ["pr-reviewed", "ship"]),
+    reviewPr(32, ["pr-reviewed", "changes-requested"]),
+    reviewPr(33, ["pr-reviewed"], { draft: true }),
+    reviewPr(34, []),
+    reviewPr(35, ["pr-reviewed"], { state: "closed", merged_at: hoursAgo(2) }),
+    reviewPr(36, ["pr-reviewed"]),
+  ];
+  assert.deepEqual(yourMove("acme/app", [], prs, {}, {}, NOW).map((r) => r.number), [36]);
+});
+
+test("prSpec: the spec an own-repo spec/<n>- branch builds, else null", () => {
+  assert.equal(prSpec("acme/app", reviewPr(37, [])), 7);
+  assert.equal(prSpec("ACME/App", reviewPr(37, [])), 7);
+  assert.equal(prSpec("acme/app", reviewPr(37, [], { head: "spec/x-7" })), null);
+  assert.equal(prSpec("acme/app", reviewPr(37, [], { headRepo: "evil/app" })), null);
+});
+
+test("YOUR_MOVE lists the five groups in the spec's order, each with its tone and hint", () => {
+  assert.deepEqual(YOUR_MOVE.map((g) => [g.id, g.title, g.tone]), [
+    ["decide", "Decide", "stuck"], ["review", "Review", "review"], ["finish", "Finish a spec", "draft"],
+    ["unblock", "Unblock", "warn"], ["turn", "Turn into specs", "needs"],
+  ]);
+  assert.ok(YOUR_MOVE.every((g) => g.hint));
+});
+
+test("groupMoves: rows from several projects, in group order, oldest first; empty groups left out", () => {
+  const rows = [
+    ...yourMove("acme/app", [], [reviewPr(37, ["pr-reviewed"], { updated: hoursAgo(1) })], {}, {}, NOW),
+    ...yourMove("acme/web", [stuckSpec(9)], [reviewPr(38, ["pr-reviewed"], { updated: hoursAgo(9) })], {}, {}, NOW),
+    ...yourMove("acme/app", [stuckSpec(7, { updated: hoursAgo(20) })], [], {}, {}, NOW),
+  ];
+  const groups = groupMoves(rows);
+  assert.deepEqual(groups.map((g) => [g.id, g.title, g.rows.map((r) => `${r.project}#${r.number}`)]), [
+    ["decide", "Decide", ["acme/app#7", "acme/web#9"]],
+    ["review", "Review", ["acme/web#38", "acme/app#37"]],
+  ]);
+  assert.deepEqual(groupMoves([]), []);
+});
+
+test("buildingCount: open spec:building specs", () => {
+  const issues = [issue(1, ["spec:building"]), issue(2, ["spec:building"], { state: "CLOSED" }), issue(3, ["spec:ready"]), issue(4, [{ name: "spec:building" }])];
+  assert.equal(buildingCount(issues), 2);
+  assert.equal(buildingCount(undefined), 0);
+});
+
+test("commentSpecs: the morning specs, every open stuck spec, and the spec of every Review PR, each once", () => {
+  const issues = [
+    issue(1, ["spec:in-review"], { updated: hoursAgo(1) }),
+    issue(2, ["spec:in-review"], { updated: hoursAgo(2) }),
+    issue(3, ["spec:in-review"], { updated: hoursAgo(3) }),
+    issue(4, ["spec:in-review"], { updated: hoursAgo(4) }), // past morningSpecs' three
+    stuckSpec(5, { updated: hoursAgo(24 * 30) }), // stuck a month: still read
+    issue(7, ["spec:in-review"], { updated: hoursAgo(24 * 20) }),
+    stuckSpec(8, { state: "CLOSED", updated: hoursAgo(24 * 20) }),
+  ];
+  const prs = [
+    reviewPr(37, ["pr-reviewed"]), // spec 7
+    reviewPr(31, ["pr-reviewed"]), // spec 1, already read
+    reviewPr(42, ["pr-reviewed"], { updated: hoursAgo(5) }), // spec 12: not in the issue lists
+    reviewPr(44, ["pr-reviewed", "ship"]), // not a Review PR
+    reviewPr(45, ["pr-reviewed"], { headRepo: "evil/app" }), // a fork
+  ];
+  assert.deepEqual(commentSpecs("acme/app", issues, prs, NOW), [
+    { number: 1, updated_at: hoursAgo(1) },
+    { number: 2, updated_at: hoursAgo(2) },
+    { number: 3, updated_at: hoursAgo(3) },
+    { number: 5, updated_at: hoursAgo(24 * 30) },
+    { number: 7, updated_at: hoursAgo(24 * 20) },
+    { number: 12, updated_at: hoursAgo(5) },
+  ]);
+});
+
+// ---- Your move: Finish a spec, Unblock, Turn into specs (#369).
+
+const draftSpec = (number, body, extra = {}) => ({ ...issue(number, ["spec:draft"], extra), title: `Spec ${number}`, body });
+const QUESTIONS = (n) => `## Problem\n\nx\n\n## Open questions\n\n${Array.from({ length: n }, (_, i) => `- Question ${i + 1}?`).join("\n") || "None"}\n`;
+
+test("an open draft spec is a Finish a spec row: its open question count and /ship:spec-me", () => {
+  const [row] = yourMove("acme/app", [draftSpec(12, QUESTIONS(3), { updated: hoursAgo(30) })], [], {}, {}, NOW);
+  assert.deepEqual(row, {
+    group: "finish", kind: "spec", project: "acme/app", number: 12, title: "Spec 12", url: "https://github.com/acme/app/issues/12",
+    what: "Finish the spec: 3 open questions", since: hoursAgo(30), age: "30 h", openQuestions: 3, command: "/ship:spec-me #12",
+  });
+});
+
+test("Finish a spec: one question reads singular; none, or no section, says only Finish the spec; closed drafts are no rows", () => {
+  assert.equal(yourMove("acme/app", [draftSpec(12, QUESTIONS(1))], [], {}, {}, NOW)[0].what, "Finish the spec: 1 open question");
+  assert.equal(yourMove("acme/app", [draftSpec(12, QUESTIONS(0))], [], {}, {}, NOW)[0].what, "Finish the spec");
+  assert.equal(yourMove("acme/app", [draftSpec(12, "no sections")], [], {}, {}, NOW)[0].what, "Finish the spec");
+  assert.deepEqual(yourMove("acme/app", [draftSpec(12, QUESTIONS(2), { state: "CLOSED" })], [], {}, {}, NOW), []);
+});
+
+const readyDesign = (number, body, extra = {}) => ({ ...issue(number, ["design:ready"], extra), title: `Archive flow`, body });
+
+test("an open design:ready issue is a Turn into specs row: its title, its design link and /ship:design-me", () => {
+  const body = "- **Artifact:** https://claude.ai/artifact/abc\n";
+  const [row] = yourMove("acme/app", [readyDesign(20, body, { updated: hoursAgo(50) })], [], {}, {}, NOW);
+  assert.deepEqual(row, {
+    group: "turn", kind: "design", project: "acme/app", number: 20, title: "Archive flow", url: "https://github.com/acme/app/issues/20",
+    what: "Turn into specs: Archive flow", since: hoursAgo(50), age: "2 d", designUrl: "https://claude.ai/artifact/abc", command: "/ship:design-me #20",
+  });
+});
+
+test("Turn into specs: a design link off claude.ai is dropped; closed designs are no rows", () => {
+  assert.equal(yourMove("acme/app", [readyDesign(20, "- **Artifact:** https://evil.example/x")], [], {}, {}, NOW)[0].designUrl, null);
+  assert.deepEqual(yourMove("acme/app", [readyDesign(20, "", { state: "CLOSED" })], [], {}, {}, NOW), []);
+});
+
+const failingRun = (name, conclusion = "failure", started = "2026-11-23T10:00:00Z", id = 1) => ({ id, name, status: "completed", conclusion, started_at: started, app: { id: 15 } });
+
+test("a ready PR with a failing check is an Unblock row: the check, its cause in words, and the PR", () => {
+  const checks = { 50: { check_runs: [failingRun("lint", "success"), failingRun("e2e", "timed_out")], statuses: [] } };
+  const [row] = yourMove("acme/app", [], [{ ...pr(50, []), title: "Archive page" }], checks, {}, NOW);
+  assert.deepEqual(row, {
+    group: "unblock", kind: "pr", project: "acme/app", number: 50, title: "Archive page", url: "https://github.com/acme/app/pull/50",
+    what: "e2e fails", since: hoursAgo(3), age: "3 h", check: { name: "e2e", cause: "timed out" }, conflict: null,
+  });
+});
+
+test("Unblock: a check is judged by its latest run; a failing commit status is named by its context; ship's gate isn't a check", () => {
+  const replaced = { check_runs: [failingRun("e2e", "cancelled", "2026-11-23T10:00:00Z", 1), failingRun("e2e", "success", "2026-11-23T10:05:00Z", 2)], statuses: [] };
+  assert.deepEqual(yourMove("acme/app", [], [pr(50, [])], { 50: replaced }, {}, NOW), []);
+  const status = { check_runs: [], statuses: [{ context: "ship", state: "failure" }, { context: "ci/build", state: "error" }] };
+  const [row] = yourMove("acme/app", [], [pr(51, [])], { 51: status }, {}, NOW);
+  assert.equal(row.what, "ci/build fails");
+  assert.deepEqual(row.check, { name: "ci/build", cause: "error" });
+  assert.deepEqual(yourMove("acme/app", [], [pr(52, [])], { 52: { check_runs: [], statuses: [{ context: "ship", state: "failure" }] } }, {}, NOW), []);
+});
+
+test("Unblock: a PR that conflicts with its base says so, and how; a failing check is named first when both", () => {
+  const conflicting = { check_runs: [], statuses: [], mergeable_state: "dirty" };
+  const [row] = yourMove("acme/app", [], [pr(53, [])], { 53: conflicting }, {}, NOW);
+  assert.equal(row.what, "Conflicts with main: merge main into it");
+  assert.deepEqual(row.conflict, { base: "main" });
+  assert.equal(row.check, null);
+  const both = { check_runs: [failingRun("test")], statuses: [], mergeable_state: "dirty" };
+  assert.equal(yourMove("acme/app", [], [pr(54, [])], { 54: both }, {}, NOW)[0].what, "test fails, and it conflicts with main");
+  for (const state of ["clean", "blocked", "unstable", "unknown", undefined]) {
+    assert.deepEqual(yourMove("acme/app", [], [pr(55, [])], { 55: { check_runs: [], statuses: [], mergeable_state: state } }, {}, NOW), [], String(state));
+  }
+});
+
+test("a ready PR that is both reviewed and failing (or conflicting) lands in Unblock only, not Review", () => {
+  const checks = {
+    37: { check_runs: [failingRun("e2e")], statuses: [] },
+    38: { check_runs: [], statuses: [], mergeable_state: "dirty" },
+  };
+  const rows = yourMove("acme/app", [], [reviewPr(37, ["pr-reviewed"]), reviewPr(38, ["pr-reviewed"])], checks, {}, NOW);
+  assert.deepEqual(rows.map((r) => [r.number, r.group]), [[37, "unblock"], [38, "unblock"]]);
+});
+
+test("Unblock: checks that couldn't be read, drafts, forks and closed PRs are no Unblock rows", () => {
+  const red = { check_runs: [failingRun("e2e")], statuses: [], mergeable_state: "dirty" };
+  const prs = [pr(60, []), pr(61, [], { draft: true }), { ...pr(62, []), head: ref("patch", "evil/app") }, pr(63, [], { state: "closed" })];
+  const checks = { 60: { unknown: true, code: "tool_error" }, 61: red, 62: red, 63: red };
+  assert.deepEqual(yourMove("acme/app", [], prs, checks, {}, NOW), []);
+  assert.deepEqual(yourMove("acme/app", [], [pr(64, [])], {}, {}, NOW), [], "checks not read yet");
+});
+
+test("groupMoves: all five groups in the spec's order, each oldest first", () => {
+  const rows = yourMove("acme/app",
+    [readyDesign(20, "", { updated: hoursAgo(9) }), draftSpec(12, QUESTIONS(2), { updated: hoursAgo(1) }), draftSpec(13, QUESTIONS(1), { updated: hoursAgo(40) }), stuckSpec(7)],
+    [pr(50, [], { updated: hoursAgo(1) }), pr(51, [], { updated: hoursAgo(20) }), reviewPr(37, ["pr-reviewed"])],
+    { 50: { check_runs: [failingRun("e2e")], statuses: [] }, 51: { check_runs: [], statuses: [], mergeable_state: "dirty" } }, {}, NOW);
+  assert.deepEqual(groupMoves(rows).map((g) => [g.id, g.rows.map((r) => r.number)]), [
+    ["decide", [7]], ["review", [37]], ["finish", [13, 12]], ["unblock", [51, 50]], ["turn", [20]],
+  ]);
+});
+
+test("needsCheckRead: an unchanged PR whose mergeability GitHub was still working out is re-read; a known one isn't", () => {
+  assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: "unknown" }, PR, false), true);
+  for (const state of ["clean", "dirty", null]) assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: state }, PR, false), false, String(state));
+});

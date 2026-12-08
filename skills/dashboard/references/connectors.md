@@ -37,7 +37,7 @@ Observed 2026-11-23.
 
 Observed 2026-11-23. Three methods; each takes `{ method, owner, repo, pullNumber }`.
 
-- **`get`** (fresh labels before an Approve or Un-approve): one PR object, the fields of `list_pull_requests` plus `body`, `user`, `merged_by`, `mergeable_state`, `additions`, `deletions`, `changed_files`, `commits`, `html_url` and `closed_at`. `labels` is an array of strings. `labelWrite` (`board.mjs`) reads `state`, `draft`, `labels`, `body` (the review section), `head.sha` and `head.repo.full_name`: trim any of them and Approve and Un-approve stop working.
+- **`get`** (fresh labels before an Approve or Un-approve, and each ready PR's `mergeable_state` beside its check reads): one PR object, the fields of `list_pull_requests` plus `body`, `user`, `merged_by`, `mergeable_state`, `additions`, `deletions`, `changed_files`, `commits`, `html_url` and `closed_at`. `labels` is an array of strings. `labelWrite` (`board.mjs`) reads `state`, `draft`, `labels`, `body` (the review section), `head.sha` and `head.repo.full_name`: trim any of them and Approve and Un-approve stop working. Unblock reads `mergeable_state`: `"dirty"` means the PR conflicts with its base (named from `list_pull_requests`' `base.ref`), `"unknown"` that GitHub is still working it out, so the PR is read again on the next poll. A failed `get` there leaves the conflict unknown and the checks as read.
 - **`get_check_runs`**: `{ total_count, check_runs: [{ id, name, status, conclusion, html_url, details_url, started_at, completed_at }] }`. `status` is `"completed"` once done; `conclusion` is then `"success"`, `"skipped"`, `"failure"` and so on. The page reads `payload.check_runs`.
 - **`get_status`**: `{ state, sha, total_count, statuses: [{ state, context, description, created_at, updated_at }] }`. The `ship` gate is the status with `context: "ship"`. The page reads `payload.statuses`.
 
@@ -57,9 +57,9 @@ Observed 2026-11-23.
 
 Observed 2026-11-23.
 
-- **Arguments:** `{ method: "get_comments", owner, repo, issue_number, perPage: 100 }` (the morning-page link).
+- **Arguments:** `{ method: "get_comments", owner, repo, issue_number, perPage: 100 }` (the morning-page link, and night-shift's status comment on stuck specs and on the specs of PRs to review).
 - **Response:** a bare array of comments, `[]` when there are none.
-- **Each comment:** `{ id, body, html_url, user: { login, ... }, author_association, reactions, created_at, updated_at }`. `author_association` is a string such as `"OWNER"`; `morningPage` trusts a night-shift comment only when it is `OWNER`, `MEMBER` or `COLLABORATOR`.
+- **Each comment:** `{ id, body, html_url, user: { login, ... }, author_association, reactions, created_at, updated_at }`. `author_association` is a string such as `"OWNER"`; `morningPage` and `statusComment` trust a night-shift comment only when it is `OWNER`, `MEMBER` or `COLLABORATOR`.
 
 ### `issue_write`
 

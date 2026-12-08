@@ -116,11 +116,16 @@ export function latestRuns(runs) {
 // Each check is judged by its latest run (latestRuns), so a cancelled duplicate followed by a
 // passing run isn't failing; a check whose latest run is cancelled still is.
 // The `ship` status stays pending until the label is on: it is the approval gate, not a check.
-export function checksFailing(check) {
-  const runs = latestRuns(check?.check_runs);
-  const statuses = check?.statuses ?? [];
-  return runs.some((r) => FAILED_RUN.has(r?.conclusion)) ||
-    statuses.some((s) => s?.context !== "ship" && FAILED_STATUS.has(s?.state));
+export const checksFailing = (check) => failingCheck(check) !== null;
+
+// The first failing check, as Unblock names it: a check run (by its latest run) first, else a commit
+// status other than ship. → { name (the run's name or the status's context; null for a run with no
+// name), cause (its conclusion or state in words: "failure", "timed out") }, or null when none fails.
+export function failingCheck(check) {
+  const run = latestRuns(check?.check_runs).find((r) => FAILED_RUN.has(r?.conclusion));
+  if (run) return { name: run.name ?? null, cause: run.conclusion.replace(/_/g, " ") };
+  const status = (check?.statuses ?? []).find((s) => s?.context !== "ship" && FAILED_STATUS.has(s?.state));
+  return status ? { name: typeof status.context === "string" ? status.context : null, cause: status.state } : null;
 }
 
 // Each rule: when it matches, its bucket, its reason, and the time its age counts from.
@@ -252,11 +257,13 @@ const stillRunning = (c) => !!c && (
 // Whether a ready PR's checks are read now. prevRead is { updatedAt, pending } from the last read
 // (undefined if none), check what it returned ({ check_runs, statuses } or { unknown: true }).
 // A read in flight is never doubled. Otherwise the PR is read when never read, on Refresh, when it
-// changed since (updated_at moved), when the last read failed, or when a check was still running
-// (a check finishing doesn't move updated_at).
+// changed since (updated_at moved), when the last read failed, when a check was still running
+// (a check finishing doesn't move updated_at), or when GitHub was still working out whether it
+// conflicts (pull_request_read get's mergeable_state "unknown", kept on check).
 export function needsCheckRead(prevRead, check, pr, refresh) {
   if (prevRead?.pending) return false;
-  return !prevRead || refresh || prevRead.updatedAt !== pr.updated_at || !check || Boolean(check.unknown) || stillRunning(check);
+  return !prevRead || refresh || prevRead.updatedAt !== pr.updated_at || !check || Boolean(check.unknown) || stillRunning(check) ||
+    check.mergeable_state === "unknown";
 }
 
 // Whether a recent spec's comments are read now, for its morning-page link. prevRead is
@@ -371,6 +378,177 @@ export function morningPage(comments) {
   return best;
 }
 
+// night-shift's status comment on a spec (skills/build-spec/SKILL.md, step 6):
+// "<!-- night-shift {"status":…,"pr":…,"reason":…,"decisions":…,"rounds":…} -->", then a line of text.
+// Each run posts a new one, so the newest is current. comments: issue_read get_comments items, any
+// order. Only a comment from someone with write access counts (as for morningPage), and one whose
+// JSON doesn't parse is skipped. Each field is type-checked: anyone with write access can write
+// it, and the reason is shown as text, never HTML.
+// → { status (string or null), pr, reason (string, "" when none), decisions (non-negative
+// integers or null), at }, or null without one.
+const STATUS_MARK = /<!--\s*night-shift\s+(\{[^]*?\})\s*-->/;
+const wholeCount = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+export function statusComment(comments) {
+  let best = null;
+  for (const c of comments ?? []) {
+    if (!TRUSTED_AUTHORS.has(c?.author_association)) continue;
+    const raw = String(c?.body ?? "").match(STATUS_MARK)?.[1];
+    const data = raw ? json(raw) : null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (best && !(Date.parse(c.created_at) > Date.parse(best.at))) continue;
+    best = {
+      status: typeof data.status === "string" ? data.status : null,
+      pr: wholeCount(data.pr),
+      reason: typeof data.reason === "string" ? data.reason.trim() : "",
+      decisions: wholeCount(data.decisions),
+      at: c.created_at,
+    };
+  }
+  return best;
+}
+
+// ---- Your move: the page's main column, only what needs the owner, grouped by verb in this order.
+// Each group: id, title, tone (the page's t-<tone> colour), hint (a few words beside the heading).
+// An item lands in one group at most: the first rule, in MOVE_RULES order, that matches it.
+export const YOUR_MOVE = [
+  { id: "decide", title: "Decide", tone: "stuck", hint: "builds wait on these" },
+  { id: "review", title: "Review", tone: "review", hint: "then approve; /ship:land lands it" },
+  { id: "finish", title: "Finish a spec", tone: "draft", hint: "the night shift builds only ready specs" },
+  { id: "unblock", title: "Unblock", tone: "warn", hint: "builds can't land until fixed" },
+  { id: "turn", title: "Turn into specs", tone: "needs", hint: "designs waiting for specs" },
+];
+
+// A PR to review: open, ready (not a draft), reviewed, not approved (ship) and not sent back.
+export const isReviewPr = (pr) => {
+  const l = new Set(names(pr?.labels));
+  return isOpenPr(pr) && !pr.draft && l.has("pr-reviewed") && !l.has(SHIP_LABEL) && !l.has("changes-requested");
+};
+
+// The spec a PR builds: the n of its own-repo head branch spec/<n>-… (a fork's branch can claim any
+// spec). → n, or null.
+export function prSpec(project, pr) {
+  if (!isOwnPr(project, pr)) return null;
+  const n = String(pr?.head?.ref ?? "").match(/^spec\/(\d+)-/)?.[1];
+  return n ? Number(n) : null;
+}
+
+const prLink = (project, n) => ({ number: n, url: `https://github.com/${project}/pull/${n}` });
+const plural = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
+
+// A row's common fields. what: what to do, in one line; title: the item's own title.
+function moveRow(group, kind, project, item, what, since, now) {
+  const path = kind === "pr" ? "pull" : "issues";
+  return { group, kind, project, number: item.number, title: item.title, url: `https://github.com/${project}/${path}/${item.number}`, what, since, age: ago(now - Date.parse(since)) };
+}
+
+// Decide: a stuck spec. Its reason and age come from its latest status comment when that says stuck;
+// its PR is specPr's, else the comment's PR number (linked in this repo).
+function decideRow(project, issue, { prs, comments, now }) {
+  const status = statusComment(comments?.[issue.number]);
+  const stuck = status?.status === "stuck" ? status : null;
+  const pr = specPr(project, issue.number, prs) ?? (status?.pr != null ? prLink(project, status.pr) : null);
+  const reason = stuck?.reason || (pr ? "Stuck: see the PR" : "Stuck: see the spec");
+  return { ...moveRow("decide", "spec", project, issue, reason, stuck?.at ?? issue.updated_at, now), reason, pr };
+}
+
+// Review: a reviewed PR waiting for the owner's verdict. decisions: the status comment's count on the
+// spec its branch builds (prSpec), or null when there is none.
+function reviewRow(project, pr, { comments, now }) {
+  const spec = prSpec(project, pr);
+  const decisions = spec == null ? null : statusComment(comments?.[spec])?.decisions ?? null;
+  const what = decisions == null ? "Review, then approve" : `Review: ${plural(decisions, "decision")}, then approve`;
+  const review = trustedReview(project, pr);
+  return { ...moveRow("review", "pr", project, pr, what, pr.updated_at, now), review, decisions, action: prAction(pr, review) };
+}
+
+// Finish a spec: a draft. Its open question count (openQuestions), and the command its Continue starts
+// (skillFor's for a draft).
+function finishRow(project, issue, { now }) {
+  const count = openQuestions(issue.body);
+  const what = count ? `Finish the spec: ${plural(count, "open question")}` : "Finish the spec";
+  return { ...moveRow("finish", "spec", project, issue, what, issue.updated_at, now), openQuestions: count, command: SKILL_COMMAND.specMe(issue.number) };
+}
+
+// Turn into specs: a design ready to become specs. Its design (designLink) and the command its Start
+// starts (skillFor's for a design).
+function turnRow(project, issue, { now }) {
+  return { ...moveRow("turn", "design", project, issue, `Turn into specs: ${issue.title}`, issue.updated_at, now), designUrl: designLink(issue.body), command: SKILL_COMMAND.designMe(issue.number) };
+}
+
+// Unblock: an own-repo ready PR that can't land as it is: a failing check (failingCheck), a conflict
+// with its base (pull_request_read get's mergeable_state "dirty", which the page keeps on its checks),
+// or both, the check named first. A PR whose checks couldn't be read is none.
+const conflictOf = (pr, check) => (check?.mergeable_state === "dirty" ? { base: pr.base?.ref || "its base" } : null);
+const isBlocked = (project, pr, check) => isOpenPr(pr) && !pr.draft && isOwnPr(project, pr) && !check?.unknown &&
+  (failingCheck(check) !== null || conflictOf(pr, check) !== null);
+function unblockRow(project, pr, { checks, now }) {
+  const check = failingCheck(checks[pr.number]);
+  const conflict = conflictOf(pr, checks[pr.number]);
+  const failed = check ? `${check.name ?? "A check"} fails` : null;
+  const what = failed && conflict ? `${failed}, and it conflicts with ${conflict.base}`
+    : failed ?? `Conflicts with ${conflict.base}: merge ${conflict.base} into it`;
+  return { ...moveRow("unblock", "pr", project, pr, what, pr.updated_at, now), check, conflict };
+}
+
+const openIssueWith = (label) => (issue) => String(issue.state).toUpperCase() === "OPEN" && names(issue.labels).includes(label);
+
+const MOVE_RULES = {
+  issues: [
+    { when: openIssueWith("spec:stuck"), row: decideRow },
+    { when: openIssueWith("spec:draft"), row: finishRow },
+    { when: openIssueWith("design:ready"), row: turnRow },
+  ],
+  // Unblock before Review: an approval of a PR that fails or conflicts can't land.
+  prs: [
+    { when: (pr, { project, checks }) => isBlocked(project, pr, checks[pr.number]), row: unblockRow },
+    { when: isReviewPr, row: reviewRow },
+  ],
+};
+
+// yourMove(project, issues, prs, checks, comments, now) → one project's rows, unsorted.
+//   issues, prs, now: as toCards takes them
+//   checks: as toCards takes them, each also carrying pull_request_read get's mergeable_state when read
+//   comments: { [specNumber]: issue_read get_comments items }, for the specs commentSpecs names
+// Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
+//   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null)
+//   review: review (trustedReview), decisions (a count or null), action (prAction)
+//   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
+//   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
+//   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
+export function yourMove(project, issues, prs, checks, comments, now) {
+  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now };
+  const place = (rules, item) => { const rule = rules.find((r) => r.when(item, ctx)); return rule ? rule.row(project, item, ctx) : null; };
+  return [...(issues ?? []).map((i) => place(MOVE_RULES.issues, i)), ...(prs ?? []).map((p) => place(MOVE_RULES.prs, p))].filter(Boolean);
+}
+
+// The rows of every project → the groups that have rows, in YOUR_MOVE's order, each { ...group, rows },
+// its rows oldest first (what has waited longest).
+export function groupMoves(rows) {
+  return YOUR_MOVE.map((g) => ({ ...g, rows: (rows ?? []).filter((r) => r.group === g.id).sort((a, b) => Date.parse(a.since) - Date.parse(b.since)) }))
+    .filter((g) => g.rows.length);
+}
+
+// Open spec:building specs, for the empty column's "N building".
+export const buildingCount = (issues) =>
+  (issues ?? []).filter((i) => String(i.state).toUpperCase() === "OPEN" && names(i.labels).includes("spec:building")).length;
+
+// The specs whose comments the page reads: morningSpecs' (the morning-page link), every open
+// spec:stuck spec (Decide's reason) and the spec of every Review PR (its decision count), each once.
+// → [{ number, updated_at }], updated_at being what needsCommentRead compares: the issue's, or, for a
+// Review PR's spec missing from the issue lists, the PR's.
+export function commentSpecs(project, issues, prs, now) {
+  const list = issues ?? [];
+  const out = new Map();
+  const add = (number, updatedAt) => { if (!out.has(number)) out.set(number, { number, updated_at: updatedAt }); };
+  for (const i of morningSpecs(list, now)) add(i.number, i.updated_at);
+  for (const i of list) if (String(i.state).toUpperCase() === "OPEN" && names(i.labels).includes("spec:stuck")) add(i.number, i.updated_at);
+  for (const p of prs ?? []) {
+    const n = isReviewPr(p) ? prSpec(project, p) : null;
+    if (n != null) add(n, list.find((i) => i.number === n)?.updated_at ?? p.updated_at);
+  }
+  return [...out.values()];
+}
+
 // ---- Actions: Approve (the label step /ship:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,
 // which starts /ship:land itself.
 
@@ -476,12 +654,13 @@ export function fileText(result) {
 //   a design:ready design          Spec design   /ship:design-me #n
 // No "Send back": /ship:land approves every PR it is given, so there is no command that sends one PR back.
 // Landed cards are closed or merged: they need nothing.
+const SKILL_COMMAND = { specMe: (n) => `/ship:spec-me #${n}`, designMe: (n) => `/ship:design-me #${n}` };
 export function skillFor(card) {
   if (!card || card.bucket === "landed") return null;
   const l = new Set(card.labels ?? []);
   const n = card.number;
-  if (card.kind === "spec" && l.has("spec:draft")) return { label: "Resume spec", command: `/ship:spec-me #${n}` };
-  if (card.kind === "design") return { label: "Spec design", command: `/ship:design-me #${n}` };
+  if (card.kind === "spec" && l.has("spec:draft")) return { label: "Resume spec", command: SKILL_COMMAND.specMe(n) };
+  if (card.kind === "design") return { label: "Spec design", command: SKILL_COMMAND.designMe(n) };
   return null;
 }
 

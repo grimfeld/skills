@@ -1,8 +1,10 @@
 <title>Ship dashboard</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
-/* Layout: a header strip, one summary row per project, then the four buckets as columns
-   (phone: project chips, bucket tabs, one column). Neutrals lean toward harbour slate. */
+/* Layout: a header strip, then two columns. The main one, "Your move", lists only what needs the
+   owner, grouped by verb, one row and one button each. The rail beside it holds the toolbar, one
+   summary row per project and the four buckets stacked (phone: the rail goes below, with project
+   chips and bucket tabs). Neutrals lean toward harbour slate. */
 :root {
   --bg: #f3f6f7;
   --surface: #ffffff;
@@ -17,6 +19,7 @@
   --danger: #b42318;
   --good: #2d7a34;
   --warn: #8a5a00;
+  --draft: #566775;
   --skeleton: #e4eaee;
   --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -24,7 +27,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0e151b; --surface: #151e26; --fg: #e2e9ee; --muted: #93a4b2; --line: #26333e; --accent: #82acff;
-    --needs: #fb9a5b; --ready: #aaa4ff; --flight: #5fd8cb; --landed: #8bdc8f; --danger: #f98d84; --good: #8bdc8f; --warn: #f0c063; --skeleton: #1e2a34;
+    --needs: #fb9a5b; --ready: #aaa4ff; --flight: #5fd8cb; --landed: #8bdc8f; --danger: #f98d84; --good: #8bdc8f; --warn: #f0c063; --draft: #93a4b2; --skeleton: #1e2a34;
     color-scheme: dark;
   }
 }
@@ -115,6 +118,12 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .b-ready { --tone: var(--ready); }
 .b-flight { --tone: var(--flight); }
 .b-landed { --tone: var(--landed); }
+/* The Your move groups' tones (board.mjs's YOUR_MOVE). */
+.t-stuck { --tone: var(--danger); }
+.t-review { --tone: var(--accent); }
+.t-draft { --tone: var(--draft); }
+.t-warn { --tone: var(--warn); }
+.t-needs { --tone: var(--needs); }
 .row-error { color: var(--danger); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
 .row-stale { color: var(--danger); }
 .row-warn { display: block; color: var(--danger); font-size: 12px; white-space: normal; }
@@ -190,11 +199,65 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .land-msg.act-done { color: var(--good); }
 .project a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--accent); }
 
+/* Main column and rail. */
+.layout { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 20px; align-items: start; }
+.rail { display: grid; gap: 14px; min-width: 0; }
+.moves { display: grid; gap: 18px; min-width: 0; align-content: start; }
+.moves-title { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.groups { display: grid; gap: 22px; min-width: 0; }
+.group { display: grid; gap: 8px; min-width: 0; }
+.group > h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; font-size: 16px; font-weight: 600; }
+.group .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tone); flex: none; align-self: center; }
+.group-n { color: var(--muted); font-weight: 500; font-size: 14px; }
+.group-hint { color: var(--muted); font-weight: 400; font-size: 12px; }
+.rows { display: grid; gap: 8px; }
+/* A row: what to do, its context line, and its one button on the right. */
+.move {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 16px;
+  padding: 14px; border-radius: 10px; background: var(--surface);
+  border: 1px solid var(--line); border-left: 4px solid var(--tone); min-width: 0;
+}
+.move-text { display: grid; gap: 4px; min-width: 0; }
+.move-what {
+  margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.move-ctx { margin: 0; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; }
+.move-ctx > * { min-width: 0; }
+.move-ctx .sep { color: var(--muted); opacity: 0.6; }
+/* The item's own title: one line, cut (in full on hover); the row's what line says what to do. */
+.move-ctx a { color: var(--fg); text-decoration: none; flex: 0 1 auto; max-width: min(100%, 44ch); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.move-ctx a:hover { text-decoration: underline; }
+.move-ctx .v-good { color: var(--good); font-weight: 500; }
+.move-ctx .v-warn { color: var(--warn); font-weight: 500; }
+.move-ctx .v-bad { color: var(--danger); font-weight: 500; }
+.move-ctx .fact-warn { color: var(--needs); }
+.move-ctx .fact-bad { color: var(--danger); }
+.move-ctx a.fact-link { color: var(--accent); }
+.move-act { display: grid; gap: 6px; justify-items: end; max-width: 260px; min-width: 0; }
+.move-act .btn { min-width: 120px; }
+.move-act a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--accent); }
+.move-act .act-note, .move-act .act-error, .move-act .act-done { text-align: right; }
+.clear { margin: 0; padding: 20px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); text-align: center; }
+.move.is-skeleton { --tone: var(--skeleton); }
+.move.is-skeleton span { display: block; height: 14px; border-radius: 6px; background: var(--skeleton); animation: pulse 1.4s ease-in-out infinite; }
+.move.is-skeleton .move-text span:first-child { width: 70%; height: 18px; }
+.move.is-skeleton .move-text span + span { width: 45%; }
+.move.is-skeleton .move-act span { width: 120px; height: 44px; border-radius: 8px; }
+
+/* The rail is narrow: project rows wrap their counts and Land under the name, the buckets stack. */
+.rail .board { grid-template-columns: minmax(0, 1fr); }
+.rail .project { grid-template-columns: minmax(0, 1fr) auto; }
+.rail .project .counts, .rail .project .skeleton { grid-column: 1 / -1; justify-content: flex-start; grid-row: 2; }
+.rail .project .land { grid-column: 1 / -1; width: 100%; }
+.rail .project.is-error .btn { justify-self: end; }
+.project .name .row-error { font-family: var(--font-body); font-weight: 400; }
 @media (max-width: 720px) {
-  .board { grid-template-columns: minmax(0, 1fr); }
-  .project { grid-template-columns: minmax(0, 1fr) auto; }
-  .project .counts, .project .skeleton { grid-column: 1 / -1; justify-content: flex-start; grid-row: 2; }
-  .project .land { grid-column: 1 / -1; width: 100%; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .move { grid-template-columns: minmax(0, 1fr); }
+  .move-act { justify-items: stretch; max-width: none; }
+  .move-act .btn { width: 100%; }
+  .move-act .act-note, .move-act .act-error, .move-act .act-done { text-align: left; }
   .project .name a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
@@ -235,13 +298,8 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
   .col > h2 { display: none; }
 }
 
-/* Four columns down to 721px: there, let names and reasons wrap rather than cut. */
-@media (min-width: 721px) and (max-width: 1080px) {
-  .board { gap: 10px; }
-  .card { padding: 10px; }
-  .card-meta, .card-foot { flex-wrap: wrap; }
-  .card-project { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
-}
+/* In the narrow rail, let long repo names wrap rather than cut. */
+.rail .card-project { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 
 /* The environment picker: a centred dialog, a bottom sheet on a phone. */
 dialog.sheet {
@@ -300,7 +358,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <p class="hint" id="permissions-hint" hidden>The Permissions panel didn't open. Use this page's Permissions menu in claude.ai instead.</p>
   </section>
 
-  <main id="app" class="wrap" hidden>
+  <div id="app" class="layout" hidden>
+  <main class="moves" id="moves" aria-labelledby="moves-title">
+    <h2 class="moves-title" id="moves-title" tabindex="-1">Your move</h2>
+    <div class="groups" id="groups"></div>
+  </main>
+  <aside class="rail" aria-label="Projects and buckets">
     <div class="toolbar">
       <form class="addrepo" id="addrepo" autocomplete="off">
         <label class="sr-only" for="addrepo-name">Repository to add</label>
@@ -314,7 +377,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <nav class="chips" id="chips" aria-label="Filter by project"></nav>
     <div class="tabs" id="tabs" role="group" aria-label="Show bucket"></div>
     <div id="board"></div>
-  </main>
+  </aside>
+  </div>
 </div>
 
 <dialog class="sheet" id="picker" aria-labelledby="picker-title">
@@ -440,7 +504,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---- One-shot reads: one shared pool of six, so a page of projects never floods the connector.
-  // Low-priority jobs (comment reads, for the morning-page link) start only when no other job is
+  // Low-priority jobs (comment reads, for the morning-page link and the status comments) start only when no other job is
   // waiting, and hold at most lowMax of the slots, so they never hold up the lists and check reads
   // the cards depend on.
 
@@ -642,7 +706,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       delete load.errors[part];
       load.storedAt = Math.max(load.storedAt ?? 0, result.cache?.storedAt ?? Date.now());
       if (part === "prsOpen") readChecks(load);
-      if (part.startsWith("issues")) readComments(load);
+      if (part.startsWith("issues") || part === "prsOpen") readComments(load);
       scheduleRender();
     };
     const fail = (part, error) => {
@@ -781,8 +845,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const SETTLE = 500;
   let settleUntil = 0;
   let layout = "";
-  function noteLayout(cards) {
-    const next = cards.map((c) => `${c.bucket}:${c.project}#${c.number}`).join(" ");
+  function noteLayout(cards, rows = []) {
+    const next = [...cards.map((c) => `${c.bucket}:${c.project}#${c.number}`), ...rows.map((r) => `${r.group}:${r.project}#${r.number}`)].join(" ");
     if (next !== layout) settleUntil = performance.now() + SETTLE;
     layout = next;
   }
@@ -886,7 +950,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const storedEnv = (full) => { const v = store.get(envKey(full), null); return typeof v?.id === "string" ? v : null; };
   // What a session starts for: its repo, the words that name it, and its button's and "change" button's
   // data-keys (also the action keys).
-  const skillTarget = (card) => ({ project: card.project, label: `#${card.number}`, key: `skill:${card.project}#${card.number}`, changeKey: `envchange:${card.project}#${card.number}` });
+  // prefix: a Your move row's own data-keys (its button and "change"), so focus never lands on the rail's
+  // card for the same item; the action key (key) stays the card's, so the row and the card share one state.
+  const skillTarget = (card, prefix = "") => ({ project: card.project, label: `#${card.number}`, key: `skill:${card.project}#${card.number}`,
+    buttonKey: `${prefix}skill:${card.project}#${card.number}`, changeKey: `${prefix}envchange:${card.project}#${card.number}` });
   const landTarget = (full) => ({ project: full, label: full, key: `land:${full}`, changeKey: `envchange:land:${full}` });
 
   // The picker: the viewer's environments, the current choice (else board.mjs's preselection) checked
@@ -957,7 +1024,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (other !== key) announce(`Choosing an environment for ${targetOfKey(other)} first`);
       return;
     }
-    const opener = change ? target.changeKey : key;
+    const opener = change ? target.changeKey : target.buttonKey ?? key;
     const meta = { label: target.label };
     runAction(key, "skill", target.project, meta, async () => {
       let env;
@@ -1003,18 +1070,19 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // A card's run-a-skill button (actionButton, so a pointer click just after the cards moved is
   // held back like Approve's); once started, the "Open session" link in its place. Hidden without
-  // Claude Code Remote's session tools.
-  function renderSkill(card) {
+  // Claude Code Remote's session tools. A Your move row's Continue or Start is this too: prefix gives
+  // its nodes their own data-keys, label its button's words.
+  function renderSkill(card, { prefix = "", label } = {}) {
     const skill = skillFor(card);
     if (!skill || !sessionsOn()) return [];
-    const target = skillTarget(card);
+    const target = skillTarget(card, prefix);
     const key = target.key;
     const act = actions.get(key);
-    if (act?.status === "done") return [openSession(key, act.url), el("p", { class: "act-done", text: act.text })];
+    if (act?.status === "done") return [openSession(target.buttonKey, act.url), el("p", { class: "act-done", text: act.text })];
     const running = act?.status === "running";
     // Another environment is being chosen: this one waits (aria-disabled, its click announced).
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
-    const [button] = actionButton({ key, text: running && !act.choosing ? "Starting…" : skill.label, busy: running,
+    const [button] = actionButton({ key: target.buttonKey, text: running && !act.choosing ? "Starting…" : label ?? skill.label, busy: running,
       waiting,
       hint: `Start a Claude session on ${card.project} running ${skill.command}`, onClick: () => skillAction(target, skill) });
     return [button, envLine(target, skill, running || waiting), act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null];
@@ -1081,8 +1149,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     loads.delete(full);
   }
 
-  // Checks for each ready open PR (drafts are still being built), as one-shot reads through the pool.
-  // board.mjs's needsCheckRead decides which PRs are read again.
+  // Checks for each ready open PR (drafts are still being built), as one-shot reads through the pool,
+  // with the PR itself (get) for its mergeable_state, which list_pull_requests doesn't give: Unblock's
+  // conflicts. A failed get only leaves the conflict unknown. board.mjs's needsCheckRead decides which
+  // PRs are read again.
 
   function readChecks(load, refresh = false) {
     if (!state.tools.github.has("pull_request_read")) return;
@@ -1095,8 +1165,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       const read = { updatedAt: p.updated_at, pending: true };
       load.checkReads[p.number] = read;
       const one = (method) => readOnce("pull_request_read", { method, owner, repo, pullNumber: p.number }, { refresh });
-      Promise.all([one("get_check_runs"), one("get_status")]).then(([runs, status]) => {
-        load.checks[p.number] = { check_runs: runs.payload?.check_runs ?? [], statuses: status.payload?.statuses ?? [] };
+      Promise.all([one("get_check_runs"), one("get_status"), one("get").catch(() => null)]).then(([runs, status, pull]) => {
+        const mergeable = pull?.payload?.mergeable_state;
+        load.checks[p.number] = { check_runs: runs.payload?.check_runs ?? [], statuses: status.payload?.statuses ?? [],
+          mergeable_state: typeof mergeable === "string" ? mergeable : null };
       }, (e) => {
         // Not "no failing checks": unknown, and the project's row says so.
         load.checks[p.number] = { unknown: true, code: codeOf(e) };
@@ -1107,15 +1179,16 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     }
   }
 
-  // Comments for the morning-page link: only on the specs board.mjs's morningSpecs picks (updated
-  // in the last 7 days, at most 3), one-shot through the pool's low-priority lane (behind every
-  // list and check read, at most 2 at a time), after an issue list arrives, never per render.
-  // board.mjs's needsCommentRead decides which specs are read again.
+  // Comments on the specs board.mjs's commentSpecs picks: the morning specs (updated in the last 7
+  // days, at most 3) for the morning-page link, every open stuck spec for Decide's reason, and every
+  // Review PR's spec for its decision count. One-shot through the pool's low-priority lane (behind
+  // every list and check read, at most 2 at a time), after an issue or open-PR list arrives, never
+  // per render. board.mjs's needsCommentRead decides which specs are read again.
   function readComments(load) {
-    const { issuesOpen, issuesClosed } = load.parts;
+    const { issuesOpen, issuesClosed, prsOpen } = load.parts;
     if (!state.tools.github.has("issue_read") || !issuesOpen || !issuesClosed) return;
     const { owner, repo } = splitRepo(load.full);
-    const specs = morningSpecs([...issuesOpen, ...issuesClosed], Date.now());
+    const specs = commentSpecs(load.full, [...issuesOpen, ...issuesClosed], prsOpen ?? [], Date.now());
     const keep = new Set(specs.map((i) => String(i.number)));
     for (const n of Object.keys(load.commentReads)) if (!keep.has(n)) { delete load.commentReads[n]; delete load.comments[n]; }
     for (const i of specs) {
@@ -1151,6 +1224,14 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     if (!loaded(load)) return [];
     const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
     return toCards(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, Date.now());
+  }
+
+  // The project's Your move rows (board.mjs's yourMove), with the status comments read so far.
+  function movesOf(full) {
+    const load = loads.get(full);
+    if (!loaded(load)) return [];
+    const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
+    return yourMove(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, load.comments, Date.now());
   }
 
   function stopAll() {
@@ -1237,8 +1318,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   // A PR card's Approve or Un-approve, with its progress, outcome, error, or why it's off: the gate,
-  // or a review missing or out of date (Approve is withheld until the PR is reviewed again).
-  function renderLabelAction(card) {
+  // or a review missing or out of date (Approve is withheld until the PR is reviewed again). A Review
+  // row's Approve is this too: the same action state (labelAction's pr:<project>#<n>), so the row and
+  // the rail's card show one outcome; prefix gives the row's button its own data-key.
+  function renderLabelAction(card, prefix = "act") {
     if (!card.action) return [];
     const key = `pr:${card.project}#${card.number}`;
     let act = actions.get(key);
@@ -1250,7 +1333,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const words = LABEL_ACTION[card.action];
     const gate = gateOf(card.project, "issue_write");
     const stale = card.action === "review-first" ? [card.review?.outOfDate ? "Review out of date: re-run the review first." : "Not reviewed: run the review first."] : null;
-    const [button, note] = actionButton({ key: `act:${card.project}#${card.number}`, text: running ? words.running : words.idle,
+    const [button, note] = actionButton({ key: `${prefix}:${card.project}#${card.number}`, text: running ? words.running : words.idle,
       hint: words.hint, primary: card.action === "approve", busy: running, off: gate.ok ? stale : gate.note,
       // Done, but the refetch hasn't changed the card yet: the same action again would only be refused.
       held: act?.status === "done" && act.kind === card.action,
@@ -1294,10 +1377,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const errors = errorsOf(load);
     const phase = phaseOf(load);
     if (phase === "failed") {
-      const retry = el("button", { class: "btn small", type: "button", text: "Retry", "data-key": `retry:${full}` });
+      const retry = el("button", { class: "btn small", type: "button", text: "Retry", "aria-label": `Retry ${full}`, "data-key": `retry:${full}` });
       retry.addEventListener("click", () => { watchProject(full); scheduleRender(); });
-      return el("div", { class: "project is-error", "data-project": full }, name,
-        el("div", { class: "row-error", text: `Couldn't load: ${errors[0].message || errors[0].code}` }), retry);
+      // One line: "<repo>: couldn't read", and Retry. The error itself is in the line's tooltip.
+      name.append(el("span", { class: "row-error", title: errors[0].message || errors[0].code, text: ": couldn't read" }));
+      return el("div", { class: "project is-error", "data-project": full }, name, retry);
     }
     if (phase === "loading") {
       return el("div", { class: "project is-loading", "data-project": full, "aria-busy": "true" }, name,
@@ -1324,6 +1408,88 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
         mine.length ? el("div", { class: "cards" }, ...mine.map(renderCard)) : empty));
     }
     return board;
+  }
+
+  // ---- Your move: the main column. board.mjs's groupMoves orders the rows; each row says what to do,
+  // gives its repo, item and age, and has one button, made by its group's entry in MOVE_ACTIONS.
+  // Its data-keys start "move" so focus never lands on the rail's card for the same item.
+
+  const VERDICT_TONE_CLASS = { good: "v-good", warn: "v-warn", bad: "v-bad" };
+  const sep = () => el("span", { class: "sep", "aria-hidden": "true", text: "·" });
+
+  // The short facts in a row's context line, after the item.
+  const MOVE_FACTS = {
+    review: (row) => {
+      const r = row.review;
+      if (!r) return [el("span", { text: "not reviewed yet" })];
+      if (r.outOfDate) return [el("span", { class: "fact-warn", text: "review out of date" })];
+      return r.verdict ? [el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` })] : [];
+    },
+    // The failing check's cause, in words ("timed out"); a conflict is all in the what line.
+    unblock: (row) => (row.check ? [el("span", { class: "fact-bad", text: row.check.cause })] : []),
+    // The design itself (claude.ai only: board.mjs's designLink).
+    turn: (row) => (row.designUrl ? [el("a", { class: "fact-link", href: row.designUrl, target: "_blank", rel: "noopener noreferrer",
+      "data-key": `move-design:${row.project}#${row.number}`, "aria-label": `Open design for #${row.number} (opens in a new tab)`, text: "Open design" })] : []),
+  };
+
+  // A link styled as a row's button, to GitHub (the URL is built from the project, never read from a body).
+  const moveLink = (key, url, text, what) => {
+    const href = safeUrl(url, ["github.com"]);
+    return href ? el("a", { class: "btn", href, target: "_blank", rel: "noopener noreferrer", "data-key": key, "aria-label": `${text}: ${what} (opens in a new tab)`, text }) : null;
+  };
+
+  // Each group's button. cardOf: the rail's card for the same item (its bucket goes with an Approve).
+  const MOVE_ACTIONS = {
+    // Open PR, or the spec when no PR is known.
+    decide: (row) => [row.pr ? moveLink(`move-open:${row.project}#${row.number}`, row.pr.url, "Open PR", `PR #${row.pr.number}`)
+      : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`)],
+    // Approve, exactly the rail card's: same action, same state, its error under the button.
+    review: (row, cardOf) => renderLabelAction({ ...row, bucket: cardOf(row)?.bucket ?? "needs-you" }, "move-act"),
+    // Continue: the rail card's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
+    // without Claude Code Remote's session tools, the spec on GitHub.
+    finish: (row, cardOf) => runSkill(row, cardOf, "Continue", "Open spec"),
+    unblock: (row) => [moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open PR", `PR #${row.number}`)],
+    // Start: /ship:design-me #n, as Continue; else the design issue on GitHub.
+    turn: (row, cardOf) => runSkill(row, cardOf, "Start", "Open design issue"),
+  };
+
+  // A row's run-a-skill button: renderSkill on the rail's card for the same item (skillFor reads its
+  // labels), so the session starts through skillAction, as the card's does, sharing the card's state.
+  function runSkill(row, cardOf, label, fallback) {
+    const card = cardOf(row);
+    const nodes = card ? renderSkill(card, { prefix: "move-", label }) : [];
+    return nodes.length ? nodes : [moveLink(`move-open:${row.project}#${row.number}`, row.url, fallback, `#${row.number}`)];
+  }
+
+  // Turn into specs names the design in its what line, so its context line gives only the number.
+  const TITLE_IN_WHAT = new Set(["turn"]);
+
+  function renderMove(row, cardOf) {
+    const item = el("a", { href: row.url, target: "_blank", rel: "noopener", title: `#${row.number} ${row.title}`, "data-key": `move-item:${row.project}#${row.number}` },
+      el("span", { class: "mono", text: `#${row.number}` }), ...(TITLE_IN_WHAT.has(row.group) ? [] : [" ", row.title]));
+    const parts = [el("span", { class: "mono", text: row.project }), item, ...(MOVE_FACTS[row.group]?.(row) ?? []),
+      el("time", { class: "mono", datetime: row.since, title: new Date(row.since).toLocaleString(), text: row.age })];
+    const ctx = el("p", { class: "move-ctx" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])));
+    const act = (MOVE_ACTIONS[row.group]?.(row, cardOf) ?? []).filter(Boolean);
+    return el("article", { class: "move", "data-project": row.project, "data-move": `${row.project}#${row.number}` },
+      el("div", { class: "move-text" }, el("p", { class: "move-what", title: row.what, text: row.what }), ctx),
+      act.length ? el("div", { class: "move-act" }, ...act) : null);
+  }
+
+  const skeletonMove = () => el("div", { class: "move is-skeleton", "aria-hidden": "true" },
+    el("div", { class: "move-text" }, el("span"), el("span")), el("div", { class: "move-act" }, el("span")));
+
+  // groups: groupMoves' answer. loading: some project hasn't answered yet (skeleton rows follow what has).
+  // building: open spec:building specs across the loaded projects, for the empty column.
+  function renderMoves(groups, { loading, building, cardOf }) {
+    const out = groups.map((g) => el("section", { class: `group t-${g.tone}`, "data-group": g.id, "aria-labelledby": `group-${g.id}` },
+      el("h3", { id: `group-${g.id}` }, el("span", { class: "dot", "aria-hidden": "true" }), g.title,
+        el("span", { class: "group-n mono", text: String(g.rows.length) }), el("span", { class: "group-hint", text: g.hint })),
+      el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r, cardOf)))));
+    if (loading) out.push(el("div", { class: "rows", "aria-label": "Loading" }, skeletonMove(), skeletonMove()));
+    else if (!groups.length) out.push(el("p", { class: "clear", text: `Nothing needs you. ${building} building.` }));
+    $("moves").setAttribute("aria-busy", String(loading));
+    return out;
   }
 
   // ---- Phone: projects become filter chips, buckets become toggle buttons. Remembered per viewer.
@@ -1375,6 +1541,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const col = focused?.closest?.("[data-bucket]");
     const bucket = col?.dataset.bucket;
     const at = col ? [...col.querySelectorAll(".card")].indexOf(focused.closest(".card")) : -1;
+    // A row that left its group (an approved PR leaving Review): focus the row now in its place.
+    const group = focused?.closest?.(".group")?.dataset.group;
+    const rowAt = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)].indexOf(focused.closest(".move")) : -1;
     const handOff = focusNext;
     focusNext = null;
     paint();
@@ -1383,7 +1552,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     if (shown(target)) return target.focus({ preventScroll: true });
     const cards = bucket ? [...document.querySelectorAll(`[data-bucket="${bucket}"] .card`)] : [];
     const near = cards[Math.min(Math.max(at, 0), cards.length - 1)];
+    const rows = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)] : [];
+    const nearRow = group ? rows[Math.min(Math.max(rowAt, 0), rows.length - 1)] ?? document.querySelector(".move:not(.is-skeleton)") : null;
     const fallback = [near?.querySelector('[data-key^="act:"], [data-key^="skill:"]'), near?.querySelector(".card-title"),
+      nearRow?.querySelector('[data-key^="move-act:"], [data-key^="move-skill:"], [data-key^="move-open:"]'), nearRow?.querySelector('[data-key^="move-item:"]'),
+      group && $("moves-title"),
       bucket && document.querySelector(`[data-key="tab:${bucket}"]`), $("refresh")].find(shown);
     fallback?.focus({ preventScroll: true });
   }
@@ -1396,6 +1569,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       box.append(el("p", { class: "empty" }, "No repo set up for ship yet: run ", el("code", { text: "/ship:setup-ship" }), " in one."));
       box.classList.remove("phone-hide");
       for (const id of ["board", "chips", "tabs"]) $(id).replaceChildren();
+      $("groups").replaceChildren(el("p", { class: "clear", text: "Nothing to show yet: add a repo set up for ship." }));
+      $("moves").setAttribute("aria-busy", "false");
       $("status").textContent = "0 projects";
       return;
     }
@@ -1413,7 +1588,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     box.classList.toggle("phone-hide", rows.every((r) => r.classList.contains("phone-hide")));
     const cards = shownProjects.flatMap((full) => cardsBy.get(full));
     const stillLoading = shownProjects.some((full) => phaseOf(loads.get(full)) === "loading");
-    noteLayout(cards);
+    // The main column shows every project, whatever the phone's chip picks.
+    const moveRows = list.flatMap(movesOf);
+    const building = list.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
+    const cardOf = (row) => cardsBy.get(row.project)?.find((c) => c.kind === row.kind && c.number === row.number);
+    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading: list.some((full) => phaseOf(loads.get(full)) === "loading"), building, cardOf }));
+    noteLayout(cards, moveRows);
     announceMoves(cards);
     const board = renderBoard(cards, stillLoading);
     board.dataset.tab = view.tab;

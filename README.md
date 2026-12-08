@@ -201,7 +201,19 @@ The label approves the PR, not a commit: pushes after it land with it. Remove `s
 
 Publishes the ship dashboard: one private page on claude.ai showing every project's specs, designs and PRs, sorted by what they need from you. The page reads GitHub live while it's open, through your own connectors, so there is no token to hand over and nothing to host.
 
-It shows every project set up for ship (a repo with `docs/agents/shipping.md` among your 100 most recently pushed, found on first open and on **Rescan**, plus any you **Add repo** by name), one summary row each with its counts, then four buckets across all of them:
+It shows every project set up for ship (a repo with `docs/agents/shipping.md` among your 100 most recently pushed, found on first open and on **Rescan**, plus any you **Add repo** by name), in two columns.
+
+The main column, **Your move**, lists only what needs you, across every project, grouped by what to do. Each row says what to do in one line, gives the repo, the item and how long it has waited, and has one button:
+
+| Group | Holds | Row | Button |
+|---|---|---|---|
+| **Decide** | `spec:stuck` specs | the stuck reason from the spec's latest `night-shift` status comment ("Stuck: see the PR" without one) | **Open PR** (the spec's PR; **Open spec** when it has none) |
+| **Review** | ready PRs with `pr-reviewed`, without `ship` or `changes-requested` | "Review: N decisions, then approve", N from the status comment on the spec its `spec/<n>-` branch builds, and the review's verdict | **Approve**, as on the PR's card below |
+| **Finish a spec** | `spec:draft` specs | "Finish the spec: N open questions", from the spec's "Open questions" section | **Continue**: starts `/ship:spec-me #n`, as the card's **Resume spec** below (**Open spec** without Claude Code Remote) |
+| **Unblock** | ready PRs from the repo itself with a failing check or a conflict with their base branch | "<check> fails" and its cause ("failure", "timed out"), or "Conflicts with main: merge main into it"; the check first when both | **Open PR** |
+| **Turn into specs** | `design:ready` designs | "Turn into specs: <design>", with a link to the design | **Start**: starts `/ship:design-me #n`, as the card's **Spec design** below (**Open design issue** without Claude Code Remote) |
+
+An item shows in one group at most: a reviewed PR that fails or conflicts is under Unblock, not Review, since approving it wouldn't land it. A PR whose checks couldn't be read is in neither. An empty group is hidden; with none, the column says "Nothing needs you" and how many specs are building. Rows in a group show what has waited longest first. While a project is still loading, skeleton rows follow the rows already there. The rail beside it (below it, on a phone) holds the toolbar, one summary row per project with its counts (a repo that can't be read says so on one line, with **Retry**), then four buckets across all of them, stacked:
 
 | Bucket | Holds |
 |---|---|
@@ -218,10 +230,12 @@ Cards carry the details that decide the next step, read from what the other ship
 - **Design cards** link the design artifact named in the issue.
 - **Project rows** link the latest **Morning page** from `/ship:night-shift morning`, found in its comments on the project's specs updated in the last 7 days. On a phone, the link shows once you pick the project's chip.
 
+Status comments are read only from people with write access to the repo; their reason is shown as plain text.
+
 Links in descriptions and comments are only followed when they are `https://`.
 
 Approving and landing can be done from the page:
-- **Approve** on a reviewed PR's card (`pr-reviewed`, no `ship`, not a draft, not sent back) adds `ship`, and the card moves to In flight. It needs the description's `/ship:pr-review` section to be of the PR's current head: without one, or after a push since, the button is off and says to re-run the review. Just before writing, the page reads the PR again: if that read fails, or the PR no longer qualifies (it went draft, gained `changes-requested`, lost `pr-reviewed`, or was pushed since), nothing is written. **Un-approve** on a card carrying `ship` removes it, with the same fresh read.
+- **Approve** on a reviewed PR's card (`pr-reviewed`, no `ship`, not a draft, not sent back), or on its Review row, adds `ship`: the card moves to In flight and the row leaves Review. Row and card share one button state, and a failed Approve shows its error under both. It needs the description's `/ship:pr-review` section to be of the PR's current head: without one, or after a push since, the button is off and says to re-run the review. Just before writing, the page reads the PR again: if that read fails, or the PR no longer qualifies (it went draft, gained `changes-requested`, lost `pr-reviewed`, or was pushed since), nothing is written. **Un-approve** on a card carrying `ship` removes it, with the same fresh read.
 - **Land** on a project row asks first, in place ("Land 2 PRs: #4, #7?", the PRs the board shows carrying `ship`), then on **Confirm** starts a Claude cloud session on the project's repo running `/ship:land`, which lands every PR carrying `ship`. It starts like the skill buttons below: in the environment chosen for the project (asking the first time), with the title `/ship:land · owner/name`. While it starts, the button says so and can't be pressed twice; then the row links the new session (**Open session**). A failed start shows its error on the row and isn't retried. Land is off while no PR on the board carries `ship`, and hidden without Claude Code Remote. On a phone, pick the project's chip to see its row.
 
 Each click is one change, made with your GitHub connector (Approve, Un-approve) or Claude Code Remote (Land), which ask for your approval the first time. The page is given the whole of GitHub's `issue_write` tool, since a page's access can't be narrowed to part of a tool, so in principle it could edit any issue. It only ever calls `issue_write` to update a PR's labels. On Claude Code Remote it likewise holds the whole `create_session` tool, so in principle it could start a session on any repo with any prompt and permission mode, including in an environment on your own machine; it only ever sends the four pinned fields: the card's ship command (`/ship:land` for Land), a title of that command and the repo, the card's or row's repo, and the environment you chose. A test checks the page's source for any other use.
@@ -240,7 +254,7 @@ While it starts, the button says so and can't be pressed twice; then the card li
 Run it once and pin the page. Running it again (after a plugin update, say) republishes to the same page: it finds it among your artifacts by its title, "Ship dashboard".
 
 It needs, in claude.ai:
-- the **GitHub** connector, to read issues, PRs, their checks, recent specs' comments, `docs/agents/shipping.md` and `ship.yml`, and to change a PR's labels when you Approve or Un-approve
+- the **GitHub** connector, to read issues, PRs, their checks, the comments on recent, stuck and in-review specs, `docs/agents/shipping.md` and `ship.yml`, and to change a PR's labels when you Approve or Un-approve
 - optionally **Claude Code Remote**, to find your projects, to start skill sessions from cards and to start `/ship:land` from Land: without it, add projects by name, and the skill buttons and Land are hidden
 
 The first open asks you to allow both for the page.
