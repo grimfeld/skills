@@ -1,7 +1,7 @@
 // node --test skills/day-shift/scripts/mac-runner.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -155,6 +155,23 @@ test("records: one per build, queued before anything starts, in a ship-owned dir
   assert.throws(() => queueBuilds("acme/app", "evening", [{ specs: [1] }], { env: { SHIP_HOME: home } }), /shift/);
 });
 
+const mode = (p) => statSync(p).mode & 0o777;
+
+test("records: only the owner can read them; a second start in the same second never overwrites one", () => {
+  const home = join(tmp(), "ship");
+  const env = { SHIP_HOME: home };
+  const dirs = shipDirs("acme/app", env);
+  const now = new Date("2026-12-08T23:01:02Z");
+  const [a] = queueBuilds("acme/app", "night", [{ specs: [303] }], { env, now });
+  const [b] = queueBuilds("acme/app", "night", [{ specs: [303] }], { env, now });
+  assert.notEqual(a, b);
+  assert.deepEqual(readRecords("acme/app", env).map((r) => r.id), ["20261208T230102Z-0-303", "20261208T230102Z-0-303-1"]);
+  assert.equal(mode(home), 0o700);
+  assert.equal(mode(dirs.builds), 0o700);
+  assert.equal(mode(a), 0o600);
+  assert.equal(mode(b), 0o600);
+});
+
 test("pidAlive: this process is, a finished one isn't", () => {
   assert.equal(pidAlive(process.pid), true);
   const child = spawnSync(process.execPath, ["-e", "0"]);
@@ -210,6 +227,8 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
   assert.equal(existsSync(records[3].worktree), true, "a failed build's worktree stays for a look");
   assert.equal(existsSync(join(dirs.clone, ".git")), true);
   assert.equal(existsSync(join(dirs.builds, "runner.lock")), false);
+  for (const d of [home, dirs.builds, dirs.worktrees, dirs.clone]) assert.equal(mode(d), 0o700, d);
+  for (const r of records) assert.equal(mode(r.log), 0o600);
 });
 
 test("runner: a second runner for the same repo leaves the queue to the first", async () => {
@@ -252,6 +271,7 @@ test("start: returns at once with the runner detached; the runner builds the que
   assert.equal(r.state, "ended");
   assert.equal(r.exit_code, 0);
   assert.equal(r.runner_pid, out.runner.pid);
+  assert.equal(mode(out.runner.log), 0o600);
   for (let i = 0; i < 50 && pidAlive(out.runner.pid); i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(pidAlive(out.runner.pid), false, "the runner ends with its queue");
   // records: the reader's view, with whether each pid is alive.

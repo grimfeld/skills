@@ -33,7 +33,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,10 +125,34 @@ export const claudeArgs = (prompt, session) =>
 
 // --- records
 
+// Logs hold a build's whole output and the clone its code: folders 0700, files 0600, so no other
+// user of the Mac reads them. An existing folder is narrowed too.
+const PRIVATE_DIR = 0o700;
+const PRIVATE_FILE = 0o600;
+function privateDir(dir, home) {
+  for (const d of home ? [home, dir] : [dir]) {
+    mkdirSync(d, { recursive: true, mode: PRIVATE_DIR });
+    chmodSync(d, PRIVATE_DIR);
+  }
+}
+
 function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: PRIVATE_FILE });
   renameSync(tmp, file);
+}
+
+// A new file, never an existing one (wx): null when the name is taken.
+function createFile(file, text) {
+  let fd;
+  try {
+    fd = openSync(file, "wx", PRIVATE_FILE);
+  } catch (e) {
+    if (e.code === "EEXIST") return null;
+    throw e;
+  }
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+  return file;
 }
 
 const stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -137,18 +161,21 @@ export function queueBuilds(repo, shift, builds, { env = process.env, now = new 
   if (shift !== "night" && shift !== "day") throw new Error(`--shift must be night or day, not ${shift}`);
   const dirs = shipDirs(repo, env);
   const normal = normalizeBuilds(builds);
-  mkdirSync(dirs.builds, { recursive: true });
+  privateDir(dirs.builds, dirs.home);
   return normal.map((build, seq) => {
-    const id = [stamp(now), seq, ...build.specs, ...build.bugs.map((b) => b.number)].join("-");
-    const record = {
-      version: RECORD_VERSION, id, repo, shift, host: "mac", ...build, seq,
-      state: "queued", queued_at: now.toISOString(), started_at: null, ended_at: null,
-      pid: null, runner_pid: null, session: null, log: join(dirs.builds, `${id}.log`), worktree: null,
-      exit_code: null, signal: null, error: null,
-    };
-    const file = join(dirs.builds, `${id}.json`);
-    writeJson(file, record);
-    return file;
+    const base = [stamp(now), seq, ...build.specs, ...build.bugs.map((b) => b.number)].join("-");
+    // Two starts in the same second: the later record takes a suffix, never the earlier one's file.
+    for (let n = 0; ; n++) {
+      const id = n ? `${base}-${n}` : base;
+      const record = {
+        version: RECORD_VERSION, id, repo, shift, host: "mac", ...build, seq,
+        state: "queued", queued_at: now.toISOString(), started_at: null, ended_at: null,
+        pid: null, runner_pid: null, session: null, log: join(dirs.builds, `${id}.log`), worktree: null,
+        exit_code: null, signal: null, error: null,
+      };
+      const file = createFile(join(dirs.builds, `${id}.json`), JSON.stringify(record, null, 2) + "\n");
+      if (file) return file;
+    }
   });
 }
 
@@ -192,7 +219,7 @@ function lockRunner(dirs) {
   const lock = join(dirs.builds, "runner.lock");
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const fd = openSync(lock, "wx");
+      const fd = openSync(lock, "wx", PRIVATE_FILE);
       writeFileSync(fd, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }) + "\n");
       closeSync(fd);
       return true;
@@ -225,7 +252,7 @@ export async function runQueue(repo, opts = {}) {
   const childEnv = builderEnv(opts.childEnv ?? process.env);
   const remote = opts.remote ?? `https://github.com/${repo}.git`;
 
-  mkdirSync(dirs.builds, { recursive: true });
+  privateDir(dirs.builds, dirs.home);
   if (!lockRunner(dirs)) return { skipped: "another runner is building this repo" };
 
   const git = (args, cwd) => {
@@ -255,9 +282,10 @@ export async function runQueue(repo, opts = {}) {
   try {
     if (existsSync(join(dirs.clone, ".git"))) fetch();
     else {
-      mkdirSync(dirname(dirs.clone), { recursive: true });
+      privateDir(dirname(dirs.clone));
       git(["clone", "--quiet", "--", remote, dirs.clone]);
     }
+    chmodSync(dirs.clone, PRIVATE_DIR);
     try {
       atOnce = parseBuildEnvironment(git(["show", "origin/HEAD:docs/agents/shipping.md"], dirs.clone)).macBuildsAtOnce;
     } catch (e) {
@@ -276,11 +304,11 @@ export async function runQueue(repo, opts = {}) {
       try {
         updateRecord(dirs, record.id, { state: "running", runner_pid: process.pid, session, worktree, started_at: new Date().toISOString() });
         try { fetch(); } catch (e) { log(`${e.message}; building from the last fetch`); }
-        mkdirSync(dirs.worktrees, { recursive: true });
+        privateDir(dirs.worktrees);
         git(["worktree", "prune"], dirs.clone);
         git(["worktree", "add", "--detach", "--quiet", worktree, "origin/HEAD"], dirs.clone);
         const prompt = fillBuilderPrompt(template, { repo, build: record });
-        fd = openSync(record.log, "a");
+        fd = openSync(record.log, "a", PRIVATE_FILE);
         keepAwake();
         const child = spawn(claudeBin, claudeArgs(prompt, session), { cwd: worktree, stdio: ["ignore", fd, fd], env: childEnv });
         closeSync(fd);
@@ -334,7 +362,7 @@ export function start(repo, shift, builds, { env = process.env, remote } = {}) {
   const live = runnerPid(dirs);
   const runnerLog = join(dirs.builds, "runner.log");
   if (pidAlive(live)) return { dir: dirs.builds, records, runner: { pid: live, log: runnerLog, started: false } };
-  const fd = openSync(runnerLog, "a");
+  const fd = openSync(runnerLog, "a", PRIVATE_FILE);
   const args = [fileURLToPath(import.meta.url), "run", "--repo", repo, ...(remote ? ["--remote", remote] : [])];
   const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], env });
   closeSync(fd);
