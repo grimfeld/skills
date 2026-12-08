@@ -57,13 +57,17 @@
 //     ready_at, comments: [{body, created_at, author_association}]}]}]}. Reads the config (caps,
 //     hours, repo order) and shift.log. Prints {now, cap, limitReset, after, inFlight, free,
 //     dispatch: [{repo, number, title, kind: spec|bug, host: cloud|mac, rule, reason}],
-//     uncommented: [{repo, number, host, session|record}],
+//     uncommented: [{repo, number, host, session|record}], relaunch: [{repo, number, record: <id>}],
 //     skipped: [{repo, number, why: paused|stuck|uncertain|mac-full, reason}]}. While a usage-limit
 //     stop's reset is ahead (limitReset), dispatch is empty. A build in flight counts against the
 //     cap: a trusted dispatch comment no build status has ended (day-shift.mjs's shiftInFlight), or
 //     a start shift.log has and GitHub doesn't, newer than the issue's latest status: `uncommented`
 //     (its dispatched comment is due) or a timed-out start (`uncertain`), held for one pass while
 //     the issue is spec:ready and for as long as it is spec:building.
+//     An `uncommented` Mac entry is a start logged by a pass that stopped before posting its
+//     comment or before `mac-runner.mjs launch`. `relaunch` lists every Mac build in flight (by its
+//     comment or the log) whose record, read from the Mac runner's records (readRecords), is still
+//     `held`, never launched: the pass launches it.
 //
 //   start-cloud --repo <owner/repo> --spec <n> | --bug <n>
 //     Starts one cloud build: `claude --cloud "<session check + builder prompt>" --output-format
@@ -92,7 +96,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { fillBuilderPrompt, normalizeBuilds, pidAlive, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
+import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -279,14 +283,17 @@ export function loggedStarts(lines) {
 // report, or the dispatched comment itself, settles it.
 function flightOf(issue, logged, now) {
   const d = shiftInFlight(issue);
-  if (d) return { by: "comment", host: d.host };
+  if (d) return { by: "comment", host: d.host, record: recordId(d.record) };
   if (!logged) return null;
   const last = trustedStatuses(issue).at(-1);
   if (last && Date.parse(last.created_at) >= Date.parse(logged.at)) return null;
-  if (logged.event === "dispatched") return { by: "logged", host: logged.host === "mac" ? "mac" : "cloud" };
+  if (logged.event === "dispatched") return { by: "logged", host: logged.host === "mac" ? "mac" : "cloud", record: recordId(logged.record) };
   const held = labelNames(issue).includes("spec:building") || now.getTime() - Date.parse(logged.at) < INTERVAL * 1000;
   return held ? { by: "uncertain", host: "cloud" } : null;
 }
+
+// A Mac record's id, from a dispatch's `record` ({id, log}, or the id alone); "" for none.
+const recordId = (record) => String((isObject(record) ? record.id : record) ?? "");
 
 // The comment a pass posts for a start its log has and GitHub doesn't: the log event's host and
 // session (cloud) or record (Mac).
@@ -303,13 +310,17 @@ function uncommentedOf(repo, number, e) {
 // comments}]}], in the config's order. Builds in flight (flightOf above: a trusted dispatch comment
 // no build status has ended, day-shift.mjs's shiftInFlight, or a start only the log has) count
 // against `cap` across every repo, paused ones too; the free slots go to spec:ready issues not in
-// flight, by allocate below. logged: loggedStarts' map; now: the pass's time.
+// flight, by allocate below. logged: loggedStarts' map; now: the pass's time; records: the Mac
+// runner's records by repo ({"<owner/repo>": [{id, state}…]}, mac-runner.mjs's readRecords).
+// A Mac build in flight whose record is still `held` was never launched (its pass stopped between
+// `start --no-run` and `launch`): it is due a launch (`relaunch`).
 // → {inFlight, free, dispatch: [{repo, number, title, kind: spec|bug, host, rule, reason}],
-//    uncommented: [{repo, number, host, session|record}],
+//    uncommented: [{repo, number, host, session|record}], relaunch: [{repo, number, record: <id>}],
 //    skipped: [{repo, number, why: paused|stuck|uncertain|mac-full, reason?}]}
-export function queue(repos, { cap, after = null, logged = new Map(), now = new Date() } = {}) {
+export function queue(repos, { cap, after = null, logged = new Map(), now = new Date(), records = {} } = {}) {
   const skipped = [];
   const uncommented = [];
+  const relaunch = [];
   let flying = 0;
   const tiers = Object.fromEntries(TIERS.map((t) => [t, []]));
   const macFree = new Map();
@@ -318,12 +329,15 @@ export function queue(repos, { cap, after = null, logged = new Map(), now = new 
     const environment = parseBuildEnvironment(r.shipping ?? "");
     let macFlying = 0;
     const ready = [];
+    const own = Object.entries(records ?? {}).find(([k]) => sameRepo(k, r.repo))?.[1] ?? [];
+    const heldIds = new Set(own.filter((x) => x?.state === "held").map((x) => String(x.id)));
     for (const issue of r.issues ?? []) {
       const log = logged.get(issueKey(r.repo, issue.number));
       const f = flightOf(issue, log, now);
       if (f) {
         flying++;
         if (f.host === "mac") macFlying++;
+        if (f.host === "mac" && heldIds.has(f.record)) relaunch.push({ repo: r.repo, number: issue.number, record: f.record });
         if (f.by === "logged") uncommented.push(uncommentedOf(r.repo, issue.number, log));
         if (f.by === "uncertain") skipped.push({ repo: r.repo, number: issue.number, why: "uncertain", reason: `its start at ${log.at} timed out: held ${labelNames(issue).includes("spec:building") ? "while spec:building" : "for one pass"}` });
       } else if (labelNames(issue).includes("spec:ready")) ready.push(issue);
@@ -351,7 +365,7 @@ export function queue(repos, { cap, after = null, logged = new Map(), now = new 
 
   const free = Math.max(0, cap - flying);
   const dispatch = allocate(tiers, { free, after, macFree, skipped });
-  return { inFlight: flying, free, dispatch, uncommented, skipped };
+  return { inFlight: flying, free, dispatch, uncommented, relaunch, skipped };
 }
 
 // The free slots, given out tier by tier (TIERS), each round-robin across repos from the repo after
@@ -386,7 +400,7 @@ function allocate(tiers, { free, after, macFree, skipped }) {
 // (caps, hours, repo order) and the log: the cap for `now`, the usage-limit reset still ahead
 // (then nothing is dispatched), and queue's dispatches, rotating after the log's last dispatch,
 // with the log's starts GitHub doesn't show yet (loggedStarts).
-export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new Date() } = {}) {
+export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new Date(), records = {} } = {}) {
   const cap = capFor(now, config);
   const reset = limitReset(lines, now);
   const after = lastDispatchedRepo(lines);
@@ -395,7 +409,7 @@ export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new
     return i < 0 ? config.repos.length : i;
   };
   const repos = [...(input?.repos ?? [])].sort((a, b) => order(a) - order(b));
-  const plan = queue(repos, { cap: reset ? 0 : cap, after, logged: loggedStarts(lines), now });
+  const plan = queue(repos, { cap: reset ? 0 : cap, after, logged: loggedStarts(lines), now, records });
   return { now: now.toISOString(), cap, limitReset: reset, after, ...plan };
 }
 
@@ -862,7 +876,9 @@ function main(argv) {
     case "queue": {
       const now = flag(rest, "--now") ? new Date(flag(rest, "--now")) : new Date();
       if (Number.isNaN(now.getTime())) throw new Error("--now takes an ISO time");
-      return print(passPlan(JSON.parse(readFileSync(0, "utf8") || "{}"), { config: readConfig(), lines: readLog(shiftDirs()), now }));
+      const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+      const records = Object.fromEntries((input?.repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => [r.repo, readRecords(r.repo)]));
+      return print(passPlan(input, { config: readConfig(), lines: readLog(shiftDirs()), now, records }));
     }
     case "log":
       return print(appendLog(shiftDirs(), JSON.parse(readFileSync(0, "utf8") || "null")));

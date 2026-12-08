@@ -7,6 +7,7 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
+import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
 import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -204,6 +205,9 @@ test("pass: the tools allow every command dispatch runs, and claude only through
     "node /p/skills/shift/scripts/shift.mjs queue",
     "node /p/skills/shift/scripts/shift.mjs start-cloud --repo acme/app --spec 12",
     "node /p/skills/day-shift/scripts/mac-runner.mjs start --repo acme/app --shift shift --no-run",
+    "node /p/skills/day-shift/scripts/mac-runner.mjs launch --repo acme/app --records 20261208T220000Z-0-5",
+    "node /p/skills/shift/scripts/shift.mjs log",
+    "node /p/skills/shift/scripts/shift.mjs comment",
     "node /p/skills/day-shift/scripts/day-shift.mjs stuck-comment --spec 12",
     "gh api repos/acme/app/issues?labels=spec:ready",
     "gh api repos/acme/app/labels -f name=priority:high",
@@ -708,6 +712,36 @@ test("plan: a timed-out start whose spec went spec:building stays in flight unti
   assert.deepEqual(building.skipped.map((x) => [x.number, x.why]), [[1, "uncertain"]]);
   const reported = issue(1, { labels: ["spec:building"], comments: [note({ status: "ready", pr: 9 }, "2026-12-08T22:30:00Z")] });
   assert.equal(planOf([repoOf("acme/a", [reported])], lines).inFlight, 0);
+});
+
+// --- dispatch: a Mac build logged or commented but never launched
+
+const held = (id, state = "held") => ({ id, state });
+
+test("plan: a Mac start logged but never launched is due its comment and a launch", () => {
+  const lines = [logLine({ at: "2026-12-08T22:51:00Z", event: "dispatched", repo: "acme/a", number: 3, host: "mac", record: { id: "r3", log: "~/l3" } })];
+  const plan = passPlan({ repos: [repoOf("acme/a", [issue(3)])] }, { config: { ...parseConfig(""), caps: { day: 4, night: 4 } }, lines, now: PLAN_NOW, records: { "acme/a": [held("r3")] } });
+  assert.deepEqual(plan.uncommented, [{ repo: "acme/a", number: 3, host: "mac", record: { id: "r3", log: "~/l3" } }]);
+  assert.deepEqual(plan.relaunch, [{ repo: "acme/a", number: 3, record: "r3" }]);
+});
+
+test("plan: a commented Mac dispatch whose record is still held is relaunched; a released one isn't", () => {
+  const dispatched = (n, id) => issue(n, { labels: ["spec:building"], comments: [note({ status: "dispatched", shift: "shift", host: "mac", record: { id, log: `~/${id}` } }, "2026-12-08T22:00:00Z")] });
+  const records = { "ACME/A": [held("r1"), held("r2", "queued"), held("r3", "running")] };
+  const plan = queue([repoOf("acme/a", [dispatched(1, "r1"), dispatched(2, "r2"), dispatched(3, "r3"), dispatched(4, "r4")])], { cap: 4, records });
+  assert.equal(plan.inFlight, 4);
+  assert.deepEqual(plan.relaunch, [{ repo: "acme/a", number: 1, record: "r1" }]);
+  assert.deepEqual(queue([repoOf("acme/a", [dispatched(1, "r1")])], { cap: 4 }).relaunch, []);
+});
+
+test("cli: queue reads the Mac runner's records and lists a held one in flight for relaunch", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  const [file] = queueBuilds("acme/app", "shift", [{ specs: [5] }], { env: { SHIP_HOME: home }, hold: true });
+  const id = JSON.parse(readFileSync(file, "utf8")).id;
+  const commented = issue(5, { labels: ["spec:building"], comments: [note({ status: "dispatched", shift: "shift", host: "mac", record: { id, log: "~/x" } }, "2026-12-08T22:00:00Z")] });
+  const out = spawnSync("node", [script, "queue"], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home }, input: JSON.stringify({ repos: [repoOf("acme/app", [commented])] }) });
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout).relaunch, [{ repo: "acme/app", number: 5, record: id }]);
 });
 
 // --- dispatch: the usage limit and the log
