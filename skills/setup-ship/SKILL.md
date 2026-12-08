@@ -93,7 +93,7 @@ When step 1.1 planned a Repository group, there is no history to read: don't ask
 
 ## 3. Show the plan
 
-Print every change, grouped, and ask for one yes. On an **upgrade**, run step 4.0's renders and `git merge-file -p` now, printing only, and settle any conflict with the user here. The files part is the diff of `ship.yml` and `shipping.md` against what's installed, with the project's own edits listed separately, each with whether it's kept; the user can drop any of them. The repository settings part is:
+Print every change, grouped, and ask for one yes. On an **upgrade**, run step 4.0's renders and `git merge-file -p` now, printing only, and settle any conflict with the user here. The files part is the diff of `ship.yml` and `shipping.md` against what's installed, with the project's own edits listed separately, each with whether it's kept; the user can drop any of them. It also shows every other file the "Versions" list adds for a version passed, as the Files list below shows it. The repository settings part is:
 - the upgrade steps the "Versions" list gives for each version passed, with the PRs from step 1.9 they touch;
 - what's missing: new labels and ruleset changes the "Versions" list gives for each version passed, any label of step 3's Labels list that step 1.6 didn't find, plus ruleset changes if the checks changed.
 
@@ -204,7 +204,7 @@ Re-read each setting to confirm it took:
 2. Report:
    - what changed
    - what was verified
-   - what's still on the user's list (the `SHIP_TOKEN` Dependabot secret, the cloud environment's setup script lines the hook replaces, and the to-dos of each version passed)
+   - what's still on the user's list (the `SHIP_TOKEN` Dependabot secret and the to-dos of each version passed)
    - the CD finding from step 1.4
    - with Previews "none": that the project has no preview deploys, so a build PR's Try it section has no preview link, and that turning them on in the project's CD (Vercel or Netlify preview deployments, or a workflow that deploys each PR) would give one. Change nothing to make them.
    - that `/ship:land` lands the approved PRs
@@ -253,4 +253,6 @@ Each entry also gives what rendering that version needs beyond the current rules
   - Nothing to ask. Nothing else changes: no labels, ruleset changes, upgrade steps or user to-dos.
 - **7:** `shipping.md` gains a "Build environment" section: where builds run (`__BUILDS__`, `cloud` or `mac`), how many Mac builds run at once (`__MAC_BUILDS_AT_ONCE__`, default 1), a container image (`__BUILD_IMAGE__`), and the Setup, Check and Mac only commands (`__BUILD_SETUP__`, `__BUILD_CHECK__`, `__BUILD_MAC_ONLY__`, lists). Each Mac only command is one of the local checks. `ship.yml` changes only its version line.
   - Rendering: version 6's base renders with the current rules (`scripts/render.mjs`); it has no "Build environment" section.
-  - Ask only for the six Build environment values (step 2), with step 1.10's proposal for each, and check Mac only as step 2 says. No new labels, ruleset changes, upgrade steps or user to-dos.
+  - Ask only for the six Build environment values (step 2), with step 1.10's proposal for each, and check Mac only as step 2 says. No new labels, ruleset changes or upgrade steps.
+  - Files: the upgrade also adds the `SessionStart` hook to `.claude/settings.json` and commits `.claude/hooks/ship-cloud-setup.sh`, both as step 3's Files list says, in the upgrade's PR.
+  - User to-do: cloud sessions now install the project's toolchains from the hook. If the cloud environment's setup script installs them too, remove those lines from it; the hook doesn't run in multi-repo sessions, where the builder's own check runs Setup instead.
