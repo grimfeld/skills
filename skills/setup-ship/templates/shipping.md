@@ -88,10 +88,13 @@ Command that produces screenshots of the screens a change touches, for the revie
 ## Try it
 
 How a person tries a branch before approving it. `/ship:build-spec` fills in each build PR's "Try it" section from
-these two lines. Previews come from the project's own CD: ship finds them and never deploys.
+Previews and Run a branch. Previews come from the project's own CD: ship finds them and never deploys. **Serve** is the
+command that starts the app locally and the URL it serves (`` `<command>` at `<url>` ``, or "none"), for ship to open
+the app when there is no preview.
 
 - **Previews:** __TRY_PREVIEWS__
 - **Run a branch:** __TRY_RUN__
+- **Serve:** __TRY_SERVE__
 
 ## Night builds
 

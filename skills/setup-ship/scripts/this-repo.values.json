@@ -22,6 +22,7 @@
   "CLOUD_ENVIRONMENT": "`env_01Muin97QuFfZsc1eidb2f4F` (Default)",
   "TRY_PREVIEWS": "none",
   "TRY_RUN": "`git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>`",
+  "TRY_SERVE": "none",
   "BUILDS": "`cloud`",
   "MAC_BUILDS_AT_ONCE": "1",
   "BUILD_IMAGE": "none",
