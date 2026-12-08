@@ -30,7 +30,7 @@
 //     lock prints {acquired, pid}: acquired false, with the holder's pid, while a live pass holds
 //     it (or a lock under 5 seconds old has no pid yet: pid null), and the pass exits at once; a
 //     lock whose pid is dead is taken over atomically (rename). Acquired, it also prints `tmp`,
-//     ~/.ship/shift/tmp (0700): the only folder a pass may write files in. unlock removes it only for the pid that holds
+//     ~/.ship/shift/tmp (0700): the only folder a pass may write files in, and records the pass's start in ~/.ship/shift/last-pass.json ({at, pid}). unlock removes it only for the pid that holds
 //     it, and prints {released, pid}. Both exit 0; read the JSON.
 //
 //   install-files --claude <absolute path to claude>
@@ -87,6 +87,11 @@
 //   copies, prepare-copy, try
 //     Prepared copies of flagged PRs (spec #318): see copies.mjs, which holds their rules; this
 //     script only dispatches their command lines.
+//
+//   classify < pass.json / status --status <file>
+//     Supervision (spec #316): every build in flight or just reported, classified, and the text of
+//     /ship:shift status. See supervise.mjs, which holds their rules; this script only dispatches
+//     their command lines. `lock` records when each pass started (last-pass.json) for status.
 //
 //   green-choice < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "now", "pr": {…}}
 //     The PR-green choice for one ready PR (spec #317), by greenChoice below: {action:
@@ -1029,7 +1034,7 @@ export function shiftDirs(env = process.env) {
   const dir = join(home, "shift");
   return {
     home, dir, config: join(dir, "config.json"), log: join(dir, "shift.log"), lock: join(dir, "pass.lock"),
-    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"), tmp: join(dir, "tmp"),
+    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"), tmp: join(dir, "tmp"), lastPass: join(dir, "last-pass.json"),
     plist: join(env.HOME || homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
   };
 }
@@ -1213,7 +1218,10 @@ function main(argv) {
     case "lock": {
       const dirs = shiftDirs();
       const got = acquireLock(dirs, pidFlag(cmd, rest));
-      return print(got.acquired ? { ...got, tmp: dirs.tmp } : got);
+      if (!got.acquired) return print(got);
+      // When this pass started: status reads it for the next pass's time.
+      writeFileSync(dirs.lastPass, JSON.stringify({ at: new Date().toISOString(), pid: got.pid }) + "\n", { mode: PRIVATE_FILE });
+      return print({ ...got, tmp: dirs.tmp });
     }
     case "unlock":
       return print(releaseLock(shiftDirs(), pidFlag(cmd, rest)));
@@ -1234,6 +1242,9 @@ function main(argv) {
     case "prepare-copy":
     case "try":
       return import("./copies.mjs").then((copies) => copies.main([cmd, ...rest]));
+    case "classify":
+    case "status":
+      return import("./supervise.mjs").then((supervise) => supervise.main([cmd, ...rest]));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
     case "green-choice": {
@@ -1267,7 +1278,7 @@ function main(argv) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section|classify|status --status <file>");
   }
 }
 
