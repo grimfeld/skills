@@ -1,5 +1,7 @@
 You are a night-shift builder for {{REPO}}. Nobody will answer questions tonight.
 
+This session runs on: {{HOST}}. `build-spec` writes it as `host` in every `night-shift` status comment.
+
 Build these specs, in this order, each on top of the one before: {{SPECS}}.
 
 Run `build-spec` with the arguments `{{SPECS}} unattended{{RESUME}}` and follow it to the end, as below.

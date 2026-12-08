@@ -99,7 +99,7 @@ Dispatch on the night shift's builder pool, as `/ship:night-shift`'s Builder rou
 - **Find the pool** in a subagent, as it does. Use a routine none of its builds is running on.
 - **Pool smaller than needed:** show the configuration of each routine to create, as that step does, and create them only after the user's yes. Without it, the specs stay queued.
 - **Check the routine** before starting it, created or reused, as that step's "Check each routine" does: no MCP connections and no plugin fields, or it isn't started and the user is told why.
-- **The prompt** is `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/templates/builder-prompt.md`, with `{{SPECS}}` the spec or chain, `{{RESUME}}` empty (or ` resume` for a stuck build being resumed, alone in its builder), and a fresh event `uuid`.
+- **The prompt** is `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/templates/builder-prompt.md`, with `{{SPECS}}` the spec or chain, `{{RESUME}}` empty (or ` resume` for a stuck build being resumed, alone in its builder), `{{HOST}}` `cloud` (the routines run in the cloud), and a fresh event `uuid`.
 - **Start it** with `RemoteTrigger` `run`, check `list_runs` shows a new run, then comment on each spec:
 
 ```
