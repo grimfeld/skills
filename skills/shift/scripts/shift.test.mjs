@@ -7,7 +7,7 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, parseConfig as parse, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -404,12 +404,10 @@ test("cli: install-files refuses a claude that isn't an absolute path to a file"
   }
 });
 
-test("cli: plist prints the job; paths names its files", () => {
+test("cli: paths names the job's files; there is no plist command", () => {
   const root = mkdtempSync(join(tmpdir(), "shift-"));
   const [home, user] = [join(root, "ship"), join(root, "user")];
-  const out = cliEnv(home, user, "plist");
-  assert.equal(out.status, 0, out.stderr);
-  assert.equal(readPlist(out.stdout).Label, "ship.shift");
+  assert.match(cliEnv(home, user, "plist").stderr, /^shift: usage:/);
   const paths = JSON.parse(cliEnv(home, user, "paths").stdout);
   assert.deepEqual(paths, {
     label: "ship.shift", dir: join(home, "shift"), plist: join(user, "Library", "LaunchAgents", "ship.shift.plist"),
@@ -502,7 +500,7 @@ const issue = (number, { labels = ["spec:ready"], created_at = `2026-12-0${numbe
   ({ number, title: `t${number}`, labels: labels.map((name) => ({ name })), created_at, comments });
 const building = (number, host = "cloud") =>
   issue(number, { labels: ["spec:building"], comments: [note({ status: "dispatched", shift: "shift", host, session: "s" }, "2026-12-08T10:00:00Z")] });
-const repoOf = (repo, issues, extra = {}) => ({ repo, paused: false, shipping: null, issues, ...extra });
+const repoOf = (repo, issues, extra = {}) => ({ repo, shipping: null, issues, ...extra });
 const picked = (q) => q.dispatch.map((d) => `${d.repo.split("/")[1]}#${d.number}`);
 const MAC_SHIPPING = "## Build environment\n\n- **Builds:** mac\n- **Mac builds at once:** 1\n";
 
@@ -607,6 +605,50 @@ test("queue: only spec:ready issues are dispatched; a bug is a bug, a bug:specce
     issue(3, { labels: ["spec:ready", "bug", "bug:specced"] }),
   ])], { cap: 4 }).dispatch;
   assert.deepEqual(d.map((x) => [x.number, x.kind]), [[2, "bug"], [3, "spec"]]);
+});
+
+// --- dispatch: a start the log knows of but GitHub doesn't yet
+
+const logLine = (event) => JSON.stringify(event);
+const PLAN_NOW = new Date("2026-12-08T23:00:00Z");
+const planOf = (repos, lines, now = PLAN_NOW) => passPlan({ repos }, { config: { ...parse(""), caps: { day: 4, night: 4 } }, lines, now });
+
+test("plan: a start logged after the spec's latest status, with no dispatched comment yet, is in flight and its comment is due", () => {
+  const lines = [
+    logLine({ at: "2026-12-08T22:50:00Z", event: "dispatched", repo: "acme/a", number: 1, host: "cloud", session: "session_1" }),
+    logLine({ at: "2026-12-08T22:51:00Z", event: "dispatched", repo: "ACME/A", number: 3, host: "mac", record: { id: "r3", log: "~/l3" } }),
+  ];
+  const plan = planOf([repoOf("acme/a", [issue(1), issue(2), issue(3, { labels: ["spec:building"] })])], lines);
+  assert.equal(plan.inFlight, 2);
+  assert.deepEqual(picked(plan), ["a#2"]);
+  assert.deepEqual(plan.uncommented, [
+    { repo: "acme/a", number: 1, host: "cloud", session: "session_1" },
+    { repo: "acme/a", number: 3, host: "mac", record: { id: "r3", log: "~/l3" } },
+  ]);
+});
+
+test("plan: a logged start a later status has ended, or one whose comment is posted, isn't due again", () => {
+  const lines = [
+    logLine({ at: "2026-12-08T10:00:00Z", event: "dispatched", repo: "acme/a", number: 1, host: "cloud", session: "s1" }),
+    logLine({ at: "2026-12-08T22:00:00Z", event: "dispatched", repo: "acme/a", number: 2, host: "cloud", session: "s2" }),
+  ];
+  const ended = issue(1, { comments: [note({ status: "ready", pr: 9 }, "2026-12-08T12:00:00Z")] });
+  const posted = issue(2, { labels: ["spec:building"], comments: [note({ status: "dispatched", shift: "shift", host: "cloud", session: "s2" }, "2026-12-08T22:00:05Z")] });
+  const plan = planOf([repoOf("acme/a", [ended, posted])], lines);
+  assert.equal(plan.inFlight, 1);
+  assert.deepEqual(plan.uncommented, []);
+  assert.deepEqual(picked(plan), ["a#1"]);
+});
+
+test("plan: a start that timed out holds its spec for one pass, counted in flight, then frees it", () => {
+  const lines = [logLine({ at: "2026-12-08T22:55:00Z", event: "uncertain", repo: "acme/a", number: 1 })];
+  const held = planOf([repoOf("acme/a", [issue(1)])], lines);
+  assert.equal(held.inFlight, 1);
+  assert.deepEqual(held.dispatch, []);
+  assert.deepEqual(held.skipped.map((x) => [x.number, x.why]), [[1, "uncertain"]]);
+  const later = planOf([repoOf("acme/a", [issue(1)])], lines, new Date("2026-12-08T23:06:00Z"));
+  assert.deepEqual(picked(later), ["a#1"]);
+  assert.equal(later.inFlight, 0);
 });
 
 // --- dispatch: the usage limit and the log
@@ -730,6 +772,19 @@ test("cli: start-cloud with another failure says why, scrubbed, and logs nothing
   assert.doesNotMatch(out.error, /ghp_/);
   assert.equal(existsSync(join(home, "shift", "shift.log")), false);
   assert.match(startCli(home, fake.bin, "--repo", "acme/app").stderr, /--spec <n> or --bug <n>/);
+});
+
+test("cli: start-cloud that times out logs the start as uncertain, so the next pass holds the spec", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
+  mkdirSync(home);
+  const fake = fakeClaude("sleep 5");
+  const r = spawnSync("node", [script, "start-cloud", "--repo", "acme/app", "--spec", "12"], { encoding: "utf8", env: { ...startEnv(home, fake.bin), SHIP_START_TIMEOUT_MS: "300" } });
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.started, false);
+  assert.equal(out.uncertain, true);
+  assert.match(out.error, /didn't return/);
+  const log = readFileSync(join(home, "shift", "shift.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual({ ...log.at(-1), at: undefined }, { at: undefined, event: "uncertain", repo: "acme/app", number: 12 });
 });
 
 test("cli: queue applies the cap for --now, rotates after the log's last dispatch, and log appends an event", () => {
