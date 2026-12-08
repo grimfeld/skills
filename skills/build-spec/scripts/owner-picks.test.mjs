@@ -155,13 +155,24 @@ test("free text equal to an alternative resolves as that letter and swaps", () =
 });
 
 test("a leading letter followed by a separator resolves as that letter", () => {
-  for (const [v, l] of [["b, it's cheaper", "b"], ["c; fewer calls", "c"], ["B — cheaper", "b"], ["c - cheaper", "c"], ["b: yes", "b"], ["c because labels are cheap", "c"]]) {
+  for (const [v, l] of [["b, it's cheaper", "b"], ["c; fewer calls", "c"], ["B — cheaper", "b"], ["c - cheaper", "c"], ["b: yes", "b"]]) {
     const { picks } = ownerPicks([fb(1, `D1: ${v}`)], ENTRIES);
     assert.equal(picks[0].letter, l, v);
     assert.equal(picks[0].choice, l === "b" ? "A separate comment" : "A label", v);
   }
   assert.equal(ownerPicks([fb(1, "D1: a, keep it")], ENTRIES).picks[0].same, true);
   assert.equal(ownerPicks([fb(1, "D1: Bcd thing")], ENTRIES).picks[0].letter, null);
+});
+
+test("typed text starting with an article is matched or kept as text, never read as a letter", () => {
+  const pick = (v) => ownerPicks([fb(1, `D1: ${v}`)], ENTRIES).picks[0];
+  assert.equal(pick("A separate comment").letter, "b");
+  assert.equal(pick("a label.").letter, "c");
+  const t = pick("a file in .scratch instead");
+  assert.equal(t.letter, null);
+  assert.equal(t.same, false);
+  assert.equal(t.choice, "a file in .scratch instead");
+  assert.equal(pick("c because labels are cheap").letter, null);
 });
 
 test("free text that could break the section is not applied", () => {

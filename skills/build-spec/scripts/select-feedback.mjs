@@ -159,13 +159,13 @@ export function renderDecisions(entries) {
 
 // The owner's picks: `D<n>: <letter or text>` lines in their feedback, read only when the Decisions
 // section is numbered (on older PRs such lines are ordinary feedback). `a` keeps the current choice;
-// b, c, d pick that alternative; a value starting with a letter and a separator (`b, cheaper`) is that
-// letter; free text equal to the current choice is `a`, equal to an alternative is that letter (trimmed,
-// case-insensitive, trailing "." ignored); other text is the new choice, verbatim, unless it holds
+// b, c, d pick that alternative. Free text equal to the current choice is `a`, equal to an alternative is
+// that letter (trimmed, case-insensitive, trailing "." ignored), checked first; then a value starting with
+// a letter and a separator (`b, cheaper`, `b: …`, `b — …`) is that letter; other text is the new choice, verbatim, unless it holds
 // `<!--`, `-->`, `**` or a newline (unknown, "unsafe text"). A later line wins.
 const PICK = /^\s*D(\d+)\s*:\s*(.+?)\s*$/i;
 const LETTER = /^([a-d])[.)]?$/i;
-const LEADING_LETTER = /^([a-d])(?:\s*[,;:]|\s+[—-]|\s+(?=\S))/i;
+const LEADING_LETTER = /^([a-d])(?:\s*[,;:]|\s+[—-]\s)/i;
 const UNSAFE = /<!--|-->|\*\*|[\r\n]/;
 const norm = (t) => String(t).trim().replace(/\.$/, "").trim().toLowerCase();
 
@@ -182,12 +182,11 @@ export function ownerPicks(feedback, entries) {
       const value = m[2];
       const entry = decisions.get(n);
       if (!entry) { unknown.push({ n, value, feedback_id: f.id, reason: `no D${n}` }); continue; }
-      const l = value.match(LETTER) ?? value.match(LEADING_LETTER);
-      let letter = l ? l[1].toLowerCase() : null;
+      const v = norm(value);
+      let letter = v === norm(entry.choice) ? "a" : (entry.alternatives ?? []).find((a) => norm(a.text) === v)?.letter ?? null;
       if (!letter) {
-        const v = norm(value);
-        if (v === norm(entry.choice)) letter = "a";
-        else letter = (entry.alternatives ?? []).find((a) => norm(a.text) === v)?.letter ?? null;
+        const l = value.match(LETTER) ?? value.match(LEADING_LETTER);
+        letter = l ? l[1].toLowerCase() : null;
       }
       let choice = value;
       if (letter === "a") choice = entry.choice;
