@@ -89,8 +89,9 @@ export function snapshotDoc({ now, capNow, lastPass, config, notified, repos = [
   };
 }
 
-// The PR body of each decision waiting, read with `gh api` (null when there is no PR or it fails).
-const prBody = (repo, pr) => {
+// A PR's body, read with `gh api` (null when there is no PR or it fails): each decision waiting's
+// here, and answers.mjs's question for an answer.
+export const prBody = (repo, pr) => {
   if (pr == null) return null;
   const r = spawnSync(process.env.SHIP_GH || "gh", ["api", `repos/${repo}/pulls/${pr}`, "--jq", ".body // \"\""], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : null;

@@ -2,8 +2,10 @@
 // The deterministic rules behind /ship:shift. The skill makes dispatch's GitHub calls and keeps
 // the dialogue; this script reads and writes the shift's own files and makes no GitHub API call,
 // except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
-// `gh api` and fetches PR branches into the copies' own clone with git, and answers.mjs (answers), which
-// edits the bodies of specs the owner answered on the Ship dashboard and comments on them.
+// `gh api` and fetches PR branches into the copies' own clone with git; answers.mjs (answers), which
+// reads and edits the bodies of specs the owner answered on the Ship dashboard, reads their comments
+// and comments on them; and snapshot.mjs (snapshot), which reads the bodies of PRs stuck on a
+// decision. Each calls `gh api` itself, so no spec or PR text reaches the pass.
 //
 //   config
 //     The shift's config, from ~/.ship/shift/config.json ($SHIP_HOME moves ~/.ship), read by
