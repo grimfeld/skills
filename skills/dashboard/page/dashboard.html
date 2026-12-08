@@ -278,7 +278,7 @@ details[open] > summary.stage-head::after { transform: rotate(45deg); }
 .stage-item { display: grid; gap: 2px; font-size: 13px; min-width: 0; }
 .stage-ref { display: flex; gap: 6px; align-items: baseline; min-width: 0; text-decoration: none; }
 .stage-ref .mono { flex: none; }
-.stage-title { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.stage-title { color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; min-width: 0; }
 .stage-ref:hover .stage-title { text-decoration: underline; }
 .stage-notes { margin: 0; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 12px; min-width: 0; }
 .stage-notes a { color: var(--accent); }
@@ -298,6 +298,8 @@ details[open] > summary.stage-head::after { transform: rotate(45deg); }
   .stage-head, .stage-act .btn { min-height: 44px; }
   .repo-pill { min-height: 44px; }
   .btn.small { min-height: 44px; }
+  .stage-notes { row-gap: 4px; }
+  .stage-notes a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* The environment picker: a centred dialog, a bottom sheet on a phone. */
@@ -515,7 +517,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // ---- One-shot reads: one shared pool of six, so a page of projects never floods the connector.
   // Low-priority jobs (comment reads, for the morning-page link and the status comments) start only when no other job is
   // waiting, and hold at most lowMax of the slots, so they never hold up the lists and check reads
-  // the cards depend on.
+  // the rows and stages depend on.
 
   function pool(size, lowMax) {
     const queue = [];
@@ -680,7 +682,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // The runtime allows 64 watches per view; keep well under it.
   const WATCH_BUDGET = 48;
   let watchesInUse = 0;
-  // body: the card details are parsed from it. head and base: stacked PRs.
+  // body: the row and item details are parsed from it. head and base: stacked PRs.
   const ISSUE_FIELDS = ["number", "title", "body", "state", "labels", "created_at", "updated_at"];
   const PR_FIELDS = ["number", "title", "body", "state", "draft", "merged", "merged_at", "labels", "head", "base", "created_at", "updated_at"];
   const PARTS = ["issuesOpen", "issuesClosed", "prsOpen", "prsClosed"];
@@ -724,7 +726,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (code === "cancelled") return;
       // GitHub refused outright: the whole page hangs on it, so say so once, page-wide.
       if (DENIED.has(code)) return showConnector(code);
-      // Anything else: this part's error shows on the project's row, which keeps the cards it has.
+      // Anything else: this part's error shows on the project's row, which keeps the rows and items it has.
       load.errors[part] = { code, message: error?.message ?? "" };
       scheduleRender();
     };
@@ -853,7 +855,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // Pointer clicks on an action button (Cancel aside) just after the rows or stage items moved are ignored, so
   // one sliding under the pointer (an approved PR leaving Review) can't take a click meant for the one
-  // before it. Keyboard clicks (detail 0) aren't held back here, focus follows its card (Confirm has its own hold).
+  // before it. Keyboard clicks (detail 0) aren't held back here, focus follows its row or item (Confirm has its own hold).
   const SETTLE = 500;
   let settleUntil = 0;
   let layout = "";
@@ -864,7 +866,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     layout = next;
   }
 
-  // One action button (Approve, Un-approve, Land, Confirm, Cancel, a card's run-a-skill), and the note that says why it's
+  // One action button (Approve, Un-approve, Land, Confirm, Cancel, a row's Continue or Start), and the note that says why it's
   // off. Off or busy, it is aria-disabled rather than disabled, so it keeps focus through a re-render
   // and an off one reads its reason (aria-describedby). off: the note's nodes, or null when it can run.
   // held: aria-disabled with no note (an outcome just shown, until the refetch catches up).
@@ -896,7 +898,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // Approve and Un-approve: one issue_write with the PR's whole label list, ship added or removed.
   // The PR is read fresh just before: the labels written are that read's (so none added since the
-  // last refetch is dropped), and it must still offer the card's action (board.mjs's labelWrite).
+  // last refetch is dropped), and it must still offer the row's or item's action (board.mjs's labelWrite).
   // If the read fails, or the PR changed, nothing is written.
   function labelAction(card) {
     const approve = card.action === "approve";
@@ -1441,9 +1443,14 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text, "data-key": key }) : null;
   };
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  // A PR's review facts, as its bucket card gave them: its risk count (or that the review is out of
-  // date), the PR it lands after when stacked, and its review's Full report (claude.ai only) and Preview
-  // links, all from trusted parsing (trustedReview, landsAfter). A Review row's under move-, a PR stage
+  // A review's risk fact: "review out of date", else its risk count ("no risks" for 0), else none.
+  const riskFact = (r) => {
+    if (r?.outOfDate) return el("span", { class: "fact-warn", text: "review out of date" });
+    if (r?.risks == null) return null;
+    return r.risks ? el("span", { class: "fact-warn", text: plural(r.risks, "risk") }) : el("span", { text: "no risks" });
+  };
+  // A PR's review facts (board.mjs's prFacts): its riskFact, the PR it lands after when stacked, and its
+  // review's Full report (claude.ai only) and Preview links, all from trusted parsing (trustedReview, landsAfter). A Review row's under move-, a PR stage
   // item's under stage- data-keys. A spec item has none.
   function reviewFacts(item, prefix) {
     const r = item.review;
@@ -1455,8 +1462,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       return a;
     };
     return [
-      r?.outOfDate ? el("span", { class: "fact-warn", text: "review out of date" })
-        : r?.risks != null ? el("span", { class: r.risks ? "fact-warn" : "", text: r.risks ? plural(r.risks, "risk") : "no risks" }) : null,
+      riskFact(r),
       item.landsAfter ? el("span", { text: `lands after #${item.landsAfter}` }) : null,
       link(r?.reportUrl, "Full report", "report", CLAUDE_ONLY), link(r?.previewUrl, "Preview", "preview"),
     ].filter(Boolean);
@@ -1713,7 +1719,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // loading: some project hasn't answered yet, so an empty stage shows a skeleton count, not 0.
   function stageRow(panel, stage, items, { loading, repos, strip = false }) {
     const id = `${panel}:${stage.id}`;
-    const count = !items.length && loading ? el("span", { class: "stage-n is-skeleton", "aria-label": "loading" })
+    const count = !items.length && loading ? el("span", { class: "stage-n is-skeleton" }, el("span", { class: "sr-only", text: "loading" }))
       : el("span", { class: "stage-n mono", text: String(items.length) });
     const head = [el("span", { class: "dot", "aria-hidden": "true" }), el("span", { class: "stage-name", text: stage.title }), count];
     const cls = `stage t-${stage.tone}${strip ? " is-strip" : ""}`;
@@ -1731,8 +1737,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const shown = stages.filter((s) => lists[s.id].length);
     const bar = el("div", { class: `pipe-bar${!shown.length && loading ? " is-loading" : ""}`, role: "img",
       "aria-label": stages.map((s) => `${s.title}: ${lists[s.id].length}`).join(", ") },
-      ...shown.map((s) => el("span", { class: `t-${s.tone}`, title: `${s.title}: ${lists[s.id].length}` })));
-    shown.forEach((s, i) => { bar.children[i].style.flex = String(lists[s.id].length); });
+      ...shown.map((s) => {
+        const segment = el("span", { class: `t-${s.tone}`, title: `${s.title}: ${lists[s.id].length}` });
+        segment.style.flex = String(lists[s.id].length);
+        return segment;
+      }));
     return bar;
   }
 
