@@ -155,6 +155,8 @@ test("records: one per build, queued before anything starts, in a ship-owned dir
   assert.equal(first.log, join(dirs.builds, `${first.id}.log`));
   assert.equal(readFileSync(join(dirs.builds, `${first.id}.json`), "utf8").endsWith("\n"), true);
   assert.throws(() => queueBuilds("acme/app", "evening", [{ specs: [1] }], { env: { SHIP_HOME: home } }), /shift/);
+  // The always-on shift (/ship:shift) queues its Mac builds as "shift".
+  assert.equal(JSON.parse(readFileSync(queueBuilds("acme/app", "shift", [{ specs: [9] }], { env: { SHIP_HOME: home }, now })[0], "utf8")).shift, "shift");
 });
 
 const mode = (p) => statSync(p).mode & 0o777;
@@ -193,6 +195,11 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
     childEnv: { ...process.env, CLAUDE_CODE_SESSION_ID: "parent", CLAUDECODE: "1", AWS_SECRET_ACCESS_KEY: "secret" },
   });
   assert.equal(result.ran, 4);
+  // The stand-in caffeinate logs its release when the SIGTERM reaches it, which under load can be
+  // after the runner returns: wait for that line (up to 10 s) before reading the events.
+  for (const until = Date.now() + 10_000; !fake.read().some((e) => e.e === "awake-released") && Date.now() < until;) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
   const events = fake.read();
   const starts = events.filter((e) => e.e === "start");
   assert.deepEqual(starts.map((e) => e.id), ["#303 #305", "#310", "#311", "#99"], "queue order");
@@ -212,8 +219,10 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
   const awake = events.filter((e) => e.e === "caffeinate");
   assert.equal(awake.length, 1);
   assert.deepEqual(awake[0].argv, ["-is", "-w", String(process.pid)]);
-  assert.equal(events.at(-1).e, "awake-released");
-  assert.ok(events.findLastIndex((e) => e.e === "end") < events.length - 1);
+  // Released exactly once, after every build started: an `end` line may still land after it under load.
+  const released = events.flatMap((e, i) => (e.e === "awake-released" ? [i] : []));
+  assert.equal(released.length, 1);
+  assert.ok(events.findLastIndex((e) => e.e === "start") < released[0]);
   // records: ended, with pid, log and start time; a failed build keeps its worktree.
   const records = readRecords("acme/app", env);
   assert.deepEqual(records.map((r) => r.state), ["ended", "ended", "ended", "ended"]);

@@ -133,6 +133,9 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
     - `retro`: "Filed by /ship:retro-issues from a session retro"
     - `bug`: "A bug: fixed by /ship:fix-me" (color `d73a4a`)
     - `bug:specced`: "A bug too big for /ship:fix-me: built as a spec" (color `fbca04`)
+    - `priority:high`: "The shift builds it first" (color `d93f0b`)
+    - `build:mac`: "The shift builds it on the Mac" (color `5319e7`)
+    - `build:cloud`: "The shift builds it in the cloud" (color `0e8a16`)
 
     Create them with `gh label create --force`, which keeps a label's other PRs and issues. On an upgrade or a re-run, also create any label of this list that step 1.6 didn't find, even when no version in the "Versions" list adds it: `bug` and `bug:specced` came without a version bump.
   - The ruleset on the default branch. Amend the existing ruleset that targets it; don't add a second one. It needs:
@@ -264,3 +267,7 @@ Each entry also gives what rendering that version needs beyond the current rules
 - **8:** `shipping.md`'s Try it gains **Serve** (`__TRY_SERVE__`): the command that starts the app locally and the URL it serves, which `/ship:build-spec` reads to open the app for its screenshots when there is no preview. `ship.yml` changes only its version line.
   - Rendering: version 7's base renders with the current rules (`scripts/render.mjs`); it has no `__TRY_SERVE__`.
   - Ask only for the Serve value (step 1.4's Serve finding), with your proposal. For a project with UI, the upgrade also offers the Playwright Setup and Check lines step 1.10's detection proposes that the installed Build environment doesn't already have, appended to its Setup and Check and written only when accepted. No new labels, ruleset changes, upgrade steps or user to-dos.
+- **9:** `shipping.md` gains a "Shift" section with the line `- **Shift:** running`, written as is (no placeholder). `/ship:shift` skips a repository whose line reads `paused`; the owner edits it by hand, and an upgrade keeps that edit like any other. `ship.yml` changes only its version line.
+  - Rendering: version 8's base renders with the current rules (`scripts/render.mjs`); it has no Shift section.
+  - New labels `priority:high`, `build:mac` and `build:cloud`: `/ship:shift` builds a `priority:high` spec first, and a `build:` label picks where it builds.
+  - Ask for nothing: an upgrade from version 8 writes the line as `running`. No ruleset changes, upgrade steps or user to-dos.

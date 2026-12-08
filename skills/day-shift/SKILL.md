@@ -1,11 +1,13 @@
 ---
 name: day-shift
-description: While you work, propose the small spec:ready specs nobody has dispatched, build the ones you approve in the night shift's cloud builders, and report each PR as it becomes ready to test and land. One pass per run; `/loop /ship:day-shift` repeats it. Never runs while a night build does.
+description: Deprecated, use /ship:shift. While you work, propose the small spec:ready specs nobody has dispatched, build the ones you approve in the night shift's cloud builders, and report each PR as it becomes ready to test and land. One pass per run; `/loop /ship:day-shift` repeats it. Never runs while a night build does.
 disable-model-invocation: true
 argument-hint: "[#<spec> ...]  (named specs skip the proposal and build whatever their size)"
 ---
 
 # Day shift
+
+**Deprecated:** `/ship:shift` replaces the day shift (and the night shift): it runs on the owner's Mac and dispatches for every repository on its list. This skill is kept for the repositories the shift doesn't manage, and refuses to run for one it does (The shift's repositories, below).
 
 You run locally, in the user's own session, while they work. Each run is one **pass**: check the night shift isn't building, report the day builds that finished, dispatch what's queued, propose new small specs, and dispatch the ones the user approves. `/loop /ship:day-shift` (self-paced) repeats it; stopping the loop or closing the session pauses the day shift. Builds already dispatched finish in the cloud (or on the Mac), and their reports wait for the next pass.
 
@@ -15,8 +17,15 @@ You must never:
 - build or dispatch a spec without the user's yes in this session (or their naming it in the arguments)
 - add the `ship` label, merge a PR, or land anything: day PRs land as every PR does, with `ship` and then `/ship:land`
 - dispatch while a night build is `spec:building` or queued on the Mac, or once today's evening run has dispatched
+- run a pass for a repository the shift manages
 
 Before each pass, read `docs/agents/shipping.md` and `docs/agents/issue-tracker.md` as `${CLAUDE_PLUGIN_ROOT}/references/project-docs.md` says (fetched, from the default branch, with its defaults for a missing file), and `${CLAUDE_PLUGIN_ROOT}/references/github.md`.
+
+## The shift's repositories
+
+Before every pass, before anything else, check whether the shift manages this repository: take `<owner>/<repo>` from the remote as "Naming the repository" in `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, and run `node ${CLAUDE_PLUGIN_ROOT}/skills/shift/scripts/shift.mjs managed <owner>/<repo>`. It reads the shift's list on this machine (`~/.ship/shift/config.json`); with no list there, no repository is managed. If it fails (a broken config), show its error and stop: whether the shift dispatches here can't be told, and two orchestrators must never dispatch the same specs.
+- `"managed": false`: say once to the user "The day shift is deprecated: `/ship:shift` replaces it (`/ship:shift add <owner>/<repo>`)." (on the first pass of this session only, not on each `/loop` pass), then run the pass as below.
+- `"managed": true`: say "<owner>/<repo> is managed by the shift (~/.ship/shift/config.json): use `/ship:shift`; `/ship:shift remove <owner>/<repo>` hands it back" and stop: no pass, and no next wake-up, so a `/loop` ends. Day builds already dispatched finish and post their status comments on their specs; the pass that would have reported them doesn't run.
 
 ## The script
 
@@ -45,7 +54,7 @@ Blocked only by night Mac dispatches (every spec in `specs` is in `mac`): those 
 - **On the Mac** (`uname -s` prints `Darwin`): run `mac-builds --repo <owner/name> --records <its `records`, comma-separated>` (a record is stamped before its dispatch comment is posted, so a `--since` from the dispatch would miss it) with those specs' issues written to `.scratch/day-shift/mac-issues.json`, as step 2's Mac builds say. A `crashed` one doesn't block: label it `spec:stuck` and post its stuck comment as the morning does (`/ship:night-shift`'s Morning, Crashed and Mac builds bullets, read from `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md`, with the files under `.scratch/day-shift/`), then write `specs.json` again and run `exclusion` again. `running`, `queued` or `reported` ones still block.
 - **Not on the Mac:** name them, "queued on the Mac by the night shift (#…): run `/ship:night-shift morning` on your Mac to read their records", and stay blocked.
 
-Blocked: print "Night shift is building (#…); not dispatching" (or "Tonight's evening run has dispatched (#…); not dispatching") with the next wake time. Report your own builds (step 2) and skip steps 3–5.
+Blocked: print "Night shift is building (#…); not dispatching" (or "The shift is building (#…); not dispatching" for the `reason` "the shift is building": a build `/ship:shift` dispatched, `"shift":"shift"`; or "Tonight's evening run has dispatched (#…); not dispatching") with the next wake time. Report your own builds (step 2) and skip steps 3–5.
 
 ### 2. Its builds
 

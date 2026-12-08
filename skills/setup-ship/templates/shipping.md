@@ -128,6 +128,15 @@ Commands are in backticks, separated by commas; "none" leaves a line empty. Re-r
 - **Check:** __BUILD_CHECK__
 - **Mac only:** __BUILD_MAC_ONLY__
 
+## Shift
+
+`/ship:shift` runs on the owner's Mac and builds the `spec:ready` specs of the repositories added to it
+(`/ship:shift add <owner/repo>`). `paused` makes it skip this repository until the line reads `running` again.
+Three labels steer it: `priority:high` builds a spec first, `build:mac` builds it on the Mac and `build:cloud` in the cloud,
+whatever the Build environment says.
+
+- **Shift:** running
+
 ## Spec labels
 
 Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:building` → `spec:in-review`, or
