@@ -33,6 +33,10 @@
 //     {"date": "YYYY-MM-DD", "specs": [<n>...]}). A file from another day reads as empty
 //     and is replaced on the next add.
 //
+//   mac-runner start|run|records …
+//     The Mac runner (mac-runner.mjs beside this script): queues a shift's Mac builds and
+//     builds them in a detached runner; `records` lists the build records. See that file.
+//
 // specs.json is an array of issues: {number, title, labels: [<name>...], body,
 // comments: [{body, created_at, author_association}]}. Only `night-shift` comments
 // by someone with write access (OWNER, MEMBER, COLLABORATOR) count: anyone can
@@ -321,8 +325,13 @@ function main(argv) {
       if (action === "add") return print({ date: today, specs: addDeclined(declinedFile, today, numbers) });
       throw new Error("declined takes list or add");
     }
+    case "mac-runner":
+      return import("./mac-runner.mjs").then((m) => m.main(rest)).catch((e) => {
+        process.stderr.write(`day-shift: ${e.message}\n`);
+        process.exit(1);
+      });
     default:
-      throw new Error("usage: day-shift.mjs thresholds|environment|classify|exclusion|declined …");
+      throw new Error("usage: day-shift.mjs thresholds|environment|classify|exclusion|declined|mac-runner …");
   }
 }
 
