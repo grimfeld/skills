@@ -19,7 +19,7 @@ Before each step, read `docs/agents/shipping.md` and `docs/agents/issue-tracker.
 ## The shift's repositories
 
 Before anything else, evening or morning, check whether the shift manages this repository: take `<owner>/<repo>` from the remote as "Naming the repository" in `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, and run `node ${CLAUDE_PLUGIN_ROOT}/skills/shift/scripts/shift.mjs managed <owner>/<repo>`. It reads the shift's list on this machine (`~/.ship/shift/config.json`); with no list there, no repository is managed. If it fails (a broken config), show its error and stop: whether the shift dispatches here can't be told, and two orchestrators must never dispatch the same specs.
-- `"managed": false`: go on, evening or morning, as below.
+- `"managed": false`: say once to the user "The night shift is deprecated: `/ship:shift` replaces it (`/ship:shift add <owner>/<repo>`).", then go on, evening or morning, as below.
 - `"managed": true`, **evening:** say "<owner>/<repo> is managed by the shift (~/.ship/shift/config.json): use `/ship:shift`; `/ship:shift remove <owner>/<repo>` hands it back" and stop. The evening dispatches builds, so none of it runs: no design-me, slice, label or comment.
 - `"managed": true`, **morning:** say the same line once, then run the morning: it dispatches nothing, and the night shift's own builds from before the shift took the repository still need reading. It reads only those: Morning step 1 leaves out the shift's builds.
 

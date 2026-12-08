@@ -24,7 +24,7 @@ Before each pass, read `docs/agents/shipping.md` and `docs/agents/issue-tracker.
 ## The shift's repositories
 
 Before every pass, before anything else, check whether the shift manages this repository: take `<owner>/<repo>` from the remote as "Naming the repository" in `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, and run `node ${CLAUDE_PLUGIN_ROOT}/skills/shift/scripts/shift.mjs managed <owner>/<repo>`. It reads the shift's list on this machine (`~/.ship/shift/config.json`); with no list there, no repository is managed. If it fails (a broken config), show its error and stop: whether the shift dispatches here can't be told, and two orchestrators must never dispatch the same specs.
-- `"managed": false`: run the pass as below.
+- `"managed": false`: say once to the user "The day shift is deprecated: `/ship:shift` replaces it (`/ship:shift add <owner>/<repo>`)." (on the first pass of this session only, not on each `/loop` pass), then run the pass as below.
 - `"managed": true`: say "<owner>/<repo> is managed by the shift (~/.ship/shift/config.json): use `/ship:shift`; `/ship:shift remove <owner>/<repo>` hands it back" and stop: no pass, and no next wake-up, so a `/loop` ends. Day builds already dispatched finish and post their status comments on their specs; the pass that would have reported them doesn't run.
 
 ## The script
