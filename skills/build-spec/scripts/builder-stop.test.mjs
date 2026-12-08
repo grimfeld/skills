@@ -6,8 +6,8 @@ import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { decide, missingSpecs, statusOf } from "./builder-stop.mjs";
-import { writeMarker, readMarker, handBack } from "./builder-marker.mjs";
+import { decide, missingSpecs, statusOf, MAX_BLOCKS_IN_A_ROW } from "./builder-stop.mjs";
+import { writeMarker, readMarker, handBack, recordWait } from "./builder-marker.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const stopHook = join(here, "builder-stop.mjs");
@@ -74,12 +74,37 @@ test("decide blocks with the missing specs named", () => {
   assert.doesNotMatch(result.reason, /#303/);
 });
 
-test("decide allows: posted, no marker, empty marker, a second stop in a row, a failed lookup", () => {
+test("decide allows: posted, no marker, empty marker, a failed lookup", () => {
   assert.equal(decide(stop(), { marker: marker(), fetchComments: fetchFrom({ 314: [comment(ready())] }) }), null);
   assert.equal(decide(stop(), { marker: null, fetchComments: () => assert.fail("no lookup without a marker") }), null);
   assert.equal(decide(stop(), { marker: {}, fetchComments: () => assert.fail("no lookup for an unreadable marker") }), null);
-  assert.equal(decide(stop({ stop_hook_active: true }), { marker: marker(), fetchComments: () => assert.fail("no lookup") }), null);
   assert.equal(decide(stop(), { marker: marker(), fetchComments: () => null }), null);
+});
+
+test("decide keeps blocking on a second and third stop in a row while the comment is missing", () => {
+  const none = fetchFrom({});
+  assert.ok(decide(stop({ stop_hook_active: true }), { marker: marker({ stop_blocks: 1 }), fetchComments: none }));
+  const third = decide(stop({ stop_hook_active: true }), { marker: marker({ stop_blocks: 2 }), fetchComments: none });
+  assert.equal(third.blocks, 3);
+  assert.equal(decide(stop(), { marker: marker({ stop_blocks: 4 }), fetchComments: none }).blocks, 1, "a fresh stop counts from 1");
+});
+
+test("an open wait lets the turn end without a lookup; an expired one doesn't", () => {
+  const now = Date.parse("2026-12-08T23:00:00Z");
+  assert.equal(decide(stop(), { marker: marker({ waiting_until: "2026-12-08T23:20:00Z" }), fetchComments: () => assert.fail("no lookup"), now }), null);
+  assert.ok(decide(stop(), { marker: marker({ waiting_until: "2026-12-08T22:59:00Z" }), fetchComments: fetchFrom({}), now }));
+  assert.ok(decide(stop(), { marker: marker({ waiting_until: "not a time" }), fetchComments: fetchFrom({}), now }));
+});
+
+test("the block message says how to wait, and that the wait expires", () => {
+  const { reason } = decide(stop(), { marker: marker(), fetchComments: fetchFrom({}) });
+  assert.match(reason, /builder-marker\.mjs wait --minutes/);
+  assert.match(reason, /expires/);
+});
+
+test("a loop is impossible: after MAX_BLOCKS_IN_A_ROW blocks in a row, ending is allowed", () => {
+  const m = marker({ stop_blocks: MAX_BLOCKS_IN_A_ROW });
+  assert.equal(decide(stop({ stop_hook_active: true }), { marker: m, fetchComments: fetchFrom({}) }), null);
 });
 
 test("handBack records specs in the marker, once each", () => {
@@ -149,10 +174,30 @@ test("e2e: an environment comment counts", () => {
   assert.equal(run(stop()).status, 0);
 });
 
-test("e2e: stop_hook_active allows ending, so the hook blocks at most once in a row", () => {
-  const { run, mark } = setup();
+test("e2e: a stop right after a block is blocked again, and the count is kept in the marker", () => {
+  const { run, mark, markers } = setup();
   mark();
+  assert.equal(run(stop()).status, 2);
+  assert.equal(run(stop({ stop_hook_active: true })).status, 2);
+  assert.equal(readMarker("s1", { SHIP_BUILDER_MARKERS: markers }).stop_blocks, 2);
+});
+
+test("e2e: builder-marker.mjs wait lets the turn end; unwait blocks again", () => {
+  const { run, mark, env } = setup();
+  mark();
+  const cli = (...args) => spawnSync(process.execPath, [markerCli, ...args], { env: { ...env, CLAUDE_CODE_SESSION_ID: "s1" }, encoding: "utf8" });
+  assert.equal(cli("wait", "--minutes", "30").status, 0);
+  assert.equal(run(stop()).status, 0);
   assert.equal(run(stop({ stop_hook_active: true })).status, 0);
+  assert.equal(cli("unwait").status, 0);
+  assert.equal(run(stop()).status, 2);
+});
+
+test("e2e: an expired wait blocks", () => {
+  const { run, mark, markers } = setup();
+  mark();
+  recordWait("s1", 5, { SHIP_BUILDER_MARKERS: markers }, Date.now() - 10 * 60_000);
+  assert.equal(run(stop()).status, 2);
 });
 
 test("e2e: fails open when gh fails, is missing, or the input is unreadable", () => {
