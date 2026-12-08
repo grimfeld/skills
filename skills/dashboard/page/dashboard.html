@@ -232,6 +232,8 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .move-ctx .v-warn { color: var(--warn); font-weight: 500; }
 .move-ctx .v-bad { color: var(--danger); font-weight: 500; }
 .move-ctx .fact-warn { color: var(--needs); }
+.move-ctx .fact-bad { color: var(--danger); }
+.move-ctx a.fact-link { color: var(--accent); }
 .move-act { display: grid; gap: 6px; justify-items: end; max-width: 260px; min-width: 0; }
 .move-act .btn { min-width: 120px; }
 .move-act a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--accent); }
@@ -948,7 +950,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const storedEnv = (full) => { const v = store.get(envKey(full), null); return typeof v?.id === "string" ? v : null; };
   // What a session starts for: its repo, the words that name it, and its button's and "change" button's
   // data-keys (also the action keys).
-  const skillTarget = (card) => ({ project: card.project, label: `#${card.number}`, key: `skill:${card.project}#${card.number}`, changeKey: `envchange:${card.project}#${card.number}` });
+  // prefix: a Your move row's own data-keys (its button and "change"), so focus never lands on the rail's
+  // card for the same item; the action key (key) stays the card's, so the row and the card share one state.
+  const skillTarget = (card, prefix = "") => ({ project: card.project, label: `#${card.number}`, key: `skill:${card.project}#${card.number}`,
+    buttonKey: `${prefix}skill:${card.project}#${card.number}`, changeKey: `${prefix}envchange:${card.project}#${card.number}` });
   const landTarget = (full) => ({ project: full, label: full, key: `land:${full}`, changeKey: `envchange:land:${full}` });
 
   // The picker: the viewer's environments, the current choice (else board.mjs's preselection) checked
@@ -1019,7 +1024,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (other !== key) announce(`Choosing an environment for ${targetOfKey(other)} first`);
       return;
     }
-    const opener = change ? target.changeKey : key;
+    const opener = change ? target.changeKey : target.buttonKey ?? key;
     const meta = { label: target.label };
     runAction(key, "skill", target.project, meta, async () => {
       let env;
@@ -1065,18 +1070,19 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // A card's run-a-skill button (actionButton, so a pointer click just after the cards moved is
   // held back like Approve's); once started, the "Open session" link in its place. Hidden without
-  // Claude Code Remote's session tools.
-  function renderSkill(card) {
+  // Claude Code Remote's session tools. A Your move row's Continue or Start is this too: prefix gives
+  // its nodes their own data-keys, label its button's words.
+  function renderSkill(card, { prefix = "", label } = {}) {
     const skill = skillFor(card);
     if (!skill || !sessionsOn()) return [];
-    const target = skillTarget(card);
+    const target = skillTarget(card, prefix);
     const key = target.key;
     const act = actions.get(key);
-    if (act?.status === "done") return [openSession(key, act.url), el("p", { class: "act-done", text: act.text })];
+    if (act?.status === "done") return [openSession(target.buttonKey, act.url), el("p", { class: "act-done", text: act.text })];
     const running = act?.status === "running";
     // Another environment is being chosen: this one waits (aria-disabled, its click announced).
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
-    const [button] = actionButton({ key, text: running && !act.choosing ? "Starting…" : skill.label, busy: running,
+    const [button] = actionButton({ key: target.buttonKey, text: running && !act.choosing ? "Starting…" : label ?? skill.label, busy: running,
       waiting,
       hint: `Start a Claude session on ${card.project} running ${skill.command}`, onClick: () => skillAction(target, skill) });
     return [button, envLine(target, skill, running || waiting), act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null];
@@ -1143,8 +1149,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     loads.delete(full);
   }
 
-  // Checks for each ready open PR (drafts are still being built), as one-shot reads through the pool.
-  // board.mjs's needsCheckRead decides which PRs are read again.
+  // Checks for each ready open PR (drafts are still being built), as one-shot reads through the pool,
+  // with the PR itself (get) for its mergeable_state, which list_pull_requests doesn't give: Unblock's
+  // conflicts. A failed get only leaves the conflict unknown. board.mjs's needsCheckRead decides which
+  // PRs are read again.
 
   function readChecks(load, refresh = false) {
     if (!state.tools.github.has("pull_request_read")) return;
@@ -1157,8 +1165,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       const read = { updatedAt: p.updated_at, pending: true };
       load.checkReads[p.number] = read;
       const one = (method) => readOnce("pull_request_read", { method, owner, repo, pullNumber: p.number }, { refresh });
-      Promise.all([one("get_check_runs"), one("get_status")]).then(([runs, status]) => {
-        load.checks[p.number] = { check_runs: runs.payload?.check_runs ?? [], statuses: status.payload?.statuses ?? [] };
+      Promise.all([one("get_check_runs"), one("get_status"), one("get").catch(() => null)]).then(([runs, status, pull]) => {
+        const mergeable = pull?.payload?.mergeable_state;
+        load.checks[p.number] = { check_runs: runs.payload?.check_runs ?? [], statuses: status.payload?.statuses ?? [],
+          mergeable_state: typeof mergeable === "string" ? mergeable : null };
       }, (e) => {
         // Not "no failing checks": unknown, and the project's row says so.
         load.checks[p.number] = { unknown: true, code: codeOf(e) };
@@ -1415,6 +1425,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (r.outOfDate) return [el("span", { class: "fact-warn", text: "review out of date" })];
       return r.verdict ? [el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` })] : [];
     },
+    // The failing check's cause, in words ("timed out"); a conflict is all in the what line.
+    unblock: (row) => (row.check ? [el("span", { class: "fact-bad", text: row.check.cause })] : []),
+    // The design itself (claude.ai only: board.mjs's designLink).
+    turn: (row) => (row.designUrl ? [el("a", { class: "fact-link", href: row.designUrl, target: "_blank", rel: "noopener noreferrer",
+      "data-key": `move-design:${row.project}#${row.number}`, "aria-label": `Open design for #${row.number} (opens in a new tab)`, text: "Open design" })] : []),
   };
 
   // A link styled as a row's button, to GitHub (the URL is built from the project, never read from a body).
@@ -1430,11 +1445,28 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`)],
     // Approve, exactly the rail card's: same action, same state, its error under the button.
     review: (row, cardOf) => renderLabelAction({ ...row, bucket: cardOf(row)?.bucket ?? "needs-you" }, "move-act"),
+    // Continue: the rail card's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
+    // without Claude Code Remote's session tools, the spec on GitHub.
+    finish: (row, cardOf) => runSkill(row, cardOf, "Continue", "Open spec"),
+    unblock: (row) => [moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open PR", `PR #${row.number}`)],
+    // Start: /ship:design-me #n, as Continue; else the design issue on GitHub.
+    turn: (row, cardOf) => runSkill(row, cardOf, "Start", "Open design issue"),
   };
+
+  // A row's run-a-skill button: renderSkill on the rail's card for the same item (skillFor reads its
+  // labels), so the session starts through skillAction, as the card's does, sharing the card's state.
+  function runSkill(row, cardOf, label, fallback) {
+    const card = cardOf(row);
+    const nodes = card ? renderSkill(card, { prefix: "move-", label }) : [];
+    return nodes.length ? nodes : [moveLink(`move-open:${row.project}#${row.number}`, row.url, fallback, `#${row.number}`)];
+  }
+
+  // Turn into specs names the design in its what line, so its context line gives only the number.
+  const TITLE_IN_WHAT = new Set(["turn"]);
 
   function renderMove(row, cardOf) {
     const item = el("a", { href: row.url, target: "_blank", rel: "noopener", title: `#${row.number} ${row.title}`, "data-key": `move-item:${row.project}#${row.number}` },
-      el("span", { class: "mono", text: `#${row.number}` }), " ", row.title);
+      el("span", { class: "mono", text: `#${row.number}` }), ...(TITLE_IN_WHAT.has(row.group) ? [] : [" ", row.title]));
     const parts = [el("span", { class: "mono", text: row.project }), item, ...(MOVE_FACTS[row.group]?.(row) ?? []),
       el("time", { class: "mono", datetime: row.since, title: new Date(row.since).toLocaleString(), text: row.age })];
     const ctx = el("p", { class: "move-ctx" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])));
@@ -1523,7 +1555,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const rows = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)] : [];
     const nearRow = group ? rows[Math.min(Math.max(rowAt, 0), rows.length - 1)] ?? document.querySelector(".move:not(.is-skeleton)") : null;
     const fallback = [near?.querySelector('[data-key^="act:"], [data-key^="skill:"]'), near?.querySelector(".card-title"),
-      nearRow?.querySelector('[data-key^="move-act:"], [data-key^="move-open:"]'), nearRow?.querySelector('[data-key^="move-item:"]'),
+      nearRow?.querySelector('[data-key^="move-act:"], [data-key^="move-skill:"], [data-key^="move-open:"]'), nearRow?.querySelector('[data-key^="move-item:"]'),
       group && $("moves-title"),
       bucket && document.querySelector(`[data-key="tab:${bucket}"]`), $("refresh")].find(shown);
     fallback?.focus({ preventScroll: true });
