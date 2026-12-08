@@ -260,14 +260,14 @@ export function queuedOnMac(issue) {
 }
 // --- Host choice
 
-// The latest night-shift status comment by someone with write access, skipping dispatch
-// comments (a dispatch says where a build went, not how it ended); null with none.
-export const lastStatus = (issue) => statuses(issue).filter((s) => s.status !== "dispatched").at(-1) ?? null;
+// The night-shift status comments that say how a build ended, oldest first: statuses() without
+// the dispatch comments (a dispatch says where a build went, not how it ended).
+const outcomes = (issue) => statuses(issue).filter((s) => s.status !== "dispatched");
 
-// The environment failures since the spec's last other status (dispatches skipped), oldest
-// first: the run that ends a spec's builds when it reaches the Mac.
+// The environment failures since the spec's last other outcome, oldest first: the run that
+// ends a spec's builds when it reaches the Mac.
 function environmentRun(issue) {
-  const all = statuses(issue).filter((s) => s.status !== "dispatched");
+  const all = outcomes(issue);
   const i = all.findLastIndex((s) => s.status !== "environment");
   return all.slice(i + 1);
 }
@@ -306,7 +306,7 @@ export function chooseHost(issue, environment = ENVIRONMENT_DEFAULTS, { macOnlyI
   const stuck = stuckReason(issue);
   if (stuck) return { host: null, rule: "stuck", reason: stuck };
   if (environment?.builds === "mac") return { host: "mac", rule: "builds", reason: "Builds is `mac`" };
-  const last = lastStatus(issue);
+  const last = outcomes(issue).at(-1);
   if (last?.status === "environment" && last.host === "cloud") {
     return { host: "mac", rule: "environment", reason: "its last cloud build stopped on an environment failure" };
   }
@@ -317,14 +317,18 @@ export function chooseHost(issue, environment = ENVIRONMENT_DEFAULTS, { macOnlyI
   return { host: "cloud", rule: "default", reason: environment?.declared ? "Builds is `cloud`" : "no Build environment section" };
 }
 
-const WHERE = { cloud: "in the cloud", mac: "on the Mac" };
+const FAILED_WHERE = { cloud: "in the cloud", mac: "on the Mac" };
 // Scrubbed, and safe inside a one-backtick code span.
 const quoted = (text) => scrub(text).replace(/`/g, "'");
-// A command, scrubbed as quoted() does but keeping its `--` (a `--version` stays one): the
-// marker's serializer escapes every `--`, and the Markdown line breaks only `<!--`, `-->` and `--!>`.
-const KEEP = "\uE000";
-const quotedCommand = (text) => quoted(String(text).replaceAll(KEEP, "").replaceAll("--", KEEP)).replaceAll(KEEP, "--");
-const inLine = (text) => text.replace(/<!--/g, "<!- -").replace(/--(?=!?>)/g, "- -");
+// A command, scrubbed as quoted() does but keeping its `--` (a `--version` stays one). scrub
+// breaks every `--` into `- -`, so the command's `--` are first swapped for a private-use
+// character (DASHES, never in a real command: any already there is dropped first), scrub runs
+// without seeing them, and each DASHES goes back to `--`. That is safe: the marker's serializer
+// escapes every `--`, and the Markdown line passes the command through breakCommentDelimiters.
+const DASHES = "\uE000";
+const quotedCommand = (text) => quoted(String(text).replaceAll(DASHES, "").replaceAll("--", DASHES)).replaceAll(DASHES, "--");
+// Breaks only what opens or closes an HTML comment (`<!--`, `-->`, `--!>`), keeping other `--`.
+const breakCommentDelimiters = (text) => text.replace(/<!--/g, "<!- -").replace(/--(?=!?>)/g, "- -");
 
 // The Stuck comment for a spec chooseHost finds stuck: a `stuck` status whose `install` lists
 // each command that failed in its environment failures (each at most once, its last failure),
@@ -350,7 +354,7 @@ export function stuckComment(issue) {
   return `<!-- night-shift ${marker} -->\n` +
     `night-shift: stuck on the environment: ${reason}, so it isn't built again. ` +
     "Install on the Mac what these commands need (or fix their lines in `shipping.md`'s Build environment), then relabel it `spec:ready`: it rebuilds on the Mac.\n\n" +
-    install.map((f) => `- \`${inLine(f.command)}\` failed ${WHERE[f.host]}. Last output: ${f.output}`).join("\n") + "\n";
+    install.map((f) => `- \`${breakCommentDelimiters(f.command)}\` failed ${FAILED_WHERE[f.host]}. Last output: ${f.output}`).join("\n") + "\n";
 }
 
 // --- Mac builds
