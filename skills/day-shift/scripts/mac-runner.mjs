@@ -186,9 +186,8 @@ export function makeGit({ env, bin = "git", pre = [], cwd: home, clean = (s) => 
 }
 
 // Ship's clone of a repo (shipDirs' `clone`), cloned from `remote` when missing (folder 0700),
-// else fetched: all of origin, pruned, with origin/HEAD re-read; or, with `refspecs`, those alone
-// and no FETCH_HEAD written, so it never races another fetch's. → "cloned" or "fetched".
-export function cloneOrFetch(clone, { git, remote, refspecs = null, log = () => {} }) {
+// else fetched: all of origin, pruned, with origin/HEAD re-read. → "cloned" or "fetched".
+export function cloneOrFetch(clone, { git, remote, log = () => {} }) {
   let how = "fetched";
   if (!existsSync(join(clone, ".git"))) {
     privateDir(dirname(clone));
@@ -196,8 +195,7 @@ export function cloneOrFetch(clone, { git, remote, refspecs = null, log = () => 
     how = "cloned";
   }
   chmodSync(clone, PRIVATE_DIR);
-  if (refspecs) git(["fetch", "--quiet", "--no-write-fetch-head", "origin", ...refspecs], clone);
-  else if (how === "fetched") {
+  if (how === "fetched") {
     git(["fetch", "--prune", "--quiet", "origin"], clone);
     try { git(["remote", "set-head", "origin", "--auto"], clone); } catch (e) { log(`${e.message}; keeping origin/HEAD`); }
   }

@@ -512,7 +512,6 @@ function startFailure(r, text) {
   return last ?? `claude exited ${r.status}`;
 }
 
-
 // --- the pass's command line
 
 // The plugin's root, three folders up from this script: install renders the pass's tools from it.

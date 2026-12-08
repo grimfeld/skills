@@ -387,17 +387,15 @@ test("makeGit: runs git with the given leading options and environment, from the
   assert.throws(() => makeGit({ env: process.env, clean: () => "[clean]" })(["no-such-command"], dir), /\[clean\]/);
 });
 
-test("cloneOrFetch: clones from the remote when missing, then fetches all of origin, or one ref alone", () => {
+test("cloneOrFetch: clones from the remote when missing, then fetches all of origin", () => {
   const home = tmp();
   const origin = remote(2);
   const clone = join(home, "clones", "acme-app");
   const run = makeGit({ env: process.env });
   assert.equal(cloneOrFetch(clone, { git: run, remote: origin }), "cloned");
   assert.equal(statSync(clone).mode & 0o777, 0o700);
-  assert.equal(cloneOrFetch(clone, { git: run, remote: origin }), "fetched");
   const seen = [];
   const spy = (args, cwd) => { seen.push([args, cwd]); return run(args, cwd); };
-  cloneOrFetch(clone, { git: spy, remote: origin, refspecs: ["+HEAD:refs/ship/x"] });
-  assert.deepEqual(seen, [[["fetch", "--quiet", "--no-write-fetch-head", "origin", "+HEAD:refs/ship/x"], clone]]);
-  assert.ok(git(clone, "rev-parse", "refs/ship/x").trim());
+  assert.equal(cloneOrFetch(clone, { git: spy, remote: origin }), "fetched");
+  assert.deepEqual(seen.map(([args]) => args[0]), ["fetch", "remote"]);
 });
