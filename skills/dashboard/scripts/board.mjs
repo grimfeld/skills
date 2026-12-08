@@ -1,4 +1,5 @@
-// Ship dashboard: sorts one project's specs, designs and PRs into buckets by what they need.
+// Ship dashboard: sorts one project's specs, designs and PRs by what they need from the owner (Your move)
+// and where they stand (the pipeline panels).
 // Pure: no dependencies, no DOM. build.mjs inlines it into the page (dropping `export`).
 // The labels are the ones docs/agents/shipping.md defines: change them there, change them here.
 
@@ -7,13 +8,6 @@ const DAY = 24 * HOUR;
 // How far back Landed looks. The page reads closed issues from a little before this.
 export const LANDED_WINDOW = 7 * DAY;
 const WEEK = LANDED_WINDOW;
-
-export const BUCKETS = [
-  { id: "needs-you", tone: "needs", title: "Needs you", empty: "Nothing needs you" },
-  { id: "ready", tone: "ready", title: "Ready for tonight", empty: "Nothing ready for tonight" },
-  { id: "in-flight", tone: "flight", title: "In flight", empty: "Nothing in flight" },
-  { id: "landed", tone: "landed", title: "Landed", empty: "Nothing landed this week" },
-];
 
 export function ago(ms) {
   const h = Math.max(0, ms) / HOUR;
@@ -188,7 +182,8 @@ export function prAction(pr, review) {
   return review && !review.outOfDate ? "approve" : "review-first";
 }
 
-// toCards(project, issues, prs, checks, now) → cards, issues first, then PRs.
+// toCards(project, issues, prs, checks, now) → cards, issues first, then PRs. The page no longer shows
+// cards: it acts from them (Land's PRs, a row's Continue or Start through skillFor).
 //   project: "owner/name"
 //   issues:  list_issues items { number, title, state, labels, updated_at }
 //   prs:     list_pull_requests items { number, title, body, state, draft, merged_at, labels, updated_at,
@@ -211,13 +206,6 @@ export function toCards(project, issues, prs, checks, now) {
   ].filter(Boolean);
 }
 
-// Cards per bucket, for a project's summary row and the phone tabs.
-export function counts(cards) {
-  const out = Object.fromEntries(BUCKETS.map((b) => [b.id, 0]));
-  for (const c of cards) out[c.bucket] += 1;
-  return out;
-}
-
 // A repo as typed or pasted (owner/name, or its github.com URL, with or without .git) → "owner/name",
 // or null when it isn't one.
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -234,12 +222,6 @@ export function mergeProjects(...lists) {
   const seen = new Map();
   for (const full of lists.flat()) if (full && !seen.has(full.toLowerCase())) seen.set(full.toLowerCase(), full);
   return [...seen.values()];
-}
-
-// A bucket's cards in reading order: what has waited longest first; Landed shows the newest first.
-export function sortBucket(cards, bucket) {
-  const dir = bucket === "landed" ? -1 : 1;
-  return [...cards].sort((a, b) => dir * (Date.parse(a.since) - Date.parse(b.since)));
 }
 
 // get_file_contents rejects with tool_error both for a missing file and for a GitHub hiccup.
@@ -555,6 +537,118 @@ export function commentSpecs(project, issues, prs, now) {
     if (n != null) add(n, list.find((i) => i.number === n)?.updated_at ?? p.updated_at);
   }
   return [...out.values()];
+}
+
+// ---- Pipeline: the rail's Specs and PRs panels. Every spec and own-repo ready PR in one stage, by
+// the labels ship's skills set (docs/agents/shipping.md); designs waiting sit in a strip above Draft.
+// Each stage: id (pipeline's key), title, tone (the page's t-<tone> colour). Panels list them in this order.
+export const PIPELINE = {
+  specs: [
+    { id: "draft", title: "Draft", tone: "draft" },
+    { id: "stuck", title: "Stuck", tone: "stuck" },
+    { id: "ready", title: "Ready", tone: "ready" },
+    { id: "building", title: "Building", tone: "flight" },
+    { id: "inReview", title: "In review", tone: "review" },
+    { id: "landed", title: "Landed 7 d", tone: "landed" },
+  ],
+  prs: [
+    { id: "toReview", title: "To review", tone: "review" },
+    { id: "approved", title: "Approved", tone: "landed" },
+    { id: "adjusting", title: "Being adjusted", tone: "ready" },
+    { id: "blocked", title: "Blocked", tone: "warn" },
+  ],
+};
+
+// An open spec's stage, by its label; a spec carrying two is in the one that needs the owner first
+// (stuck, then draft), else the earlier in the pipeline.
+const SPEC_STAGE = [["spec:stuck", "stuck"], ["spec:draft", "draft"], ["spec:ready", "ready"], ["spec:building", "building"], ["spec:in-review", "inReview"]];
+// An own-repo ready PR's stage: the first that matches, so a PR is in one at most. Blocked first (an
+// approved PR that fails or conflicts can't land), then Approved, Being adjusted, To review (Review's rule).
+const PR_STAGE = [
+  ["blocked", (project, pr, check) => isBlocked(project, pr, check)],
+  ["approved", (project, pr) => names(pr.labels).includes(SHIP_LABEL)],
+  ["adjusting", (project, pr) => names(pr.labels).includes("changes-requested")],
+  ["toReview", (project, pr) => isReviewPr(pr)],
+];
+
+const emptyPipeline = () => ({
+  designs: [],
+  specs: Object.fromEntries(PIPELINE.specs.map((s) => [s.id, []])),
+  prs: Object.fromEntries(PIPELINE.prs.map((s) => [s.id, []])),
+});
+const stageNote = (text, url = null) => ({ text, url });
+const waited = (a, b) => Date.parse(a.since) - Date.parse(b.since);
+const sortStages = (p) => {
+  p.designs.sort(waited);
+  for (const [id, items] of Object.entries(p.specs)) items.sort(id === "landed" ? (a, b) => waited(b, a) : waited);
+  for (const items of Object.values(p.prs)) items.sort(waited);
+  return p;
+};
+
+// A spec item's notes: its PR (a builder's draft PR as "draft PR #n" in any stage; a ready one as
+// "→ PR #n" while Building or In review), then the host the shift builds it on, when the snapshot has it.
+function specNotes(project, issue, stage, prs, snapshot) {
+  const out = [];
+  const found = specPr(project, issue.number, prs);
+  const pr = found && prs.find((p) => p.number === found.number);
+  if (pr && pr.draft && isOpenPr(pr)) out.push(stageNote(`draft PR #${found.number}`, found.url));
+  else if (found && (stage === "building" || stage === "inReview")) out.push(stageNote(`→ PR #${found.number}`, found.url));
+  const build = snapshot?.builds.find((b) => b.spec === issue.number && b.repo.toLowerCase() === project.toLowerCase());
+  if (build) out.push(stageNote(build.host));
+  return out;
+}
+
+// A Blocked PR's note: its failing check and cause ("e2e: timed out"), else its conflict.
+function blockedNote(pr, check) {
+  const failed = failingCheck(check);
+  if (failed) return stageNote(`${failed.name ?? "a check"}: ${failed.cause}`);
+  return stageNote(`conflicts with ${conflictOf(pr, check)?.base ?? "its base"}`);
+}
+
+// pipeline(project, issues, prs, checks, now, snapshot) → one project's stage lists:
+//   { designs: [item], specs: { draft, stuck, ready, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
+//   issues, prs, checks, now: as yourMove takes them; snapshot: the shift's (validated here), or null
+// Each item: { project, number, title, url, since (its updated_at), notes: [{ text, url (a GitHub link, or null) }] },
+// PR items also action (prAction: "unapprove" on an approved PR) and review (trustedReview).
+// Landed: specs closed in the last LANDED_WINDOW (closing updates a spec). A draft PR is never a PR
+// stage item, only its spec's note; a fork's PR is in no stage. Stages list what has waited longest
+// first, Landed the newest first.
+export function pipeline(project, issues, prs, checks, now, snapshot = null) {
+  const out = emptyPipeline();
+  const allPrs = prs ?? [];
+  const snap = validSnapshot(snapshot);
+  const item = (it, path) => ({ project, number: it.number, title: it.title, url: `https://github.com/${project}/${path}/${it.number}`, since: it.updated_at });
+  for (const issue of issues ?? []) {
+    const labels = names(issue.labels);
+    const open = String(issue.state).toUpperCase() === "OPEN";
+    if (!open) {
+      if (isSpec(labels) && now - Date.parse(issue.updated_at) < LANDED_WINDOW) out.specs.landed.push({ ...item(issue, "issues"), notes: [] });
+      continue;
+    }
+    const stage = SPEC_STAGE.find(([label]) => labels.includes(label))?.[1];
+    if (stage) out.specs[stage].push({ ...item(issue, "issues"), notes: specNotes(project, issue, stage, allPrs, snap) });
+    else if (labels.includes("design:ready")) out.designs.push({ ...item(issue, "issues"), notes: [] });
+  }
+  for (const pr of allPrs) {
+    if (!isOpenPr(pr) || pr.draft || !isOwnPr(project, pr)) continue;
+    const check = checks?.[pr.number];
+    const stage = PR_STAGE.find(([, when]) => when(project, pr, check))?.[0];
+    if (!stage) continue;
+    const review = trustedReview(project, pr);
+    out.prs[stage].push({ ...item(pr, "pull"), notes: stage === "blocked" ? [blockedNote(pr, check)] : [], action: prAction(pr, review), review });
+  }
+  return sortStages(out);
+}
+
+// Several projects' pipelines as one: each stage's items together, in waiting order.
+export function joinPipelines(list) {
+  const out = emptyPipeline();
+  for (const p of list ?? []) {
+    out.designs.push(...p.designs);
+    for (const id of Object.keys(out.specs)) out.specs[id].push(...p.specs[id]);
+    for (const id of Object.keys(out.prs)) out.prs[id].push(...p.prs[id]);
+  }
+  return sortStages(out);
 }
 
 // ---- The Shift panel: the always-on shift (#292) writes one snapshot per pass into the dashboard's

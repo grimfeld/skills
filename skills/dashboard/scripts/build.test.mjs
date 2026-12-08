@@ -112,19 +112,19 @@ test("the built page's scripts parse", () => {
   assert.doesNotThrow(() => new Function(scripts.join("\n;\n")));
 });
 
-test("Your move rows make no connector call of their own: Approve is the card's renderLabelAction, under a move- data-key", () => {
+test("Your move rows make no connector call of their own: Approve is the PR's renderLabelAction, under a move- data-key", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
-  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Phone:/)?.[0];
+  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Pipeline panels:/)?.[0];
   assert.ok(section, "the Your move section is found");
   assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce/);
-  assert.match(section, /review: \(row, cardOf\) => renderLabelAction\(\{ \.\.\.row, bucket: [^}]*\}, "move-act"\)/);
+  assert.match(section, /review: \(row\) => renderLabelAction\(row, "move-act"\)/);
   assert.match(page, /function renderLabelAction\(card, prefix = "act"\)/);
-  assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its card and its row");
+  assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its row and its stage item");
 });
 
-test("Continue and Start are the card's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
+test("Continue and Start are the item card's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
-  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Phone:/)?.[0];
+  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Pipeline panels:/)?.[0];
   assert.match(section, /finish: \(row, cardOf\) => runSkill\(row, cardOf, "Continue", "Open spec"\)/);
   assert.match(section, /turn: \(row, cardOf\) => runSkill\(row, cardOf, "Start", "Open design issue"\)/);
   assert.match(section, /unblock: \(row\) => \[moveLink\(`move-open:/);
@@ -182,4 +182,17 @@ test("the database: reads in readSnapshot and readAnswers, one write in writeAns
   assert.equal(board.match(/export const SHIFT_DOC = "([^"]+)";/)?.[1], "shift/snapshot");
   assert.equal(board.match(/export const ANSWERS = "([^"]+)";/)?.[1], "answers");
   assert.match(board, /export const answerKey = \(project, spec\) => `\$\{ANSWERS\}\/\$\{project\.split\("\/"\)\.join\("~"\)\}~\$\{spec\}`;/);
+});
+
+test("the pipeline panels make no connector call of their own: Un-approve is the PR's renderLabelAction, under a stage- data-key", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const section = page.match(/\/\/ ---- Pipeline panels:[^]*?\/\/ Renders are coalesced/)?.[0];
+  assert.ok(section, "the pipeline section is found");
+  assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce|skillAction|labelAction\(/);
+  assert.match(section, /item\.action === "unapprove" \? renderLabelAction\(item, "stage-act"\)/);
+  // Its stage lists are board.mjs's, read from what the projects already loaded.
+  assert.match(page, /return pipeline\(full, \[\.\.\.issuesOpen, \.\.\.issuesClosed\], \[\.\.\.prsOpen, \.\.\.prsClosed\], load\.checks, Date\.now\(\), snapshot\);/);
+  assert.match(page, /const pipe = joinPipelines\(/);
+  // The bucket list is gone.
+  assert.doesNotMatch(page, /\b(BUCKETS|sortBucket|renderBoard|renderTabs|renderChips|countPills)\b|id="board"|id="tabs"|id="chips"/);
 });
