@@ -10,6 +10,7 @@ import {
   recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryGuidance, followUp,
 } from "./recover.mjs";
 import { classifyBuild, recoveryLines } from "./supervise.mjs";
+import { isDecision } from "./notify.mjs";
 
 const NOW = new Date("2026-12-08T12:00:00Z");
 const ago = (min) => new Date(NOW.getTime() - min * 60_000).toISOString();
@@ -31,12 +32,42 @@ test("recover: a stuck reason names a mechanical cause, a dependency, or is the 
   assert.equal(stuckCause("CI still failing after two fix rounds").cause, "red-check");
   assert.equal(stuckCause("review head mismatch: 2 unreviewed commits").cause, "head-mismatch");
   assert.equal(stuckCause("ticket #328 couldn't be built").cause, "ticket");
-  // A decision, a needs-person finding, the environment, a session check and anything unknown: the owner's.
-  for (const r of ["crucial question: which store?", "needs-person finding on D2", "environment: npm ci failed", "session check: connectors loaded", "resume refused: #7 has no open PR", "something odd", ""]) {
+  // A decision and a needs-person finding are decisions; the environment, a session check and anything unknown: the owner's.
+  for (const r of ["crucial question: which store?", "needs-person finding on D2"]) assert.equal(stuckCause(r).cause, "decision", r);
+  for (const r of ["environment: npm ci failed", "session check: connectors loaded", "resume refused: #7 has no open PR", "something odd", ""]) {
     assert.equal(stuckCause(r).cause, "owner", r);
   }
-  // A decision named alongside a red check is still the owner's.
-  assert.equal(stuckCause("red check, and a decision on the API shape").cause, "owner");
+  // A decision named alongside a red check is still a decision.
+  assert.equal(stuckCause("red check, and a decision on the API shape").cause, "decision");
+});
+
+// One classifier for both: what notify.mjs tells the owner about is what recover.mjs never resumes.
+const REASONS = [
+  // [reason, cause, a decision the owner is notified of]
+  ["red check after the fix rounds; the fix needs sign-off", "decision", true],
+  ["CI still failing: contradicts the spec's 'no new deps'", "decision", true],
+  ["crucial (security and access): who may see drafts", "decision", true],
+  ["needs-person finding: auth change", "decision", true],
+  ["review head mismatch; a decision on the API shape", "decision", true],
+  ["question: drop the old table?", "decision", true],
+  ["red check after the fix rounds: lint", "red-check", false],
+  ["CI still failing after two fix rounds", "red-check", false],
+  ["review head mismatch: 2 unreviewed commits", "head-mismatch", false],
+  ["ticket #328 couldn't be built", "ticket", false],
+  ["depends on #315, which is stuck", "dependency", false],
+  ["environment: npm ci failed", "owner", false],
+  ["session check: connectors loaded", "owner", false],
+  ["something odd", "owner", false],
+];
+
+test("recover: one stuck-reason classifier for notify and recover; a decision wins over a mechanical pattern", () => {
+  for (const [reason, cause, decision] of REASONS) {
+    assert.equal(stuckCause(reason).cause, cause, reason);
+    assert.equal(isDecision(reason), decision, reason);
+    const i = issue(7, ["spec:stuck"], [cloudDispatch(120), stuck(30, reason)]);
+    const c = choose(build({ state: "stuck" }), i);
+    if (decision) assert.equal(c.action, "owner", reason);
+  }
 });
 
 // --- the marker

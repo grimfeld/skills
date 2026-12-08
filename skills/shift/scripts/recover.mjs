@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
 import { appendLog, readLog } from "./log.mjs";
+import { stuckCause } from "./notify.mjs";
 import { RECOVERY_VERBS, classifyBuilds, gatherMac, oneLine } from "./supervise.mjs";
 
 export const MAX_RECOVERIES = 2;
@@ -68,24 +69,11 @@ export const GUIDANCE = Object.freeze({
 });
 
 
-// --- the cause of a stuck build
+// --- the cause of a stuck build: notify.mjs's stuckCause, the one classifier
 
-// A stuck status's reason (build-spec's text) → {cause: dependency, on} | {cause: red-check |
-// head-mismatch | ticket} | {cause: "owner"}. Only a reason that is plainly mechanical is; a
-// decision, a needs-person finding, the environment (#308 routes it), a session check, a refused
-// resume and anything else are the owner's. The reason only selects a cause: its text is never
-// passed on as guidance.
-export function stuckCause(reason) {
-  const r = String(reason ?? "");
-  const dep = r.match(/^depends on #(\d+), which (?:isn't built|is stuck)/);
-  if (dep) return { cause: "dependency", on: Number(dep[1]) };
-  if (!r.trim() || /^(?:environment|session check|resume refused)\b/i.test(r)) return { cause: "owner" };
-  if (/decision|decide|question|needs-person|crucial|choose|owner/i.test(r)) return { cause: "owner" };
-  if (/head (?:mismatch|check)|unreviewed commit|review(?:ed)? head/i.test(r)) return { cause: "head-mismatch" };
-  if (/red check|checks? (?:still )?(?:red|fail)|CI (?:is |still )?(?:red|fail)/i.test(r)) return { cause: "red-check" };
-  if (/ticket.*(?:couldn't|could not|can't|cannot) be built|couldn't build (?:the )?ticket/i.test(r)) return { cause: "ticket" };
-  return { cause: "owner" };
-}
+export { stuckCause };
+// The causes recover.mjs never acts on: the owner's.
+const ownersCause = (c) => c.cause === "decision" || c.cause === "owner";
 
 // --- the marked recovery comment
 
@@ -138,7 +126,7 @@ export function recoveryState(issue) {
   const notes = recoveryNotes(issue?.comments);
   const latestStuck = statuses.filter((s) => s.status === "stuck").at(-1) ?? null;
   const resets = [
-    ...statuses.filter((s) => s.status === "ready" || s.status === "no-feedback" || (s.status === "stuck" && stuckCause(s.reason).cause === "owner")).map((s) => s.created_at),
+    ...statuses.filter((s) => s.status === "ready" || s.status === "no-feedback" || (s.status === "stuck" && ownersCause(stuckCause(s.reason)))).map((s) => s.created_at),
     ...notes.filter((n) => n.recovery === "gave-up").map((n) => n.at),
   ].map(Date.parse);
   const start = resets.length ? Math.max(...resets) : -Infinity;
@@ -203,7 +191,7 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
   if (b.state === "stuck") {
     const reason = state.latestStuck?.reason ?? "";
     const c = stuckCause(reason);
-    if (c.cause === "owner") return out("owner", null, { why: oneLine(reason) || "stuck" });
+    if (ownersCause(c)) return out("owner", null, { why: oneLine(reason) || "stuck" });
     if (c.cause === "dependency") {
       if (!depBuilt(deps?.[c.on])) return out("wait", "dependency", { on: c.on, why: `#${c.on} isn't built yet` });
       if (state.count >= MAX_RECOVERIES) return giveUp("dependency", `${state.count} recoveries already`);

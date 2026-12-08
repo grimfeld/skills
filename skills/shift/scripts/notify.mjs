@@ -73,12 +73,30 @@ export function holdForToken(plan, notified) {
 
 // --- crucial decisions waiting
 
-// Whether a stuck status's reason is a decision a person makes. build-spec names a crucial question
-// by its category ("crucial (<category>)"), and pr-review's needs-person findings say "crucial", the
-// spec line they contradict, or a sign-off; anything mechanical (a dependency, a red check, a head
-// mismatch, a ticket that couldn't be built, the session check) names none of these.
-const DECISION = /\bcrucial\b|\bdecisions?\b|\bdecide\b|needs-person|needs a person|contradicts the spec|sign-off|\bquestion\b/i;
-export const isDecision = (reason) => typeof reason === "string" && DECISION.test(reason);
+// A stuck status's reason (build-spec's text) → {cause: decision} | {cause: dependency, on} |
+// {cause: red-check | head-mismatch | ticket} | {cause: owner}. The one classifier: notify tells
+// the owner about each `decision`, and recover.mjs recovers only a dependency and the three
+// mechanical causes, never a decision or anything `owner`. A decision wins over every mechanical
+// pattern: build-spec names a crucial question by its category ("crucial (<category>)"), and
+// pr-review's needs-person findings say "crucial", the spec line they contradict, or a sign-off.
+// Then a dependency, the owner's own (empty, the environment, which #308 routes, a session check,
+// a refused resume), the mechanical causes, and anything else is the owner's. The reason only
+// selects a cause: its text is never passed on as guidance.
+const DECISION = /\bcrucial\b|\bdecisions?\b|\bdecide\b|needs-person|needs a person|contradicts the spec|sign-off|\bquestion\b|\bchoose\b/i;
+export function stuckCause(reason) {
+  const r = String(reason ?? "");
+  if (DECISION.test(r)) return { cause: "decision" };
+  const dep = r.match(/^depends on #(\d+), which (?:isn't built|is stuck)/);
+  if (dep) return { cause: "dependency", on: Number(dep[1]) };
+  if (!r.trim() || /^(?:environment|session check|resume refused)\b/i.test(r) || /\bowner\b/i.test(r)) return { cause: "owner" };
+  if (/head (?:mismatch|check)|unreviewed commit|review(?:ed)? head/i.test(r)) return { cause: "head-mismatch" };
+  if (/red check|checks? (?:still )?(?:red|fail)|CI (?:is |still )?(?:red|fail)/i.test(r)) return { cause: "red-check" };
+  if (/ticket.*(?:couldn't|could not|can't|cannot) be built|couldn't build (?:the )?ticket/i.test(r)) return { cause: "ticket" };
+  return { cause: "owner" };
+}
+
+// Whether a stuck status's reason is a decision a person makes (stuckCause's `decision`).
+export const isDecision = (reason) => typeof reason === "string" && stuckCause(reason).cause === "decision";
 
 // The decisions waiting, from each repo's spec:stuck issues: the latest trusted stuck status of
 // each, when its reason is a decision. → [{key, repo, number, at, why}].
