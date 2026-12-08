@@ -2,9 +2,9 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 /* Layout: a header strip, then two columns. The main one, "Your move", lists only what needs the
-   owner, grouped by verb, one row and one button each. The rail beside it holds the toolbar, one
-   summary row per project and the four buckets stacked (phone: the rail goes below, with project
-   chips and bucket tabs). Neutrals lean toward harbour slate. */
+   owner, grouped by verb, one row and one button each. The rail beside it holds the Shift panel, the
+   Specs and PRs pipeline panels, the toolbar and one row per project (phone: the rail goes below).
+   Neutrals lean toward harbour slate. */
 :root {
   --bg: #f3f6f7;
   --surface: #ffffff;
@@ -56,6 +56,14 @@ header.top {
 header.top h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
 header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* The repo filter: "All repos", then a pill per project; the pressed one is filled. */
+.repo-pills { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.repo-pill {
+  min-height: 32px; padding: 0 12px; border-radius: 999px; cursor: pointer; max-width: 100%;
+  border: 1px solid var(--line); background: var(--surface); font-size: 13px; overflow-wrap: anywhere;
+}
+.repo-pill:hover { border-color: var(--muted); }
+.repo-pill[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 
 .btn {
   min-height: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer;
@@ -87,7 +95,7 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .note.error { color: var(--danger); }
 
 .projects { display: grid; gap: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
-.projects h2, .board h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.projects h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
 .projects > h2 { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .project {
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 8px 16px;
@@ -106,77 +114,21 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .empty code { font-family: var(--font-mono); color: var(--fg); }
 
 .btn.small { min-height: 36px; padding: 0 12px; font-size: 13px; }
-.counts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-.pill {
-  display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; border-radius: 999px;
-  font-size: 12px; color: var(--muted); border: 1px solid var(--line); white-space: nowrap;
-}
-.pill-n { font-weight: 500; color: var(--tone); }
-.pill:not(.zero) { border-color: color-mix(in srgb, var(--tone) 40%, var(--line)); }
-.pill.zero .pill-n { color: var(--muted); }
-.b-needs { --tone: var(--needs); }
-.b-ready { --tone: var(--ready); }
-.b-flight { --tone: var(--flight); }
-.b-landed { --tone: var(--landed); }
-/* The Your move groups' tones (board.mjs's YOUR_MOVE). */
+/* Tones: the Your move groups' (board.mjs's YOUR_MOVE) and the pipeline stages' (PIPELINE). */
 .t-stuck { --tone: var(--danger); }
 .t-review { --tone: var(--accent); }
 .t-draft { --tone: var(--draft); }
 .t-warn { --tone: var(--warn); }
 .t-needs { --tone: var(--needs); }
+.t-ready { --tone: var(--ready); }
+.t-flight { --tone: var(--flight); }
+.t-landed { --tone: var(--landed); }
 .row-error { color: var(--danger); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
 .row-stale { color: var(--danger); }
 .row-warn { display: block; color: var(--danger); font-size: 12px; white-space: normal; }
 .project.is-error .btn { justify-self: start; }
-.skeleton { display: flex; gap: 6px; justify-content: flex-end; }
-.skeleton span { width: 72px; height: 22px; border-radius: 999px; background: var(--skeleton); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.5; } }
 
-.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
-.col { display: grid; gap: 10px; min-width: 0; }
-.col > h2 { display: flex; align-items: center; gap: 8px; padding: 4px 2px; color: var(--fg); }
-.col .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); flex: none; }
-.col-n { margin-left: auto; color: var(--muted); font-weight: 500; letter-spacing: 0; }
-.col-empty { margin: 0; padding: 12px; color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: 8px; }
-.cards { display: grid; gap: 8px; }
-.card {
-  display: grid; gap: 6px; padding: 12px; border-radius: 8px; min-width: 0;
-  background: var(--surface); border: 1px solid var(--line);
-}
-.card-meta { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); min-width: 0; }
-.card-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.card-kind { margin-left: auto; flex: none; text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; }
-.card-title {
-  min-height: 44px; font-weight: 500; text-decoration: none; overflow-wrap: anywhere;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
-}
-.card-title:hover { text-decoration: underline; }
-.card-title:focus-visible { -webkit-line-clamp: unset; line-clamp: none; }
-.card-num { color: var(--muted); font-weight: 400; }
-.card-foot { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
-.card-reason { color: var(--tone); font-weight: 500; min-width: 0; }
-.card-age { margin-left: auto; color: var(--muted); font-size: 12px; flex: none; }
-/* Details under the title: the review's verdict line (one line, cut; in full on keyboard focus or
-   once tapped open), then short facts and links that wrap onto as many lines as they need. Every
-   link and the verdict are 44px tall, so each is a full tap target. */
-.card-details { display: grid; gap: 0; font-size: 13px; min-width: 0; }
-.card-verdict {
-  display: block; width: 100%; min-width: 0; min-height: 44px; padding: 12px 0; line-height: 20px; margin: 0; border: 0; background: none;
-  font: inherit; color: inherit; text-align: left; cursor: pointer;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px;
-}
-.card-verdict[aria-expanded="true"] { white-space: normal; overflow-wrap: anywhere; }
-.card-verdict b { font-weight: 600; }
-.card-verdict.v-good b { color: var(--good); }
-.card-verdict.v-warn b { color: var(--warn); }
-.card-verdict.v-bad b { color: var(--danger); }
-.card-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; color: var(--muted); min-width: 0; }
-.card-facts a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
-.card-facts .fact-warn { color: var(--needs); }
-/* Actions sit at the bottom of their card, full width: one 44 px target, on every screen. */
-.card-actions { display: grid; gap: 6px; padding-top: 4px; }
-.card-actions .btn { width: 100%; }
-.card-actions a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--accent); }
 /* Off (gated) and busy buttons keep full-contrast text: off ones go outlined and muted, busy ones
    keep their colours and show a spinner. aria-disabled, not disabled, so they keep focus. */
 .btn.is-off, .btn.is-off:hover { background: var(--surface); border: 1px dashed var(--muted); color: var(--muted); cursor: not-allowed; }
@@ -261,10 +213,8 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .move.is-skeleton .move-text span + span { width: 45%; }
 .move.is-skeleton .move-act span { width: 120px; height: 44px; border-radius: 8px; }
 
-/* The rail is narrow: project rows wrap their counts and Land under the name, the buckets stack. */
-.rail .board { grid-template-columns: minmax(0, 1fr); }
+/* The rail is narrow: project rows put Land under the name. */
 .rail .project { grid-template-columns: minmax(0, 1fr) auto; }
-.rail .project .counts, .rail .project .skeleton { grid-column: 1 / -1; justify-content: flex-start; grid-row: 2; }
 .rail .project .land { grid-column: 1 / -1; width: 100%; }
 .rail .project.is-error .btn { justify-self: end; }
 .project .name .row-error { font-family: var(--font-body); font-weight: 400; }
@@ -305,6 +255,37 @@ a.shift-ref:hover { text-decoration: underline; color: var(--accent); }
 .shift-skeleton span { display: block; height: 14px; border-radius: 6px; background: var(--skeleton); animation: pulse 1.4s ease-in-out infinite; }
 .shift-skeleton span:first-child { width: 60%; }
 .shift-skeleton span + span { width: 85%; }
+/* Pipeline panels (Specs, PRs): a bar of the stages' counts, then a row per stage; a stage with items
+   opens to them, an empty one is a plain row. */
+.pipe-bar { display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden; background: var(--skeleton); }
+.pipe-bar span { background: var(--tone); min-width: 6px; }
+.pipe-bar.is-loading { animation: pulse 1.4s ease-in-out infinite; }
+.stages { display: grid; min-width: 0; }
+.stage { border-top: 1px solid var(--line); min-width: 0; }
+.stage:first-child { border-top: 0; }
+.stage-head { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; min-width: 0; }
+summary.stage-head { cursor: pointer; list-style: none; border-radius: 6px; }
+summary.stage-head::-webkit-details-marker { display: none; }
+summary.stage-head::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); margin: 0 4px 0 2px; flex: none; }
+details[open] > summary.stage-head::after { transform: rotate(45deg); }
+.stage-head .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); flex: none; }
+.stage-name { min-width: 0; }
+.stage-n { margin-left: auto; font-weight: 500; }
+.stage.is-empty .stage-head { color: var(--muted); padding-right: 16px; }
+.stage-n.is-skeleton { width: 18px; height: 12px; border-radius: 4px; background: var(--skeleton); animation: pulse 1.4s ease-in-out infinite; }
+.stage.is-strip .stage-head { font-size: 13px; color: var(--muted); }
+.stage-items { list-style: none; margin: 0; padding: 0 0 10px 16px; display: grid; gap: 8px; min-width: 0; }
+.stage-item { display: grid; gap: 2px; font-size: 13px; min-width: 0; }
+.stage-ref { display: flex; gap: 6px; align-items: baseline; min-width: 0; text-decoration: none; }
+.stage-ref .mono { flex: none; }
+.stage-title { color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; min-width: 0; }
+.stage-ref:hover .stage-title { text-decoration: underline; }
+.stage-notes { margin: 0; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 12px; min-width: 0; }
+.stage-notes a { color: var(--accent); }
+.stage-notes .sep { opacity: 0.6; }
+.stage-notes .fact-warn { color: var(--needs); }
+.stage-act { display: grid; gap: 4px; justify-items: start; padding-top: 4px; }
+.stage-act .btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
 @media (max-width: 720px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .move { grid-template-columns: minmax(0, 1fr); }
@@ -314,47 +295,12 @@ a.shift-ref:hover { text-decoration: underline; color: var(--accent); }
   .move-other-text { font-size: 16px; }
   .move-act .act-note, .move-act .act-error, .move-act .act-done { text-align: left; }
   .project .name a { display: inline-flex; align-items: center; min-height: 44px; }
-}
-
-.chips, .tabs { display: none; }
-@media (max-width: 720px) {
-  .phone-hide, .projects .phone-hide { display: none; }
-  .projects > h2 { display: none; }
-  .project.is-error { border-top: 0; }
+  .stage-head, .stage-act .btn { min-height: 44px; }
+  .repo-pill { min-height: 44px; }
   .btn.small { min-height: 44px; }
-  .chips, .tabs {
-    display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain;
-    scrollbar-width: none; min-width: 0; padding-block: 2px;
-  }
-  .chips::-webkit-scrollbar, .tabs::-webkit-scrollbar { display: none; }
-  .chip {
-    flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px;
-    border-radius: 999px; border: 1px solid var(--line); background: var(--surface); cursor: pointer;
-    font-family: var(--font-mono); font-size: 13px;
-  }
-  .chip[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
-  .chip-n { color: var(--needs); font-weight: 500; }
-  .chip[aria-pressed="true"] .chip-n { color: inherit; }
-  .chip-flag { font-family: var(--font-body); font-size: 11px; color: var(--muted); }
-  .chip[aria-pressed="true"] .chip-flag { color: inherit; opacity: 0.8; }
-  .tabs { gap: 0; border-bottom: 1px solid var(--line); }
-  .tab {
-    flex: none; min-height: 44px; padding: 0 12px; border: 0; background: none; cursor: pointer;
-    font-weight: 500; font-size: 14px; color: var(--muted); white-space: nowrap;
-    border-bottom: 2px solid transparent; margin-bottom: -1px;
-  }
-  .tab[aria-pressed="true"] { color: var(--fg); border-bottom-color: var(--tone); }
-  .tab-n { color: var(--tone); margin-left: 2px; }
-  .board .col { display: none; }
-  .board[data-tab="needs-you"] .col[data-bucket="needs-you"],
-  .board[data-tab="ready"] .col[data-bucket="ready"],
-  .board[data-tab="in-flight"] .col[data-bucket="in-flight"],
-  .board[data-tab="landed"] .col[data-bucket="landed"] { display: grid; }
-  .col > h2 { display: none; }
+  .stage-notes { row-gap: 4px; align-items: center; }
+  .stage-notes a { display: inline-flex; align-items: center; min-height: 44px; }
 }
-
-/* In the narrow rail, let long repo names wrap rather than cut. */
-.rail .card-project { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 
 /* The environment picker: a centred dialog, a bottom sheet on a phone. */
 dialog.sheet {
@@ -402,6 +348,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <div class="actions">
       <button class="btn" id="refresh" type="button">Refresh</button>
     </div>
+    <nav class="repo-pills" id="repos" aria-label="Show repos" hidden></nav>
   </header>
 
   <section class="notice" id="connector" hidden>
@@ -418,10 +365,18 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <h2 class="moves-title" id="moves-title" tabindex="-1">Your move</h2>
     <div class="groups" id="groups"></div>
   </main>
-  <aside class="rail" aria-label="Shift, projects and buckets">
+  <aside class="rail" aria-label="Shift, pipeline and projects">
     <section class="panel shift" id="shift" aria-labelledby="shift-title" aria-busy="true">
       <h2 id="shift-title">Shift</h2>
       <div class="shift-body" id="shift-body"></div>
+    </section>
+    <section class="panel pipe" id="specs" aria-labelledby="specs-title" aria-busy="true">
+      <h2 id="specs-title" tabindex="-1">Specs</h2>
+      <div class="pipe-body" id="specs-body"></div>
+    </section>
+    <section class="panel pipe" id="prs" aria-labelledby="prs-title" aria-busy="true">
+      <h2 id="prs-title" tabindex="-1">PRs</h2>
+      <div class="pipe-body" id="prs-body"></div>
     </section>
     <div class="toolbar">
       <form class="addrepo" id="addrepo" autocomplete="off">
@@ -433,9 +388,6 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       <p class="note" id="note" aria-live="polite"></p>
     </div>
     <section class="projects" id="projects" aria-label="Projects"></section>
-    <nav class="chips" id="chips" aria-label="Filter by project"></nav>
-    <div class="tabs" id="tabs" role="group" aria-label="Show bucket"></div>
-    <div id="board"></div>
   </aside>
   </div>
 </div>
@@ -565,7 +517,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // ---- One-shot reads: one shared pool of six, so a page of projects never floods the connector.
   // Low-priority jobs (comment reads, for the morning-page link and the status comments) start only when no other job is
   // waiting, and hold at most lowMax of the slots, so they never hold up the lists and check reads
-  // the cards depend on.
+  // the rows and stages depend on.
 
   function pool(size, lowMax) {
     const queue = [];
@@ -730,7 +682,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // The runtime allows 64 watches per view; keep well under it.
   const WATCH_BUDGET = 48;
   let watchesInUse = 0;
-  // body: the card details are parsed from it. head and base: stacked PRs.
+  // body: the row and item details are parsed from it. head and base: stacked PRs.
   const ISSUE_FIELDS = ["number", "title", "body", "state", "labels", "created_at", "updated_at"];
   const PR_FIELDS = ["number", "title", "body", "state", "draft", "merged", "merged_at", "labels", "head", "base", "created_at", "updated_at"];
   const PARTS = ["issuesOpen", "issuesClosed", "prsOpen", "prsClosed"];
@@ -774,7 +726,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (code === "cancelled") return;
       // GitHub refused outright: the whole page hangs on it, so say so once, page-wide.
       if (DENIED.has(code)) return showConnector(code);
-      // Anything else: this part's error shows on the project's row, which keeps the cards it has.
+      // Anything else: this part's error shows on the project's row, which keeps the rows and items it has.
       load.errors[part] = { code, message: error?.message ?? "" };
       scheduleRender();
     };
@@ -833,7 +785,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // ---- Actions. Each click makes one write (never retried: a failed write may still have run),
   // then the project is read again at once. Their state lives here, outside the render, keyed like
   // their buttons, so a re-render keeps "running" and errors where they were.
-  const actions = new Map(); // key -> { kind, status: "running" | "done" | "error", text, at, label, bucket, moved }
+  const actions = new Map(); // key -> { kind, status: "running" | "done" | "error", text, at, label, stage, moved }
   const DONE_FOR = 60e3;
 
   // Progress and outcomes are read out from one live region outside the re-rendered board, once each.
@@ -862,7 +814,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   // meta: { label (what it acts on: "#12" or the project), running (its progress words, announced
-  // at the start; none for a skill, which may first ask for an environment), bucket }.
+  // at the start; none for a skill, which may first ask for an environment), stage (Approve and
+  // Un-approve: the PR's stage title when clicked, or null) }.
   // refetch: whether the project is read again afterwards (a session start changes nothing on GitHub).
   async function runAction(key, kind, full, meta, work, { refetch = true } = {}) {
     if (actions.get(key)?.status === "running") return;
@@ -887,30 +840,33 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     scheduleRender();
   }
 
-  // Once a refetch has moved an approved (or un-approved) card to another bucket, say where it went.
-  function announceMoves(cards) {
+  // Each PR's stage title in the PRs panel, by its action key (pr:<project>#<n>), as last painted.
+  let prStages = new Map();
+  // Once a refetch has moved an approved (or un-approved) PR to another stage, say where it went.
+  function announceMoves() {
     for (const [key, act] of actions) {
-      if (act.status !== "done" || act.moved || !act.bucket || !key.startsWith("pr:")) continue;
-      const card = cards.find((c) => `pr:${c.project}#${c.number}` === key);
-      if (!card || card.bucket === act.bucket) continue;
+      if (act.status !== "done" || act.moved || act.stage === undefined || !key.startsWith("pr:")) continue;
+      const stage = prStages.get(key) ?? null;
+      if (stage === act.stage) continue;
       act.moved = true;
-      announce(`${act.text} ${act.label}, moved to ${BUCKETS.find((b) => b.id === card.bucket).title}`);
+      if (stage) announce(`${act.text} ${act.label}, moved to ${stage}`);
     }
   }
 
-  // Pointer clicks on an action button (Cancel aside) just after the cards moved are ignored, so a card sliding
-  // under the pointer (an approved card leaving Needs you) can't take a click meant for the one
-  // before it. Keyboard clicks (detail 0) aren't held back here, focus follows its card (Confirm has its own hold).
+  // Pointer clicks on an action button (Cancel aside) just after the rows or stage items moved are ignored, so
+  // one sliding under the pointer (an approved PR leaving Review) can't take a click meant for the one
+  // before it. Keyboard clicks (detail 0) aren't held back here, focus follows its row or item (Confirm has its own hold).
   const SETTLE = 500;
   let settleUntil = 0;
   let layout = "";
-  function noteLayout(cards, rows = []) {
-    const next = [...cards.map((c) => `${c.bucket}:${c.project}#${c.number}`), ...rows.map((r) => `${r.group}:${r.project}#${r.number}`)].join(" ");
+  // keys: "<group or stage>:<project>#<n>" for each row and stage item, in order.
+  function noteLayout(keys) {
+    const next = keys.join(" ");
     if (next !== layout) settleUntil = performance.now() + SETTLE;
     layout = next;
   }
 
-  // One action button (Approve, Un-approve, Land, Confirm, Cancel, a card's run-a-skill), and the note that says why it's
+  // One action button (Approve, Un-approve, Land, Confirm, Cancel, a row's Continue or Start), and the note that says why it's
   // off. Off or busy, it is aria-disabled rather than disabled, so it keeps focus through a re-render
   // and an off one reads its reason (aria-describedby). off: the note's nodes, or null when it can run.
   // held: aria-disabled with no note (an outcome just shown, until the refetch catches up).
@@ -942,13 +898,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // Approve and Un-approve: one issue_write with the PR's whole label list, ship added or removed.
   // The PR is read fresh just before: the labels written are that read's (so none added since the
-  // last refetch is dropped), and it must still offer the card's action (board.mjs's labelWrite).
+  // last refetch is dropped), and it must still offer the row's or item's action (board.mjs's labelWrite).
   // If the read fails, or the PR changed, nothing is written.
   function labelAction(card) {
     const approve = card.action === "approve";
     const verb = approve ? "approve" : "un-approve";
     const { owner, repo } = splitRepo(card.project);
-    const meta = { label: `#${card.number}`, running: LABEL_ACTION[card.action].running, bucket: card.bucket };
+    const meta = { label: `#${card.number}`, running: LABEL_ACTION[card.action].running, stage: prStages.get(`pr:${card.project}#${card.number}`) ?? null };
     runAction(`pr:${card.project}#${card.number}`, card.action, card.project, meta, async () => {
       let fresh;
       try {
@@ -1000,9 +956,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     }, { refetch: false });
   }
 
-  // ---- Run a skill: a card's button, or a project row's Land, starts a Claude cloud session on its
-  // repo, through Claude Code Remote, with the skill's command (board.mjs's skillFor, or LAND) as its
-  // first message. One create_session per click, never retried: a failed start may still have made a session.
+  // ---- Run a skill: a Your move row's Continue or Start, or a project row's Land, starts a Claude cloud
+  // session on its repo, through Claude Code Remote, with the skill's command (the row's own, or LAND) as
+  // its first message. One create_session per click, never retried: a failed start may still have made a session.
   const SESSION_TOOLS = ["list_environments", "create_session"];
   const sessionsOn = () => SESSION_TOOLS.every((t) => state.tools.remote.has(t));
   const SESSIONS_URL = "https://claude.ai/code";
@@ -1039,16 +995,15 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   // The environment chosen for a project, per viewer: { id, name }, or null when none is chosen yet.
-  // Cards and Land share it. Without browser storage the store's in-memory copy remembers it only until
+  // Rows and Land share it. Without browser storage the store's in-memory copy remembers it only until
   // the page is closed.
   const envKey = (full) => `env:${full.toLowerCase()}`;
   const storedEnv = (full) => { const v = store.get(envKey(full), null); return typeof v?.id === "string" ? v : null; };
   // What a session starts for: its repo, the words that name it, and its button's and "change" button's
-  // data-keys (also the action keys).
-  // prefix: a Your move row's own data-keys (its button and "change"), so focus never lands on the rail's
-  // card for the same item; the action key (key) stays the card's, so the row and the card share one state.
-  const skillTarget = (card, prefix = "") => ({ project: card.project, label: `#${card.number}`, key: `skill:${card.project}#${card.number}`,
-    buttonKey: `${prefix}skill:${card.project}#${card.number}`, changeKey: `${prefix}envchange:${card.project}#${card.number}` });
+  // data-keys. prefix: the row's own data-key prefix (its button and "change"); the action key (key) is
+  // the item's, one action state per item.
+  const skillTarget = (row, prefix) => ({ project: row.project, label: `#${row.number}`, key: `skill:${row.project}#${row.number}`,
+    buttonKey: `${prefix}skill:${row.project}#${row.number}`, changeKey: `${prefix}envchange:${row.project}#${row.number}` });
   const landTarget = (full) => ({ project: full, label: full, key: `land:${full}`, changeKey: `envchange:land:${full}` });
 
   // The picker: the viewer's environments, the current choice (else board.mjs's preselection) checked
@@ -1080,7 +1035,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
         dialog.removeEventListener("click", onBackdrop);
         if (dialog.open) dialog.close();
         resolve(env);
-        // The card was redrawn while the picker was open: the next paint focuses its replacement.
+        // The row was redrawn while the picker was open: the next paint focuses its replacement.
         focusNext = opener;
         scheduleRender();
       };
@@ -1108,7 +1063,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const choosing = singleFlight();
   const targetOfKey = (key) => key.replace(/^(skill|land):/, "");
 
-  // A run-a-skill click (a card's, or Land's) starts at once in the project's stored environment while
+  // A run-a-skill click (a row's, or Land's) starts at once in the project's stored environment while
   // it still exists; otherwise (first run, environment gone) the picker asks first. target: skillTarget
   // or landTarget. change: only pick and store, start nothing.
   function skillAction(target, skill, { change = false } = {}) {
@@ -1163,37 +1118,38 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return el("p", { class: cls }, el("span", { text: `Runs in ${env.name || env.id}` }), change);
   }
 
-  // A card's run-a-skill button (actionButton, so a pointer click just after the cards moved is
-  // held back like Approve's); once started, the "Open session" link in its place. Hidden without
-  // Claude Code Remote's session tools. A Your move row's Continue or Start is this too: prefix gives
-  // its nodes their own data-keys, label its button's words.
-  function renderSkill(card, { prefix = "", label } = {}) {
-    const skill = skillFor(card);
+  // A Your move row's run-a-skill button, Continue or Start (actionButton, so a pointer click just after
+  // the rows moved is held back like Approve's), starting the row's own command (board.mjs's yourMove:
+  // /ship:spec-me #n, /ship:design-me #n); once started, the "Open session" link in its place. Hidden
+  // without Claude Code Remote's session tools or a command. prefix gives its nodes their data-keys,
+  // label its button's words.
+  function renderSkill(row, prefix, label) {
+    const skill = row.command ? { label, command: row.command } : null;
     if (!skill || !sessionsOn()) return [];
-    const target = skillTarget(card, prefix);
+    const target = skillTarget(row, prefix);
     const key = target.key;
     const act = actions.get(key);
     if (act?.status === "done") return [openSession(target.buttonKey, act.url), el("p", { class: "act-done", text: act.text })];
     const running = act?.status === "running";
     // Another environment is being chosen: this one waits (aria-disabled, its click announced).
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
-    const [button] = actionButton({ key: target.buttonKey, text: running && !act.choosing ? "Starting…" : label ?? skill.label, busy: running,
+    const [button] = actionButton({ key: target.buttonKey, text: running && !act.choosing ? "Starting…" : skill.label, busy: running,
       waiting,
-      hint: `Start a Claude session on ${card.project} running ${skill.command}`, onClick: () => skillAction(target, skill) });
+      hint: `Start a Claude session on ${row.project} running ${skill.command}`, onClick: () => skillAction(target, skill) });
     return [button, envLine(target, skill, running || waiting), act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null];
   }
 
-  // Land asks first, in place: "Land 2 PRs: #4, #7?" with Confirm and Cancel, listing the PRs the
-  // board shows carrying ship for that project. Projects whose Land is waiting on that answer:
+  // Land asks first, in place: "Land 2 PRs: #4, #7?" with Confirm and Cancel, listing the PRs
+  // landFor names (the project's Approved stage, and its Blocked PRs carrying ship). Projects whose Land is waiting on that answer:
   const confirming = new Map(); // project -> when it opened (performance.now()): Confirm ignores keys until SETTLE after
   let focusNext = null; // a data-key to focus after the next paint (Cancel hands focus back to Land)
 
   // A project row's Land and the line under it: the question, the gate, the error, or the stored
   // environment. Land starts /ship:land in a Claude cloud session on the repo (board.mjs's landFor,
-  // through skillAction, as a card's skill button does), and once started links the session in its
+  // through skillAction, as a row's Continue does), and once started links the session in its
   // place. Hidden without Claude Code Remote's session tools; off until ship.yml is version 3 or later
-  // and while no PR on the board carries ship.
-  function renderLand(full) {
+  // and while no PR of the project carries ship (landFor). pipe: the project's pipeline (pipelineOf), or null.
+  function renderLand(full, pipe) {
     if (!sessionsOn()) return [];
     const target = landTarget(full);
     const key = target.key;
@@ -1201,7 +1157,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     // A started session keeps its link, and Land stays usable for the next batch.
     const done = act?.status === "done" ? [openSession(`session:${full}`, act.url, "small land"), el("p", { class: "land-msg act-done", text: act.text })] : [];
     const gate = gateOf(full, null);
-    const land = gate.ok ? landFor(cardsOf(full), loads.get(full)?.ship?.version) : null;
+    const land = gate.ok ? landFor(pipe?.prs, loads.get(full)?.ship?.version) : null;
     let off = gate.ok ? null : gate.note;
     if (land?.off === "no-ship") off = ["No PR here carries ship: approve one first."];
     else if (land?.off) off = [`Needs ship.yml version ${MIN_SHIP_VERSION} or later: run /ship:setup-ship to upgrade.`];
@@ -1314,13 +1270,6 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   };
   const uncheckedOf = (load) => Object.values(load?.checks ?? {}).filter((c) => c.unknown).length;
 
-  function cardsOf(full) {
-    const load = loads.get(full);
-    if (!loaded(load)) return [];
-    const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
-    return toCards(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, Date.now());
-  }
-
   // The project's Your move rows (board.mjs's yourMove), with the status comments read so far and the
   // shift's snapshot (its questions for stuck specs), or null.
   function movesOf(full, snapshot) {
@@ -1328,6 +1277,14 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     if (!loaded(load)) return [];
     const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
     return yourMove(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, load.comments, Date.now(), snapshot);
+  }
+
+  // The project's stage lists (board.mjs's pipeline), or null until it has loaded.
+  function pipelineOf(full, snapshot) {
+    const load = loads.get(full);
+    if (!loaded(load)) return null;
+    const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
+    return pipeline(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, Date.now(), snapshot);
   }
 
   function stopAll() {
@@ -1478,10 +1435,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // ---- Rendering
 
-  const TONE = Object.fromEntries(BUCKETS.map((b) => [b.id, b.tone]));
-  const KIND_LABEL = { spec: "Spec", design: "Design", pr: "PR" };
-
-  // A link out of a card. Its URL came from a body or comment, so board.mjs's safeUrl has already
+  // A link out of the page. Its URL came from a body or comment, so board.mjs's safeUrl has already
   // kept it to https (and to claude.ai where hosts says so); it is checked again here, where it becomes an href.
   const CLAUDE_ONLY = ["claude.ai"];
   const outLink = (url, text, key, hosts) => {
@@ -1489,62 +1443,42 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text, "data-key": key }) : null;
   };
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  // Verdict lines opened with a tap (or Enter), by data-key, so a re-render keeps them open.
-  const openVerdicts = new Set();
-
-  // The details under a card's title: what decides the next step, and links to read more.
-  function renderDetails(card) {
-    const key = `${card.project}#${card.number}`;
-    const rows = [];
-    const facts = [];
-    if (card.kind === "spec") {
-      if (card.openQuestions > 0) facts.push(el("span", { class: "fact-warn", text: plural(card.openQuestions, "open question") }));
-      if (card.pr) facts.push(outLink(card.pr.url, `PR #${card.pr.number}`, `pr:${key}`, ["github.com"]));
-    }
-    if (card.kind === "design") facts.push(outLink(card.designUrl, "Open design", `design:${key}`, CLAUDE_ONLY));
-    if (card.kind === "pr") {
-      const r = card.review;
-      if (r?.line) {
-        const vkey = `verdict:${key}`;
-        const rest = r.line.slice(r.verdict.length);
-        // One line, cut; a tap (or Enter, or Space) opens it in full and closes it again.
-        const verdict = el("button", { type: "button", class: `card-verdict${r.tone ? ` v-${r.tone}` : ""}`, "aria-expanded": String(openVerdicts.has(vkey)),
-          "aria-label": `Review verdict: ${r.line}`, title: r.line, "data-key": vkey }, el("b", { text: r.verdict }), rest);
-        verdict.addEventListener("click", () => {
-          const open = !openVerdicts.delete(vkey);
-          if (open) openVerdicts.add(vkey);
-          verdict.setAttribute("aria-expanded", String(open));
-        });
-        rows.push(verdict);
-      }
-      if (!r) facts.push(el("span", { text: "not reviewed yet" }));
-      else if (r.outOfDate) facts.push(el("span", { class: "fact-warn", text: "review out of date" }));
-      else if (r.risks != null) facts.push(el("span", { class: r.risks ? "fact-warn" : "", text: r.risks ? plural(r.risks, "risk") : "no risks" }));
-      if (card.landsAfter) facts.push(el("span", { text: `lands after #${card.landsAfter}` }));
-      facts.push(outLink(r?.reportUrl, "Full report", `report:${key}`, CLAUDE_ONLY), outLink(r?.previewUrl, "Preview", `preview:${key}`));
-    }
-    const shown = facts.filter(Boolean);
-    if (shown.length) rows.push(el("div", { class: "card-facts" }, ...shown));
-    return rows.length ? el("div", { class: "card-details" }, ...rows) : null;
+  // A review's risk fact: "review out of date", else its risk count ("no risks" for 0), else none.
+  const riskFact = (r) => {
+    if (r?.outOfDate) return el("span", { class: "fact-warn", text: "review out of date" });
+    if (r?.risks == null) return null;
+    return r.risks ? el("span", { class: "fact-warn", text: plural(r.risks, "risk") }) : el("span", { text: "no risks" });
+  };
+  // A PR's review facts (board.mjs's prFacts): its riskFact, the PR it lands after when stacked, and
+  // its review's Full report (claude.ai only) and Preview links, all from trusted parsing
+  // (trustedReview, landsAfter). A Review row's under move-, a PR stage item's under stage- data-keys.
+  // A spec item has none.
+  function reviewFacts(item, prefix) {
+    const r = item.review;
+    const id = `${item.project}#${item.number}`;
+    const link = (url, text, kind, hosts) => {
+      const a = outLink(url, text, `${prefix}-${kind}:${id}`, hosts);
+      a?.classList.add("fact-link");
+      a?.setAttribute("aria-label", `${text} for PR #${item.number} (opens in a new tab)`);
+      return a;
+    };
+    return [
+      riskFact(r),
+      item.landsAfter ? el("span", { text: `lands after #${item.landsAfter}` }) : null,
+      link(r?.reportUrl, "Full report", "report", CLAUDE_ONLY), link(r?.previewUrl, "Preview", "preview"),
+    ].filter(Boolean);
   }
-
-  // A card's buttons, in one row: Approve or Un-approve, then its run-a-skill button.
-  function renderCardActions(card) {
-    const nodes = [...renderLabelAction(card), ...renderSkill(card)].filter(Boolean);
-    return nodes.length ? el("div", { class: "card-actions" }, ...nodes) : null;
-  }
-
-  // A PR card's Approve or Un-approve, with its progress, outcome, error, or why it's off: the gate,
-  // or a review missing or out of date (Approve is withheld until the PR is reviewed again). A Review
-  // row's Approve is this too: the same action state (labelAction's pr:<project>#<n>), so the row and
-  // the rail's card show one outcome; prefix gives the row's button its own data-key.
-  function renderLabelAction(card, prefix = "act") {
+  // A PR's Approve or Un-approve (a Review row's Approve, an Approved stage item's Un-approve), with its
+  // progress, outcome, error, or why it's off: the gate, or a review missing or out of date (Approve is
+  // withheld until the PR is reviewed again). One action state per PR (labelAction's pr:<project>#<n>),
+  // so wherever it shows, it shows one outcome; prefix gives each place's button its own data-key.
+  function renderLabelAction(card, prefix) {
     if (!card.action) return [];
     const key = `pr:${card.project}#${card.number}`;
     let act = actions.get(key);
-    // An outcome stays under the button for a minute, wherever the card has moved.
+    // An outcome stays under the button for a minute, wherever the PR has moved.
     if (act?.status === "done" && Date.now() - act.at > DONE_FOR) { actions.delete(key); act = null; }
-    // A "changed: refreshing" error goes once the refetch shows the card's new action.
+    // A "changed: refreshing" error goes once the refetch shows the PR's new action.
     if (act?.status === "error" && act.refetch && card.action !== act.kind) { actions.delete(key); act = null; }
     const running = act?.status === "running";
     const words = LABEL_ACTION[card.action];
@@ -1552,7 +1486,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const stale = card.action === "review-first" ? [card.review?.outOfDate ? "Review out of date: re-run the review first." : "Not reviewed: run the review first."] : null;
     const [button, note] = actionButton({ key: `${prefix}:${card.project}#${card.number}`, text: running ? words.running : words.idle,
       hint: words.hint, primary: card.action === "approve", busy: running, off: gate.ok ? stale : gate.note,
-      // Done, but the refetch hasn't changed the card yet: the same action again would only be refused.
+      // Done, but the refetch hasn't changed the PR yet: the same action again would only be refused.
       held: act?.status === "done" && act.kind === card.action,
       onClick: () => labelAction(card) });
     return [button, note,
@@ -1560,30 +1494,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       act?.status === "done" ? el("p", { class: "act-done", text: act.text }) : null];
   }
 
-  // One card. Sibling specs extend the dashboard here: details, actions and sessions hang off the card.
-  function renderCard(card) {
-    return el("article", { class: `card b-${TONE[card.bucket]}`, "data-project": card.project, "data-kind": card.kind },
-      el("div", { class: "card-meta" },
-        el("span", { class: "card-project mono", title: card.project, text: card.project }),
-        el("span", { class: "card-kind", text: KIND_LABEL[card.kind] }),
-      ),
-      el("a", { class: "card-title", href: card.url, target: "_blank", rel: "noopener", title: `#${card.number} ${card.title}`, "data-key": `card:${card.project}#${card.number}` },
-        el("span", { class: "card-num mono", text: `#${card.number}` }), " ", card.title),
-      renderDetails(card),
-      el("div", { class: "card-foot" },
-        el("span", { class: "card-reason", text: card.reason }),
-        el("time", { class: "card-age mono", datetime: card.since, title: new Date(card.since).toLocaleString(), text: card.age }),
-      ),
-      renderCardActions(card),
-    );
-  }
-
-  function countPills(tally) {
-    return BUCKETS.map((b) => el("span", { class: `pill b-${b.tone}${tally[b.id] ? "" : " zero"}`, title: b.title },
-      el("span", { class: "pill-n mono", text: String(tally[b.id]) }), el("span", { class: "pill-label", text: b.title })));
-  }
-
-  function projectRow(full, cards) {
+  // pipe: the project's pipeline (pipelineOf), for Land.
+  function projectRow(full, pipe) {
     const load = loads.get(full);
     // The newest morning page on the project's recent specs (no link without one).
     const morning = morningPage(Object.values(load?.comments ?? {}).flat());
@@ -1601,35 +1513,20 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       return el("div", { class: "project is-error", "data-project": full }, name, retry);
     }
     if (phase === "loading") {
-      return el("div", { class: "project is-loading", "data-project": full, "aria-busy": "true" }, name,
-        el("div", { class: "skeleton", "aria-label": "Loading" }, el("span"), el("span"), el("span"), el("span")),
-        el("div", { class: "updated", text: "loading…" }));
+      return el("div", { class: "project is-loading", "data-project": full, "aria-busy": "true" }, name, el("div", { class: "updated", text: "loading…" }));
     }
     const stale = errors.length ? el("span", { class: "row-stale", text: ` · refresh failed (${errors.map((e) => e.code).join(", ")})` }) : null;
     const unchecked = uncheckedOf(load);
     const warn = unchecked ? el("span", { class: "row-warn", text: `checks couldn't be read for ${unchecked} ${unchecked === 1 ? "PR" : "PRs"}` }) : null;
     const cut = prsCut(load) ? el("span", { class: "row-warn", text: "some PRs not shown" }) : null;
     return el("div", { class: "project", "data-project": full }, name,
-      el("div", { class: "counts" }, ...countPills(counts(cards))),
       el("div", { class: "updated" }, load.storedAt ? `updated ${since(load.storedAt)}` : "", stale, warn, cut),
-      ...renderLand(full));
-  }
-
-  function renderBoard(cards, stillLoading) {
-    const board = el("section", { class: "board", "aria-label": "Buckets" });
-    for (const b of BUCKETS) {
-      const mine = sortBucket(cards.filter((c) => c.bucket === b.id), b.id);
-      const empty = el("p", { class: "col-empty", text: stillLoading ? "Loading…" : b.empty });
-      board.append(el("section", { class: `col b-${b.tone}`, "data-bucket": b.id, "aria-label": b.title },
-        el("h2", {}, el("span", { class: "dot", "aria-hidden": "true" }), b.title, el("span", { class: "col-n mono", text: String(mine.length) })),
-        mine.length ? el("div", { class: "cards" }, ...mine.map(renderCard)) : empty));
-    }
-    return board;
+      ...renderLand(full, pipe));
   }
 
   // ---- Your move: the main column. board.mjs's groupMoves orders the rows; each row says what to do,
   // gives its repo, item and age, and has one button, made by its group's entry in MOVE_ACTIONS.
-  // Its data-keys start "move" so focus never lands on the rail's card for the same item.
+  // Its data-keys start "move" so focus never lands on the rail's stage item for the same item.
 
   const VERDICT_TONE_CLASS = { good: "v-good", warn: "v-warn", bad: "v-bad" };
   const sep = () => el("span", { class: "sep", "aria-hidden": "true", text: "·" });
@@ -1638,11 +1535,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const MOVE_FACTS = {
     // A shift question's category ("crucial: scope").
     decide: (row) => (row.ask?.category ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
+    // Its verdict, then reviewFacts (risks or out of date, lands after, Full report, Preview).
     review: (row) => {
       const r = row.review;
-      if (!r) return [el("span", { text: "not reviewed yet" })];
-      if (r.outOfDate) return [el("span", { class: "fact-warn", text: "review out of date" })];
-      return r.verdict ? [el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` })] : [];
+      if (!r) return [el("span", { text: "not reviewed yet" }), ...reviewFacts(row, "move")];
+      const verdict = r.verdict && !r.outOfDate ? el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` }) : null;
+      return [verdict, ...reviewFacts(row, "move")].filter(Boolean);
     },
     // The failing check's cause, in words ("timed out"); a conflict is all in the what line.
     unblock: (row) => (row.check ? [el("span", { class: "fact-bad", text: row.check.cause })] : []),
@@ -1662,26 +1560,25 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return preferPr && row.pr ? moveLink(key, row.pr.url, "Open PR", `PR #${row.pr.number}`) : moveLink(key, row.url, "Open spec", `#${row.number}`);
   };
 
-  // Each group's button. cardOf: the rail's card for the same item (its bucket goes with an Approve).
+  // Each group's button.
   const MOVE_ACTIONS = {
     // Open PR, or the spec when no PR is known.
     // With the shift's question, or when it tried twice: Answer and a small Open spec or PR (answerButtons).
     decide: (row) => (row.ask ? answerButtons(row) : [openLink(row, { preferPr: true })]),
-    // Approve, exactly the rail card's: same action, same state, its error under the button.
-    review: (row, cardOf) => renderLabelAction({ ...row, bucket: cardOf(row)?.bucket ?? "needs-you" }, "move-act"),
-    // Continue: the rail card's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
+    // Approve: the PR's one action state, its error under the button.
+    review: (row) => renderLabelAction(row, "move-act"),
+    // Continue: the item's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
     // without Claude Code Remote's session tools, the spec on GitHub.
-    finish: (row, cardOf) => runSkill(row, cardOf, "Continue", "Open spec"),
+    finish: (row) => runSkill(row, "Continue", "Open spec"),
     unblock: (row) => [moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open PR", `PR #${row.number}`)],
     // Start: /ship:design-me #n, as Continue; else the design issue on GitHub.
-    turn: (row, cardOf) => runSkill(row, cardOf, "Start", "Open design issue"),
+    turn: (row) => runSkill(row, "Start", "Open design issue"),
   };
 
-  // A row's run-a-skill button: renderSkill on the rail's card for the same item (skillFor reads its
-  // labels), so the session starts through skillAction, as the card's does, sharing the card's state.
-  function runSkill(row, cardOf, label, fallback) {
-    const card = cardOf(row);
-    const nodes = card ? renderSkill(card, { prefix: "move-", label }) : [];
+  // A row's run-a-skill button: renderSkill with the row's command, so the session starts through
+  // skillAction, the page's one way to start one.
+  function runSkill(row, label, fallback) {
+    const nodes = renderSkill(row, "move-", label);
     return nodes.length ? nodes : [moveLink(`move-open:${row.project}#${row.number}`, row.url, fallback, `#${row.number}`)];
   }
 
@@ -1763,13 +1660,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // Turn into specs names the design in its what line, so its context line gives only the number.
   const TITLE_IN_WHAT = new Set(["turn"]);
 
-  function renderMove(row, cardOf) {
+  function renderMove(row) {
     const item = el("a", { href: row.url, target: "_blank", rel: "noopener", title: `#${row.number} ${row.title}`, "data-key": `move-item:${row.project}#${row.number}` },
       el("span", { class: "mono", text: `#${row.number}` }), ...(TITLE_IN_WHAT.has(row.group) ? [] : [" ", row.title]));
     const parts = [el("span", { class: "mono", text: row.project }), item, ...(MOVE_FACTS[row.group]?.(row) ?? []),
       el("time", { class: "mono", datetime: row.since, title: new Date(row.since).toLocaleString(), text: row.age })];
     const ctx = el("p", { class: "move-ctx" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])));
-    const act = (MOVE_ACTIONS[row.group]?.(row, cardOf) ?? []).filter(Boolean);
+    const act = (MOVE_ACTIONS[row.group]?.(row) ?? []).filter(Boolean);
     const what = row.ask ? questionLine(row) : [el("p", { class: "move-what", title: row.what, text: row.what })];
     return el("article", { class: `move${row.ask ? " has-ask" : ""}`, "data-project": row.project, "data-move": `${row.project}#${row.number}` },
       el("div", { class: "move-text" }, ...what, ctx, ...(row.ask ? answerBody(row) : [])),
@@ -1782,47 +1679,99 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // groups: groupMoves' answer. loading: some project hasn't answered yet (skeleton rows follow what has).
   // building: open spec:building specs across the loaded projects, and snapshot: the shift's (or null),
   // for the empty column.
-  function renderMoves(groups, { loading, building, snapshot, cardOf }) {
+  function renderMoves(groups, { loading, building, snapshot }) {
     const out = groups.map((g) => el("section", { class: `group t-${g.tone}`, "data-group": g.id, "aria-labelledby": `group-${g.id}` },
       el("h3", { id: `group-${g.id}` }, el("span", { class: "dot", "aria-hidden": "true" }), g.title,
         el("span", { class: "group-n mono", text: String(g.rows.length) }), el("span", { class: "group-hint", text: g.hint })),
-      el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r, cardOf)))));
+      el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r)))));
     if (loading) out.push(el("div", { class: "rows", "aria-label": "Loading" }, skeletonMove(), skeletonMove()));
     else if (!groups.length) out.push(el("p", { class: "clear", text: clearText(building, snapshot, Date.now()) }));
     $("moves").setAttribute("aria-busy", String(loading));
     return out;
   }
 
-  // ---- Phone: projects become filter chips, buckets become toggle buttons. Remembered per viewer.
+  // ---- Pipeline panels: the rail's Specs and PRs (board.mjs's pipeline, joined across projects). Each
+  // panel: a bar of its stages' counts, then a row per stage with its count; a stage with items opens
+  // to them (a <details>, kept open across repaints), an empty one is a plain row. Designs waiting sit
+  // in a strip above Draft. Items link to GitHub; an approved PR's item offers Un-approve, the PR's
+  // renderLabelAction under a stage- data-key. No connector call of its own.
 
-  const phone = window.matchMedia("(max-width: 720px)");
-  phone.addEventListener?.("change", () => { if (state.mcp) scheduleRender(); });
-  const view = { tab: "needs-you", project: "all", ...store.get("view", {}) };
-  const setView = (patch) => { Object.assign(view, patch); store.set("view", view); scheduleRender(); };
+  const openStages = new Set(); // "specs:draft", "prs:approved"…: the stages the viewer opened
+  // A repo by its name, unless two shown repos share it.
+  const repoLabel = (full, repos) => {
+    const short = full.split("/")[1];
+    return repos.filter((o) => o.split("/")[1].toLowerCase() === short.toLowerCase()).length > 1 ? full : short;
+  };
 
-  function renderChips(list, cardsBy) {
-    const chip = (value, label, extra) => {
-      const b = el("button", { class: "chip", type: "button", "aria-pressed": String(view.project === value), "data-key": `chip:${value}` }, label, extra);
-      b.addEventListener("click", () => setView({ project: value }));
-      return b;
-    };
-    return [chip("all", "All"), ...list.map((full) => {
-      const phase = phaseOf(loads.get(full));
-      const mark = phase === "ready" ? el("span", { class: "chip-n mono", text: String(counts(cardsBy.get(full))["needs-you"] || "") })
-        : el("span", { class: "chip-flag", text: phase });
-      const short = full.split("/")[1];
-      const clash = list.filter((other) => other.split("/")[1] === short).length > 1;
-      return chip(full, clash ? full : short, mark);
-    })];
+  function stageItem(item, repos) {
+    const ref = el("a", { class: "stage-ref", href: item.url, target: "_blank", rel: "noopener", title: `${item.project}#${item.number} ${item.title}`,
+      "data-key": `stage-item:${item.project}#${item.number}` },
+      el("span", { class: "mono", text: `${repoLabel(item.project, repos)} #${item.number}` }), el("span", { class: "stage-title", text: item.title }));
+    const notes = [...item.notes.map((n) => {
+      const href = n.url ? safeUrl(n.url, ["github.com"]) : null;
+      return href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text: n.text }) : el("span", { text: n.text });
+    }), ...reviewFacts(item, "stage")];
+    const act = item.action === "unapprove" ? renderLabelAction(item, "stage-act").filter(Boolean) : [];
+    return el("li", { class: "stage-item" }, ref,
+      notes.length ? el("p", { class: "stage-notes" }, ...notes.flatMap((n, i) => (i ? [sep(), n] : [n]))) : null,
+      act.length ? el("div", { class: "stage-act" }, ...act) : null);
   }
 
-  function renderTabs(tally) {
-    return BUCKETS.map((b) => {
-      const t = el("button", { class: `tab b-${b.tone}`, type: "button", "aria-pressed": String(view.tab === b.id), "aria-controls": "board", "data-key": `tab:${b.id}` },
-        b.title, " ", el("span", { class: "tab-n mono", text: String(tally[b.id]) }));
-      t.addEventListener("click", () => setView({ tab: b.id }));
-      return t;
-    });
+  // loading: some project hasn't answered yet, so an empty stage shows a skeleton count, not 0.
+  function stageRow(panel, stage, items, { loading, repos, strip = false }) {
+    const id = `${panel}:${stage.id}`;
+    const count = !items.length && loading ? el("span", { class: "stage-n is-skeleton" }, el("span", { class: "sr-only", text: "loading" }))
+      : el("span", { class: "stage-n mono", text: String(items.length) });
+    const head = [el("span", { class: "dot", "aria-hidden": "true" }), el("span", { class: "stage-name", text: stage.title }), count];
+    const cls = `stage t-${stage.tone}${strip ? " is-strip" : ""}`;
+    if (!items.length) return el("div", { class: `${cls} is-empty`, "data-stage": id }, el("div", { class: "stage-head" }, ...head));
+    const details = el("details", { class: cls, "data-stage": id },
+      el("summary", { class: "stage-head", "data-key": `stage:${id}` }, ...head),
+      el("ul", { class: "stage-items" }, ...items.map((item) => stageItem(item, repos))));
+    details.open = openStages.has(id);
+    details.addEventListener("toggle", () => { if (details.open) openStages.add(id); else openStages.delete(id); });
+    return details;
+  }
+
+  // The coloured bar: a segment per stage with items, as wide as its count.
+  function pipeBar(stages, lists, loading) {
+    const shown = stages.filter((s) => lists[s.id].length);
+    const bar = el("div", { class: `pipe-bar${!shown.length && loading ? " is-loading" : ""}`, role: "img",
+      "aria-label": stages.map((s) => `${s.title}: ${lists[s.id].length}`).join(", ") },
+      ...shown.map((s) => {
+        const segment = el("span", { class: `t-${s.tone}`, title: `${s.title}: ${lists[s.id].length}` });
+        segment.style.flex = String(lists[s.id].length);
+        return segment;
+      }));
+    return bar;
+  }
+
+  // pipe: joinPipelines' answer; repos: the projects shown (for repo labels).
+  function renderPipeline(pipe, { loading, repos }) {
+    const opts = { loading, repos };
+    const designs = pipe.designs.length ? [stageRow("specs", { id: "designs", title: "Designs waiting", tone: "needs" }, pipe.designs, { ...opts, strip: true })] : [];
+    $("specs-body").replaceChildren(pipeBar(PIPELINE.specs, pipe.specs, loading),
+      el("div", { class: "stages" }, ...designs, ...PIPELINE.specs.map((s) => stageRow("specs", s, pipe.specs[s.id], opts))));
+    $("prs-body").replaceChildren(pipeBar(PIPELINE.prs, pipe.prs, loading),
+      el("div", { class: "stages" }, ...PIPELINE.prs.map((s) => stageRow("prs", s, pipe.prs[s.id], opts))));
+    for (const id of ["specs", "prs"]) $(id).setAttribute("aria-busy", String(loading));
+  }
+
+  // ---- Repo filter: the header's pills, "All repos" then each project (repoLabel's names), filter the
+  // whole page but the Shift panel. The choice is the viewer's, in browser storage under its own key
+  // (the removed phone chips' "view" is ignored); paint builds rows, stages, counts and project rows
+  // from the projects board.mjs's filterRepo keeps, all of them when the choice is no longer listed.
+  const REPO_CHOICE = "repo";
+  function renderRepoPills(list, picked) {
+    const pill = (full, text) => {
+      const button = el("button", { type: "button", class: "repo-pill", "aria-pressed": String(full === picked), "data-key": `repo:${full ?? "*"}`, text });
+      if (full) button.title = full;
+      button.addEventListener("click", () => { store.set(REPO_CHOICE, full); scheduleRender(); });
+      return button;
+    };
+    // One project needs no filter.
+    $("repos").hidden = list.length < 2;
+    $("repos").replaceChildren(pill(null, "All repos"), ...list.map((full) => pill(full, repoLabel(full, list))));
   }
 
   // Renders are coalesced to one per frame. Rebuilding drops the focused node, so the focus is
@@ -1833,15 +1782,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     frame = requestAnimationFrame(() => { frame = 0; if (state.mcp && !$("app").hidden) renderAll(); });
   }
 
-  // When the focused node's replacement isn't shown (a card that moved to a hidden phone tab), focus
-  // goes to the card now in its place in the same column, else to the bucket's tab, else Refresh.
+  // When the focused node's replacement isn't shown (a row that left its group, an item that left its
+  // stage), focus goes to the row now in its place, else the stage's row, else its panel, else Refresh.
   const shown = (node) => !!node && node.getClientRects().length > 0;
   function renderAll() {
     const focused = document.activeElement;
     const key = focusNext ?? focused?.closest?.("[data-key]")?.dataset.key;
-    const col = focused?.closest?.("[data-bucket]");
-    const bucket = col?.dataset.bucket;
-    const at = col ? [...col.querySelectorAll(".card")].indexOf(focused.closest(".card")) : -1;
+    const stage = focused?.closest?.("[data-stage]")?.dataset.stage;
     // A row that left its group (an approved PR leaving Review): focus the row now in its place.
     const group = focused?.closest?.(".group")?.dataset.group;
     const rowAt = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)].indexOf(focused.closest(".move")) : -1;
@@ -1857,14 +1804,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (caret && target.type === "text") target.setSelectionRange(...caret);
       return;
     }
-    const cards = bucket ? [...document.querySelectorAll(`[data-bucket="${bucket}"] .card`)] : [];
-    const near = cards[Math.min(Math.max(at, 0), cards.length - 1)];
     const rows = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)] : [];
     const nearRow = group ? rows[Math.min(Math.max(rowAt, 0), rows.length - 1)] ?? document.querySelector(".move:not(.is-skeleton)") : null;
-    const fallback = [near?.querySelector('[data-key^="act:"], [data-key^="skill:"]'), near?.querySelector(".card-title"),
-      nearRow?.querySelector('[data-key^="move-act:"], [data-key^="move-skill:"], [data-key^="move-open:"]'), nearRow?.querySelector('[data-key^="move-item:"]'),
+    const fallback = [nearRow?.querySelector('[data-key^="move-act:"], [data-key^="move-skill:"], [data-key^="move-open:"]'), nearRow?.querySelector('[data-key^="move-item:"]'),
       group && $("moves-title"),
-      bucket && document.querySelector(`[data-key="tab:${bucket}"]`), $("refresh")].find(shown);
+      stage && document.querySelector(`[data-key="${CSS.escape(`stage:${stage}`)}"]`), stage && $(`${stage.split(":")[0]}-title`), $("refresh")].find(shown);
     fallback?.focus({ preventScroll: true });
   }
 
@@ -1875,41 +1819,34 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     box.replaceChildren(el("h2", { text: "Projects" }));
     if (!list.length) {
       box.append(el("p", { class: "empty" }, "No repo set up for ship yet: run ", el("code", { text: "/ship:setup-ship" }), " in one."));
-      box.classList.remove("phone-hide");
-      for (const id of ["board", "chips", "tabs"]) $(id).replaceChildren();
+      renderRepoPills([], null);
+      renderPipeline(joinPipelines([]), { loading: false, repos: [] });
       $("groups").replaceChildren(el("p", { class: "clear", text: "Nothing to show yet: add a repo set up for ship." }));
       $("moves").setAttribute("aria-busy", "false");
       $("status").textContent = "0 projects";
       return;
     }
-    if (view.project !== "all" && !list.includes(view.project)) view.project = "all";
-    const cardsBy = new Map(list.map((full) => [full, cardsOf(full)]));
-    // On a phone the chip filters what shows; desktop always shows every project.
-    const shownProjects = phone.matches && view.project !== "all" ? [view.project] : list;
-    const rows = list.map((full) => projectRow(full, cardsBy.get(full)));
-    // Phone: a row shows for an error, or, once its chip is picked, for its Land button and
-    // morning-page link.
-    const picked = view.project !== "all";
-    rows.forEach((row) => row.classList.toggle("phone-hide", !shownProjects.includes(row.dataset.project) ||
-      !(row.classList.contains("is-error") || (picked && row.querySelector("a.morning, .land")))));
-    box.append(...rows);
-    box.classList.toggle("phone-hide", rows.every((r) => r.classList.contains("phone-hide")));
-    const cards = shownProjects.flatMap((full) => cardsBy.get(full));
-    const stillLoading = shownProjects.some((full) => phaseOf(loads.get(full)) === "loading");
-    // The main column shows every project, whatever the phone's chip picks.
+    // The projects shown: the picked one, or all (the pills list every project).
+    const stored = store.get(REPO_CHOICE, null);
+    renderRepoPills(list, pickedRepo(stored, list));
+    const inView = filterRepo(stored, list);
     const snapshot = shiftState(shiftRead).snapshot ?? null;
-    const moveRows = list.flatMap((full) => movesOf(full, snapshot));
-    const building = list.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
-    const cardOf = (row) => cardsBy.get(row.project)?.find((c) => c.kind === row.kind && c.number === row.number);
-    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading: list.some((full) => phaseOf(loads.get(full)) === "loading"), building, snapshot, cardOf }));
+    // Each project's stage lists, once per paint (null until it has loaded): the shown ones' panels and
+    // Land, and every project's PR stages, so an approval's "moved to" outlives a filter change.
+    const pipes = new Map(list.map((full) => [full, pipelineOf(full, snapshot)]));
+    box.append(...inView.map((full) => projectRow(full, pipes.get(full))));
+    const loading = inView.some((full) => phaseOf(loads.get(full)) === "loading");
+    // The shown projects' rows and stages.
+    const moveRows = inView.flatMap((full) => movesOf(full, snapshot));
+    const building = inView.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
+    const pipe = joinPipelines(inView.map((full) => pipes.get(full)).filter(Boolean));
+    prStages = new Map([...pipes.values()].filter(Boolean).flatMap((p) => PIPELINE.prs.flatMap((s) => p.prs[s.id].map((i) => [`pr:${i.project}#${i.number}`, s.title]))));
+    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading, building, snapshot }));
     syncClamps();
-    noteLayout(cards, moveRows);
-    announceMoves(cards);
-    const board = renderBoard(cards, stillLoading);
-    board.dataset.tab = view.tab;
-    $("board").replaceChildren(board);
-    $("chips").replaceChildren(...renderChips(list, cardsBy));
-    $("tabs").replaceChildren(...renderTabs(counts(cards)));
+    renderPipeline(pipe, { loading, repos: list });
+    noteLayout([...moveRows.map((r) => `${r.group}:${r.project}#${r.number}`),
+      ...PIPELINE.prs.flatMap((s) => pipe.prs[s.id].map((i) => `${s.id}:${i.project}#${i.number}`))]);
+    announceMoves();
     const newest = Math.max(0, ...list.map((full) => loads.get(full)?.storedAt ?? 0));
     $("status").textContent = `${list.length} ${list.length === 1 ? "project" : "projects"}` + (newest ? ` · updated ${since(newest)}` : "");
   }

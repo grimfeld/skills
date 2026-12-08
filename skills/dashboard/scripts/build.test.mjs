@@ -17,8 +17,8 @@ test("build inlines the bucketing module into the page, with no placeholder left
   const page = readFileSync(out, "utf8");
   assert.equal(printed.trim(), out);
   assert.match(page, /<title>Ship dashboard<\/title>/);
-  assert.ok(page.includes("function toCards(project, issues, prs, checks, now)"));
-  assert.ok(page.includes(board.match(/const PR_RULES = \[[^]*?\n\];/)[0]), "the rules arrive verbatim");
+  assert.ok(page.includes("function pipeline(project, issues, prs, checks, now, snapshot = null)"));
+  assert.ok(page.includes(board.match(/const PR_STAGE = \[[^]*?\n\];/)[0]), "the rules arrive verbatim");
   assert.doesNotMatch(page, /@@BOARD@@/);
   assert.doesNotMatch(page, /^export /m);
 });
@@ -66,13 +66,13 @@ test("the page writes only through callWrite (issue_write's update with labels) 
     "callTool only in readOnce, callWrite, discovery and startSession");
   const reads = [...page.matchAll(/readOnce\("(\w+)"/g)].map((m) => m[1]);
   assert.ok(!reads.some((t) => ["issue_write", "create_session"].includes(t)), "no write through readOnce");
-  // create_session, explicitly: one call site, its inputs fixed to the card's command, title, repo and the chosen environment.
+  // create_session, explicitly: one call site, its inputs fixed to the row's command, title, repo and the chosen environment.
   const sessions = [...page.matchAll(/callTool\(REMOTE, "create_session", \{([^]*?)\n\s*\}, /g)].map((m) => m[1]);
   assert.equal(sessions.length, 1, "one create_session call site");
   const input = Object.fromEntries(sessions[0].split(/,\n/).map((kv) => kv.trim()).filter(Boolean).map((kv) => [kv.slice(0, kv.indexOf(":")), kv.slice(kv.indexOf(":") + 1).trim().replace(/,$/, "")]));
   assert.deepEqual(Object.keys(input), ["prompt", "title", "source_url", "environment_id"]);
   assert.equal(input.prompt, "skill.command");
-  // The title is built from trusted parts only: the card's title is anyone's text on GitHub.
+  // The title is built from trusted parts only: the row's title is anyone's text on GitHub.
   assert.equal(input.title, "`${skill.command} · ${target.project}`");
   assert.equal(input.source_url, "`https://github.com/${target.project}`");
   assert.equal(input.environment_id, "env.environment_id");
@@ -81,14 +81,14 @@ test("the page writes only through callWrite (issue_write's update with labels) 
   assert.deepEqual(writes.map(([tool, method]) => `${tool} ${method}`), ['"issue_write", update']);
   const issue = writes[0][2];
   assert.deepEqual(issue.split(",").map((k) => k.split(":")[0].trim()).filter(Boolean), ["owner", "repo", "issue_number", "labels"]);
-  // No workflow runs: Land is a session start, through skillAction's one startSession, like a card's skill button.
+  // No workflow runs: Land is a session start, through skillAction's one startSession, like a row's Continue or Start.
   assert.doesNotMatch(page, /actions_run_trigger|actions_list|run_workflow/);
   const starts = [...page.matchAll(/(?<!function )startSession\(([^)]*)\)/g)].map((m) => m[1]);
   assert.deepEqual(starts, ["target, skill, env"], "one startSession call, from skillAction");
   const land = page.match(/function renderLand\([^]*?\n  \}\n/)?.[0];
   assert.ok(land, "renderLand is found");
   assert.match(land, /skillAction\(target, land\)/, "Confirm starts the session landFor maps");
-  assert.match(land, /landFor\(cardsOf\(full\)/);
+  assert.match(land, /landFor\(pipe\?\.prs,/, "Land's PRs come from the pipeline's PR stages (Approved, and Blocked carrying ship)");
   assert.match(land, /if \(!sessionsOn\(\)\) return \[\];/, "hidden without Claude Code Remote's session tools");
   assert.doesNotMatch(land, /callTool|callWrite/);
   assert.match(page, /const landTarget = \(full\) => \(\{ project: full,/, "Land's session is on the project's own repo");
@@ -112,26 +112,26 @@ test("the built page's scripts parse", () => {
   assert.doesNotThrow(() => new Function(scripts.join("\n;\n")));
 });
 
-test("Your move rows make no connector call of their own: Approve is the card's renderLabelAction, under a move- data-key", () => {
+test("Your move rows make no connector call of their own: Approve is the PR's renderLabelAction, under a move- data-key", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
-  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Phone:/)?.[0];
+  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Pipeline panels:/)?.[0];
   assert.ok(section, "the Your move section is found");
   assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce/);
-  assert.match(section, /review: \(row, cardOf\) => renderLabelAction\(\{ \.\.\.row, bucket: [^}]*\}, "move-act"\)/);
-  assert.match(page, /function renderLabelAction\(card, prefix = "act"\)/);
-  assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its card and its row");
+  assert.match(section, /review: \(row\) => renderLabelAction\(row, "move-act"\)/);
+  assert.match(page, /function renderLabelAction\(card, prefix\)/);
+  assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its row and its stage item");
 });
 
-test("Continue and Start are the card's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
+test("Continue and Start are the row's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
-  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Phone:/)?.[0];
-  assert.match(section, /finish: \(row, cardOf\) => runSkill\(row, cardOf, "Continue", "Open spec"\)/);
-  assert.match(section, /turn: \(row, cardOf\) => runSkill\(row, cardOf, "Start", "Open design issue"\)/);
+  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Pipeline panels:/)?.[0];
+  assert.match(section, /finish: \(row\) => runSkill\(row, "Continue", "Open spec"\)/);
+  assert.match(section, /turn: \(row\) => runSkill\(row, "Start", "Open design issue"\)/);
   assert.match(section, /unblock: \(row\) => \[moveLink\(`move-open:/);
-  assert.match(section, /renderSkill\(card, \{ prefix: "move-", label \}\)/);
-  assert.match(page, /function renderSkill\(card, \{ prefix = "", label \} = \{\}\) \{\n\s*const skill = skillFor\(card\);\n\s*if \(!skill \|\| !sessionsOn\(\)\) return \[\];/,
-    "the command is skillFor's, and the button hides without the session tools");
-  assert.match(page, /key: `skill:\$\{card\.project\}#\$\{card\.number\}`,/, "one action key per item, shared by its card and its row");
+  assert.match(section, /renderSkill\(row, "move-", label\)/);
+  assert.match(page, /function renderSkill\(row, prefix, label\) \{\n\s*const skill = row\.command \? \{ label, command: row\.command \} : null;\n\s*if \(!skill \|\| !sessionsOn\(\)\) return \[\];/,
+    "the command is the row's own, and the button hides without the session tools");
+  assert.match(page, /const skillTarget = \(row, prefix\) => \(\{ project: row\.project, label: `#\$\{row\.number\}`, key: `skill:\$\{row\.project\}#\$\{row\.number\}`,/, "one action key per item");
   const checks = page.match(/function readChecks\([^]*?\n  \}\n/)?.[0];
   assert.ok(checks, "readChecks is found");
   assert.deepEqual([...checks.matchAll(/one\("(\w+)"\)/g)].map((m) => m[1]), ["get_check_runs", "get_status", "get"]);
@@ -182,4 +182,35 @@ test("the database: reads in readSnapshot and readAnswers, one write in writeAns
   assert.equal(board.match(/export const SHIFT_DOC = "([^"]+)";/)?.[1], "shift/snapshot");
   assert.equal(board.match(/export const ANSWERS = "([^"]+)";/)?.[1], "answers");
   assert.match(board, /export const answerKey = \(project, spec\) => `\$\{ANSWERS\}\/\$\{project\.split\("\/"\)\.join\("~"\)\}~\$\{spec\}`;/);
+});
+
+test("the pipeline panels make no connector call of their own: Un-approve is the PR's renderLabelAction, under a stage- data-key", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const section = page.match(/\/\/ ---- Pipeline panels:[^]*?\/\/ Renders are coalesced/)?.[0];
+  assert.ok(section, "the pipeline section is found");
+  assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce|skillAction|labelAction\(/);
+  assert.match(section, /item\.action === "unapprove" \? renderLabelAction\(item, "stage-act"\)/);
+  // Its stage lists are board.mjs's, read from what the projects already loaded.
+  assert.match(page, /return pipeline\(full, \[\.\.\.issuesOpen, \.\.\.issuesClosed\], \[\.\.\.prsOpen, \.\.\.prsClosed\], load\.checks, Date\.now\(\), snapshot\);/);
+  assert.match(page, /const pipe = joinPipelines\(/);
+  // The bucket list is gone.
+  assert.doesNotMatch(page, /\b(BUCKETS|sortBucket|renderBoard|renderTabs|renderChips|countPills)\b|id="board"|id="tabs"|id="chips"/);
+});
+
+test("the repo filter makes no connector call: the pills only store the choice, and paint builds everything shown from filterRepo's projects", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const section = page.match(/\/\/ ---- Repo filter:[^]*?\/\/ Renders are coalesced/)?.[0];
+  assert.ok(section, "the repo filter section is found");
+  assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce|skillAction|labelAction\(|use\(/);
+  assert.match(section, /store\.set\(REPO_CHOICE, full\)/);
+  const paint = page.match(/function paint\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(paint, "paint is found");
+  assert.match(paint, /const inView = filterRepo\(stored, list\);/);
+  for (const use of ["inView.map((full) => projectRow(full, pipes.get(full)))", "inView.flatMap((full) => movesOf(", "inView.reduce(", "joinPipelines(inView.map("]) assert.ok(paint.includes(use), use);
+  // Each project's pipeline is built once per paint.
+  assert.equal([...paint.matchAll(/pipelineOf\(/g)].length, 1, "one pipelineOf per project per paint");
+  // Review links stay trusted: board.mjs's parsing, through outLink (Full report on claude.ai only).
+  const facts = page.match(/function reviewFacts\(item, prefix\) \{[^]*?\n  \}\n/)?.[0];
+  assert.match(facts, /link\(r\?\.reportUrl, "Full report", "report", CLAUDE_ONLY\)/);
+  assert.match(facts, /const a = outLink\(url, text,/);
 });
