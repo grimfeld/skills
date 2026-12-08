@@ -214,8 +214,10 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
   const awake = events.filter((e) => e.e === "caffeinate");
   assert.equal(awake.length, 1);
   assert.deepEqual(awake[0].argv, ["-is", "-w", String(process.pid)]);
-  assert.equal(events.at(-1).e, "awake-released");
-  assert.ok(events.findLastIndex((e) => e.e === "end") < events.length - 1);
+  // Released exactly once, after every build started: an `end` line may still land after it under load.
+  const released = events.flatMap((e, i) => (e.e === "awake-released" ? [i] : []));
+  assert.equal(released.length, 1);
+  assert.ok(events.findLastIndex((e) => e.e === "start") < released[0]);
   // records: ended, with pid, log and start time; a failed build keeps its worktree.
   const records = readRecords("acme/app", env);
   assert.deepEqual(records.map((r) => r.state), ["ended", "ended", "ended", "ended"]);
