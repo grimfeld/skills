@@ -54,7 +54,7 @@ import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shif
 import { builderEnv, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { manualTesting } from "../../build-spec/scripts/spec-flags.mjs";
-import { checkRepo, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
+import { checkRepo, COPY_GIT_CONFIG, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
 
 const PR_NUMBER = /^[1-9]\d{0,8}$/;
 const lastLine = (text) => String(text ?? "").trim().split("\n").at(-1) ?? "";
@@ -370,8 +370,8 @@ export function writeCopy(copy, env = process.env) {
 
 // The copy is the PR's code, which its own build steps can rewrite, .git file included: git that
 // runs there, or with hooks or fsmonitor on, would run what the branch planted. So every call runs
-// from the clone (or ~/.ship) with both off.
-export const COPY_GIT_CONFIG = Object.freeze(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+// from the clone (or ~/.ship) with both off (COPY_GIT_CONFIG, in config.mjs).
+export { COPY_GIT_CONFIG };
 // The fetch alone holds credentials: no automatic gc or maintenance runs after it.
 const FETCH_GIT_CONFIG = Object.freeze(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
 

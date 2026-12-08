@@ -1,5 +1,5 @@
 // The shift's config and repo helpers, and its private folders under ~/.ship/shift: shared by
-// shift.mjs and copies.mjs, so neither imports the other's command line. No command line of its own.
+// shift.mjs, copies.mjs and green.mjs, so none imports another's command line. No command line of its own.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,13 @@ export function checkRepo(repo) {
 }
 
 export const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// An issue's or a PR's label names, from GitHub's label objects or plain names.
+export const labelNames = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
+
+// git in a folder whose files the PR's code can write (a prepared copy, a green job's worktree)
+// runs with hooks and fsmonitor off, so it never runs what the branch planted.
+export const COPY_GIT_CONFIG = Object.freeze(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
 
 // The config file's text (undefined or "" for none) → the config with its defaults filled in.
 export function parseConfig(text) {
