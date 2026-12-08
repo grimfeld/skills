@@ -41,6 +41,9 @@ import { stuckCause } from "./notify.mjs";
 import { RECOVERY_VERBS, classifyBuilds, gatherMac, oneLine } from "./supervise.mjs";
 
 export const MAX_RECOVERIES = 2;
+// Usage-limit recoveries don't count toward MAX_RECOVERIES, but a build stopped at the limit this
+// many times since its start is reported instead.
+export const MAX_LIMIT_RECOVERIES = 3;
 // What a recovery did. resume: a dispatch of the builder prompt with `resume` on its PR; rebuild
 // and redispatch: back to spec:ready, for the queue's fresh dispatch; try-again and nudge: a
 // message into the cloud session; gave-up: the cap was reached, and it stays spec:stuck.
@@ -165,8 +168,14 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
   if (b.state === "limit") {
     if (b.reset && Date.parse(b.reset) > now.getTime()) return out("wait", "limit", { why: `the usage limit resets at ${b.reset}` });
     if (outOfQuota) return out("wait", "limit", { why: `the account is out of quota until ${limitReset}` });
-    const redo = canResume ? "resume" : b.kind === "bug" && b.pr ? null : "rebuild";
+    const limitCount = state.attempts.filter((a) => a.cause === "limit").length;
+    if (limitCount >= MAX_LIMIT_RECOVERIES) return out("report", "limit", { why: `${limitCount} usage-limit recoveries already: left for the owner` });
+    // A cloud stop read from shift.log is a guess: its session may still run and push, so never a
+    // second session on its branch, only Try again into it.
+    const guessed = b.host === "cloud" && b.limitFrom !== "session";
+    const redo = guessed ? null : canResume ? "resume" : b.kind === "bug" && b.pr ? null : "rebuild";
     if (b.host === "cloud" && SESSION.test(b.session ?? "")) return out("try-again", "limit", { fallback: redo ?? "report", why: "stopped at the usage limit, which has reset" });
+    if (guessed) return out("report", "limit", { why: "no session to send Try again to, and it may still push: left for the owner" });
     if (!redo) return out("owner", "limit", { why: "a bug with a PR can't be resumed" });
     return out(redo, "limit", { relabel: redo === "resume" ? "spec:stuck" : "spec:ready", why: "stopped at the usage limit, which has reset" });
   }

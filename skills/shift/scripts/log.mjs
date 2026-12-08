@@ -21,6 +21,13 @@ export const RESET_GUESS_MS = 3600_000;
 
 export const isUsageLimit = (text) => /usage limit|hit your limit|limit reached|limit will reset/i.test(String(text ?? ""));
 
+// Whether one line of a build's output is claude's own usage-limit message, the whole line:
+// "Claude AI usage limit reached|<epoch>", "Claude usage limit reached. …", "You've hit your
+// limit · resets 3pm", "5-hour limit reached ∙ resets 1:30am". Text a build quoted (a test's
+// expectation, another tool's rate limit) isn't. Untrusted output: only matched, never shown.
+const CLAUDE_LIMIT = /^(?:Claude(?: AI)? usage limit reached\b.*|You(?:'|’)ve hit your (?:usage )?limit\b.*|(?:\d+-hour|weekly|Opus weekly|session) limit reached\b.*)$/i;
+export const isClaudeUsageLimit = (line) => CLAUDE_LIMIT.test(String(line ?? "").trim());
+
 // The reset time a usage-limit message gives, as the next such time after `now`:
 // "…|<epoch seconds>" (claude's machine-readable form), an ISO time, or a clock time
 // ("resets 3pm", "resets at 1:30am", "resets 15:00"), read in the Mac's local time.

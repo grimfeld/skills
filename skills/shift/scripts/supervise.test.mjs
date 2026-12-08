@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
+import { isClaudeUsageLimit } from "./log.mjs";
 import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, gatherMac, STALL_MS, START_GRACE_MS } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -115,6 +116,12 @@ test("supervise: a Mac build whose output ends on the usage limit is limit, with
   const b = classify(issue(9, ["spec:building"], [macDispatch(120)]), { mac: mac({ state: "crashed", limit: { reset: "2026-12-08T15:00:00.000Z" } }) });
   assert.equal(b.state, "limit");
   assert.equal(b.reset, "2026-12-08T15:00:00.000Z");
+  assert.equal(b.limitFrom, "output");
+});
+
+test("supervise: only claude's own usage-limit message, as its output's last line, is a usage limit", () => {
+  for (const l of ["Claude AI usage limit reached|1796745600", "You've hit your limit · resets 3pm (Europe/Paris)", "5-hour limit reached ∙ resets 1:30am", "Claude usage limit reached. Your limit will reset at 3pm."]) assert.equal(isClaudeUsageLimit(l), true, l);
+  for (const l of ['  expect(out).toContain("limit reached")', "rate limit reached on the test API", "error: usage limit reached for npm", ""]) assert.equal(isClaudeUsageLimit(l), false, l);
 });
 
 test("supervise: a Mac build with no record on this Mac is unchecked, running", () => {
@@ -157,6 +164,7 @@ test("supervise: a cloud session's state, when the pass has one, decides: ended 
   assert.equal(live.state, "running");
   assert.equal(live.checked, true);
   assert.equal(classify(i, { session: { state: "limit", reset: "2026-12-08T13:00:00Z" } }).state, "limit");
+  assert.equal(classify(i, { session: { state: "limit", reset: "2026-12-08T13:00:00Z" } }).limitFrom, "session");
 });
 
 // --- the build's PR and CI

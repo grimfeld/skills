@@ -28,7 +28,7 @@ import { macBuildStates, SHIFT_ENDING_STATUSES, trustedStatuses } from "../../da
 import { pidAlive, readRecords, runnerPid, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { INTERVAL, isObject, isRepo, labelNames, readConfig, sameRepo, shiftDirs } from "./config.mjs";
-import { isUsageLimit, logEvents, loggedStarts, readLog, resetFrom } from "./log.mjs";
+import { isClaudeUsageLimit, logEvents, loggedStarts, readLog, resetFrom } from "./log.mjs";
 import { FAILING, readNotified } from "./notify.mjs";
 
 // A build whose output hasn't grown for this long, and that isn't waiting on CI, is stalled.
@@ -84,8 +84,10 @@ function dispatchOf(statuses, logged) {
 //   ready / stuck / environment: a later status comment reported it (no-feedback reads ready),
 //     or a label set since says so (spec:in-review, spec:stuck; but spec:stuck on a dispatch after a
 //     stuck status is a resume not relabelled yet: running, then stalled after START_GRACE_MS);
-//   limit:   stopped at the account's usage limit (a Mac build's output ends on it; a cloud build
-//     dispatched before a usage-limit stop in shift.log, with no report since), with its `reset`;
+//   limit:   stopped at the account's usage limit, with its `reset` and `limitFrom`: `output` (a Mac
+//     build's output ends on claude's message), `session` (its session's state says so) or `log` (a
+//     cloud build dispatched before a usage-limit stop in shift.log, with no report since: a guess,
+//     its session may still run);
 //   crashed: its session or Mac process ended without a report;
 //   stalled: its output hasn't grown for STALL_MS and its PR isn't waiting on CI; or, in the cloud
 //     with no session state, it is still spec:ready START_GRACE_MS after its dispatch;
@@ -131,18 +133,18 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
     if (!mac) return { ...out, checked: false, why: `no record ${d.record || "(none)"} on this Mac` };
     if (mac.state === "queued") return { ...out, phase: "queued" };
     if (mac.state === "running") return quiet(mac.activityAt, "output");
-    if (mac.limit) return { ...out, state: "limit", reset: mac.limit.reset, why: "its output ends on the usage limit" };
+    if (mac.limit) return { ...out, state: "limit", limitFrom: "output", reset: mac.limit.reset, why: "its output ends on the usage limit" };
     return { ...out, state: "crashed", why: mac.error ? oneLine(mac.error) : "its process ended without a report" };
   }
 
   if (isObject(session)) {
-    if (session.state === "limit") return { ...out, state: "limit", reset: session.reset ?? null, why: "its session stopped at the usage limit" };
+    if (session.state === "limit") return { ...out, state: "limit", limitFrom: "session", reset: session.reset ?? null, why: "its session stopped at the usage limit" };
     if (session.state !== "running") return { ...out, state: "crashed", why: `its session ${oneLine(session.state) || "ended"} without a report` };
     return quiet(session.updatedAt, "session activity");
   }
   const after = Math.max(Date.parse(d.since), Date.parse(recoveredAt ?? "") || -Infinity);
   const stop = (limits ?? []).filter((e) => e?.event === "usage-limit" && Date.parse(e.at) > after).at(-1);
-  if (stop) return { ...out, state: "limit", reset: stop.reset ?? null, why: `the account hit its usage limit at ${stop.at} (shift.log)` };
+  if (stop) return { ...out, state: "limit", limitFrom: "log", reset: stop.reset ?? null, why: `the account hit its usage limit at ${stop.at} (shift.log)` };
   if (labels.includes("spec:ready") && now.getTime() - Date.parse(d.since) > START_GRACE_MS) {
     return { ...out, state: "stalled", why: `still spec:ready ${minutesSince(d.since, now)} min after its dispatch: its session may not have started` };
   }
@@ -327,7 +329,7 @@ function transcriptTime(session, env) {
 
 // Each Mac build record's side of the classification (ids: those records; null: all of them):
 // {state: running|queued|crashed (day-shift's macBuildStates: does its process live), activityAt
-// (its log's or session transcript's last write), limit: {reset} when its output ends on the usage
+// (its log's or session transcript's last write), limit: {reset} when its output's last line is claude's own usage
 // limit, error (the record's, scrubbed)}, by id. Its output is untrusted: only matched, never shown.
 export function gatherMac(repo, ids = null, { env = process.env, now = new Date(), issues = [] } = {}) {
   const records = readRecords(repo, env);
@@ -341,7 +343,7 @@ export function gatherMac(repo, ids = null, { env = process.env, now = new Date(
     const times = [mtime(r.log), transcriptTime(r.session, env)].filter(Boolean).sort();
     let limit = null;
     if (state === "crashed") {
-      const line = tail(r.log).split(/\r?\n/).filter((l) => l.trim()).slice(-3).find(isUsageLimit);
+      const line = [tail(r.log).split(/\r?\n/).filter((l) => l.trim()).at(-1)].find(isClaudeUsageLimit);
       if (line) limit = { reset: resetFrom(line, new Date(r.ended_at ?? now)).reset };
     }
     out[s.id] = { state, activityAt: times.at(-1) ?? null, limit, error: s.error };

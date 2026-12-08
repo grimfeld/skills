@@ -139,17 +139,42 @@ test("recover: a crashed build is resumed when it has a PR, else rebuilt; both c
 test("recover: a limit-stopped build gets Try again into its session after the reset, else a resume; it never counts", () => {
   const i = issue(7, ["spec:building"], [cloudDispatch(120), note({ recovery: "resume", cause: "crashed", attempt: 1 }, ago(110)), note({ recovery: "resume", cause: "crashed", attempt: 2 }, ago(100))]);
   assert.equal(choose(build({ state: "limit", reset: ago(-30) }), i).action, "wait");
-  const after = choose(build({ state: "limit", reset: ago(5) }), i);
+  const after = choose(build({ state: "limit", limitFrom: "session", reset: ago(5) }), i);
   assert.equal(after.action, "try-again");
   assert.equal(after.fallback, "resume");
   assert.equal(after.attempt, 0); // two recoveries already: a limit stop is still recovered
-  assert.equal(choose(build({ state: "limit", reset: ago(5), pr: null }), i).fallback, "rebuild");
+  assert.equal(choose(build({ state: "limit", limitFrom: "session", reset: ago(5), pr: null }), i).fallback, "rebuild");
   // A Mac build's process ended at the limit: no session to message, so a resume through the runner.
-  const mac = choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5) }), issue(7, ["spec:building"], [macDispatch(120)]));
+  const mac = choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), issue(7, ["spec:building"], [macDispatch(120)]));
   assert.equal(mac.action, "resume");
   assert.equal(mac.attempt, 0);
   // The account still out of quota: wait.
   assert.equal(choose(build({ state: "limit", reset: ago(5) }), i, { limitReset: ago(-20) }).action, "wait");
+});
+
+test("recover: a cloud limit read from shift.log never starts a second session: Try again, else report", () => {
+  const i = issue(7, ["spec:building"], [cloudDispatch(120)]);
+  const logged = choose(build({ state: "limit", limitFrom: "log", reset: ago(5) }), i);
+  assert.equal(logged.action, "try-again");
+  assert.equal(logged.fallback, "report");
+  assert.equal(choose(build({ state: "limit", limitFrom: "log", reset: ago(5), pr: null }), i).fallback, "report");
+  // No session to send it to: reported.
+  assert.equal(choose(build({ state: "limit", limitFrom: "log", reset: ago(5), session: "" }), i).action, "report");
+  // Classified from the log, it says so.
+  const b = classifyBuild({ repo: "acme/app", issue: i, now: NOW, limits: [{ at: ago(30), event: "usage-limit", reset: ago(5) }] });
+  assert.equal(b.state, "limit");
+  assert.equal(b.limitFrom, "log");
+  assert.equal(choose(b, i).fallback, "report");
+});
+
+test("recover: repeated usage-limit recoveries are bounded: after 3, reported", () => {
+  const limits = [1, 2, 3].map((n) => note({ recovery: "resume", cause: "limit", attempt: 0 }, ago(100 - n * 10)));
+  const i = issue(7, ["spec:building"], [macDispatch(120), ...limits]);
+  const r = choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), i);
+  assert.equal(r.action, "report");
+  assert.match(r.why, /3 usage-limit recoveries/);
+  const two = issue(7, ["spec:building"], [macDispatch(120), ...limits.slice(0, 2)]);
+  assert.equal(choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), two).action, "resume");
 });
 
 test("recover: a stalled build gets one nudge, then is reported; never a second session", () => {
