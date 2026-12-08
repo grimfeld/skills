@@ -106,6 +106,16 @@ test("an Image is pulled before the Setup commands, and a failed pull is printed
   assert.match(out.stdout, /failed \(exit 1\): `docker pull bad\/image`/);
 });
 
+test("a command that installs into ~/.cargo/bin puts it on the PATH of later commands", () => {
+  const dir = project((d) => environment(
+    `- **Setup:** \`mkdir -p ${d}/.cargo/bin && printf '#!/bin/sh\\necho cargo 1.0\\n' > ${d}/.cargo/bin/cargo && chmod +x ${d}/.cargo/bin/cargo\`, ` +
+    `\`cargo --version > ${join(d, "version")}\``));
+  const out = run(dir, { ...remote, HOME: dir }, "/usr/bin:/bin");
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /0 failed/);
+  assert.equal(readFileSync(join(dir, "version"), "utf8"), "cargo 1.0\n");
+});
+
 // What the script would run for a shipping.md, without running it: a stand-in `bash` on the PATH
 // logs each command the script hands it. Returns them as parseBuildEnvironment names them.
 function planned(md) {

@@ -6,8 +6,9 @@
 #
 # Outside a cloud session (CLAUDE_CODE_REMOTE is not "true") it does nothing. In one, it reads
 # the "## Build environment" section of shipping.md, pulls its Image (`docker pull`) if there is
-# one, then runs each Setup command. It always exits 0, so the session starts even when a
-# command fails: it prints the failing ones, and the builder's own Check decides.
+# one, then runs each Setup command, with ~/.cargo/bin on the PATH once a command has made it
+# (so a cargo command can follow a rustup install). It always exits 0, so the session starts
+# even when a command fails: it prints the failing ones, and the builder's own Check decides.
 #
 # It needs nothing from the ship plugin, and reads the section as the plugin's parser does
 # (parseBuildEnvironment in skills/day-shift/scripts/day-shift.mjs): only lines after the
@@ -59,6 +60,11 @@ for command in "${commands[@]}"; do
   if [ "$status" -ne 0 ]; then
     echo "ship cloud setup: failed (exit $status): \`$command\`"
     failed=$((failed + 1))
+  fi
+  # rustup installs cargo into ~/.cargo/bin without touching this shell: let later commands find it.
+  cargo_bin="${HOME:-}/.cargo/bin"
+  if [ -n "${HOME:-}" ] && [ -d "$cargo_bin" ] && [[ ":$PATH:" != *":$cargo_bin:"* ]]; then
+    export PATH="$cargo_bin:$PATH"
   fi
 done
 echo "ship cloud setup: ran ${#commands[@]} command(s) from the Build environment section of $shipping, $failed failed."
