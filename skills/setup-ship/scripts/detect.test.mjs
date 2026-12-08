@@ -65,22 +65,30 @@ test("playwright in package.json proposes its browsers' install", () => {
 const PLAYWRIGHT = { setup: ["npm ci", "npx playwright install --with-deps"], check: ["node --version", "npx playwright --version"] };
 // A project with UI that doesn't depend on Playwright gets the pinned commands.
 const PINNED = { setup: ["npm ci", "npx --yes playwright@1.63.0 install --with-deps"], check: ["node --version", "npx --yes playwright@1.63.0 --version"] };
+// A project with a web UI also gets ffmpeg, to record demo videos of interaction steps: a Setup line
+// only, since a failing Check stops the whole build and a missing ffmpeg never blocks one.
+const FFMPEG_SETUP = "command -v ffmpeg >/dev/null || (apt-get update && apt-get install -y ffmpeg)";
+const WEB = { setup: [...PINNED.setup, FFMPEG_SETUP], check: PINNED.check };
 
 test("a project with UI proposes Playwright, to capture its screens", () => {
   for (const name of ["react", "vue", "svelte", "next", "@angular/core", "vite", "lit"]) {
     const { reasons, ...proposal } = propose({ "package.json": pkg({ [name]: "^1" }), "package-lock.json": "{}" });
-    assert.deepEqual(proposal, { ...NONE, ...PINNED }, name);
+    assert.deepEqual(proposal, { ...NONE, ...WEB }, name);
     assert.ok(reasons.some((r) => r.startsWith(`\`${name}\` in package.json (a project with UI)`) && r.includes("capture its screens")), reasons.join("\n"));
+    assert.ok(reasons.some((r) => r.startsWith(`\`${name}\` in package.json (a project with UI)`) && r.includes("ffmpeg, to record demo videos")), reasons.join("\n"));
+    assert.ok(!proposal.check.some((c) => c.includes("ffmpeg")), `${name}: ffmpeg is never a Check line`);
   }
 });
 
 test("a project with UI that already has Playwright gets one Playwright proposal", () => {
   const { reasons, ...proposal } = propose({ "package.json": pkg({ react: "^18" }, { "@playwright/test": "^1" }), "package-lock.json": "{}" });
-  assert.deepEqual(proposal, { ...NONE, ...PLAYWRIGHT });
+  assert.deepEqual(proposal, {
+    ...NONE, setup: [...PLAYWRIGHT.setup, FFMPEG_SETUP], check: PLAYWRIGHT.check,
+  });
   assert.equal(reasons.filter((r) => r.includes("playwright install")).length, 1, reasons.join("\n"));
 });
 
-test("a package.json without UI gets no Playwright proposal", () => {
+test("a package.json without UI gets no Playwright or ffmpeg proposal", () => {
   assert.deepEqual(detect({ "package.json": pkg({ express: "^4" }), "package-lock.json": "{}" }),
     { ...NONE, setup: ["npm ci"], check: ["node --version"] });
 });
@@ -93,6 +101,15 @@ test("a Tauri app with a package.json is a project with UI", () => {
   });
   assert.deepEqual(proposal, { ...NONE, ...PINNED, macOnly: ["cargo tauri build"] });
   assert.ok(reasons.some((r) => r.includes("(a project with UI)")), reasons.join("\n"));
+});
+
+test("a Tauri-only app gets no ffmpeg proposal (desktop apps get no demo videos)", () => {
+  const { setup, check } = detect({
+    "package.json": pkg({}, { "@tauri-apps/cli": "^2" }),
+    "package-lock.json": "{}",
+    "src-tauri/tauri.conf.json": "{}",
+  });
+  assert.ok(!setup.some((c) => c.includes("ffmpeg")) && !check.some((c) => c.includes("ffmpeg")), [...setup, ...check].join("\n"));
 });
 
 test("package.json without a lockfile proposes npm install", () => {

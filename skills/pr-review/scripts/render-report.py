@@ -236,7 +236,14 @@ def render_pr(view) -> str:
 
     if brief.get("screens"):
         out += ["### Screens", ""]
-        out += [f"![{sc.get('caption', '')}]({sc['url']})" + (f"  \n_{sc['caption']}_" if sc.get("caption") else "") for sc in brief["screens"]] + [""]
+        # kind: image (default, also for unknown values) and gif render inline; video becomes a link, after them.
+        videos = [sc for sc in brief["screens"] if sc.get("kind") == "video"]
+        inline_screens = [sc for sc in brief["screens"] if sc.get("kind") != "video"]
+        def caption(sc):
+            return f"  \n_{sc['caption']}_" if sc.get("caption") else ""
+
+        out += [f"![{sc.get('caption', '')}]({sc['url']})" + caption(sc) for sc in inline_screens]
+        out += [f"[Full video (MP4)]({sc['url']})" + caption(sc) for sc in videos] + [""]
 
     if view["failing_checks"]:
         out += ["### Failing CI", ""] + [f"- {c['name']}" for c in view["failing_checks"]] + [""]
