@@ -254,7 +254,8 @@ function processStateOf(r, alive, runner) {
 //   running:  not all reported, and its process lives (its claude pid, or its runner's
 //             before claude started); an `ended` record never runs, whatever pid now has its number;
 //   queued:   not started yet, while the runner lives;
-//   crashed:  none of these: its process is gone without reporting (or it never started).
+//   crashed:  none of these: its process is gone without reporting (or it never started:
+//             held and never launched, or ended unbuilt as "runner gone before start").
 // live: the pids that run now. runner: runner.lock's pid. since: skip records queued before it.
 export function macBuildStates(records, issues, live = [], { runner = null, since = null } = {}) {
   const alive = new Set(live);

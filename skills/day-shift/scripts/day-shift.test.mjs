@@ -528,6 +528,13 @@ test("mac builds: a queued record a later runner ended unbuilt is crashed, never
   assert.equal(b.error, "runner gone before start");
 });
 
+test("mac builds: a held record (queued, never launched) is crashed, never started", () => {
+  const held = record({ state: "held", started_at: null, pid: null, runner_pid: null });
+  const b = only(macBuildStates([held], [issue(303)], [4200], { runner: 4200 }));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.started, false);
+});
+
 test("mac builds: comments as the morning reads them (body, created_at, author_association) keep their reports", () => {
   const morning = (c) => ({ body: c.body, created_at: c.created_at, author_association: c.author_association });
   const b = only(macBuildStates([record()], [issue(303, [morning(report("ready", "2026-12-09T01:00:00Z"))])], []));
