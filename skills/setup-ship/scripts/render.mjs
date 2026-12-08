@@ -7,9 +7,10 @@
 //
 // values.json maps each placeholder's name (without the underscores) to its value:
 //   - a string is inserted as it is;
-//   - REQUIRED_CHECKS, LOCAL_CHECKS and BOOKKEEPING_FILES may also be lists, formatted by
-//     setup-ship's rules (step 4): each name in backticks; an empty list reads "no CI checks",
-//     "none", and a single "- none" item.
+//   - REQUIRED_CHECKS, LOCAL_CHECKS, BOOKKEEPING_FILES, BUILD_SETUP, BUILD_CHECK and
+//     BUILD_MAC_ONLY may also be lists, formatted by setup-ship's rules (step 4): each name in
+//     backticks; an empty list reads "no CI checks", "none", a single "- none" item, and
+//     "none" for the three Build environment lists (formatted as LOCAL_CHECKS is).
 // Keys a template doesn't use are ignored, so one file serves both templates.
 
 import { readFileSync, realpathSync } from "node:fs";
@@ -22,6 +23,7 @@ const LISTS = {
   LOCAL_CHECKS: (items) => items.length ? items.map((c) => `\`${c}\``).join(", ") : "none",
   BOOKKEEPING_FILES: (items) => items.length ? items.map((g) => `- \`${g}\``).join("\n") : "- none",
 };
+LISTS.BUILD_SETUP = LISTS.BUILD_CHECK = LISTS.BUILD_MAC_ONLY = LISTS.LOCAL_CHECKS;
 
 export function render(template, values) {
   const errors = [];

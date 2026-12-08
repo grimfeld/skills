@@ -20,6 +20,8 @@ The agent-facing detail (`evidence`, `verification`, `sources`, `confidence`) is
 
 `brief` is what the PR description's review section opens with: what changes, by area, and what is risky. It is written for the person deciding whether to ship, who will not read the diff. Same writing rules as findings: plain words, one item each. A run rewrites it whole.
 
+`decisions` is the number of numbered `D<n>` entries in the PR body's `build:decisions` section (0 or absent when there is none), and the PR section opens with it.
+
 ## Schema
 
 ```json
@@ -36,7 +38,8 @@ The agent-facing detail (`evidence`, `verification`, `sources`, `confidence`) is
     ],
     "risks": ["Migration pocketbase/pb_migrations/1763_places.js adds the places collection."],
     "preview_url": null,
-    "screens": [{ "url": "https://…/hours.png", "caption": "The hours view on a phone" }]
+    "screens": [{ "url": "https://…/hours.png", "caption": "The hours view on a phone" }],
+    "decisions": 3
   },
   "runs": [
     {
@@ -94,7 +97,7 @@ The agent-facing detail (`evidence`, `verification`, `sources`, `confidence`) is
 | `fix_kind` | Optional. `"property"` when the finding is about an algorithm's output over a space of inputs (set at verify): it is fixed when a seeded property test for it passes, not when the reported example does. The property itself is named in `fix`. Absent or `null` otherwise. |
 | `options` | Optional. Set at verify (step 7) only for a finding whose fix is a choice for a person, or would change a line the spec settles: two to four `{ "name", "what" }`, the recommended one first. Absent or `null` otherwise. |
 | `spec_line` | Optional. The quoted spec line the suggested fix would change, when that is why `options` is set. |
-| `decision.state` | `pending`, `approved`, `rejected`, `deferred` or `needs-person` (unattended only: a blocker or major with `options`, left for a person; the report shows "needs a person: <option names>"). `needs-person` is not a decision: the next attended run asks it (step 9) and replaces it with the answer. Rejected findings are never resurfaced: on a re-run, a new finding matching a rejected one (same root cause, same place) is discarded. |
+| `decision.state` | `pending`, `approved`, `rejected`, `deferred` or `needs-person` (unattended only: a blocker or major whose choice is crucial per `${CLAUDE_PLUGIN_ROOT}/references/crucial-decisions.md` (with `options`), or a `needs-approval` sign-off finding, left for a person; a non-crucial one with `options` is `approved` with its first option as `decision.reason`; the report shows "needs a person: <option names>"). `needs-person` is not a decision: the next attended run asks it (step 9) and replaces it with the answer. Rejected findings are never resurfaced: on a re-run, a new finding matching a rejected one (same root cause, same place) is discarded. |
 | `origin` | Optional; `pre-existing` carried over from the finding format. The report tags it "already in base". |
 | `ticket` | The ticket number once tickets are written. |
 
