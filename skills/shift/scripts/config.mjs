@@ -1,0 +1,135 @@
+// The shift's config and repo helpers, and its private folders under ~/.ship/shift: shared by
+// shift.mjs and copies.mjs, so neither imports the other's command line. No command line of its own.
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const DEFAULT_CONFIG = Object.freeze({
+  version: 1,
+  repos: Object.freeze([]),
+  caps: Object.freeze({ day: 1, night: 4 }),
+  hours: Object.freeze({ dayStart: "08:00", dayEnd: "20:00" }),
+});
+
+const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+export const isRepo = (repo) => typeof repo === "string" && REPO.test(repo) && !repo.includes("..");
+
+export function checkRepo(repo) {
+  if (!isRepo(repo)) throw new Error(`not a repo (owner/name): ${repo}`);
+  return repo;
+}
+
+export const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// The config file's text (undefined or "" for none) → the config with its defaults filled in.
+export function parseConfig(text) {
+  const warnings = [];
+  let raw = {};
+  if (text !== undefined && text.trim() !== "") {
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error("config.json is not JSON: fix or delete it");
+    }
+    if (!isObject(raw)) throw new Error("config.json is not a JSON object: fix or delete it");
+  }
+
+  const repos = [];
+  if (raw.repos !== undefined && !Array.isArray(raw.repos)) warnings.push("repos is not a list: no repos");
+  for (const repo of Array.isArray(raw.repos) ? raw.repos : []) {
+    if (!isRepo(repo)) warnings.push(`repos: ignoring ${JSON.stringify(repo)}, not a repo (owner/name)`);
+    else if (!repos.some((r) => sameRepo(r, repo))) repos.push(repo);
+  }
+
+  const pick = (group, key, ok, what) => {
+    const v = isObject(raw[group]) ? raw[group][key] : undefined;
+    if (v === undefined) return DEFAULT_CONFIG[group][key];
+    if (ok(v)) return v;
+    warnings.push(`${group}.${key} is not ${what}: using ${JSON.stringify(DEFAULT_CONFIG[group][key])}`);
+    return DEFAULT_CONFIG[group][key];
+  };
+  const count = (v) => Number.isInteger(v) && v >= 0;
+  const time = (v) => typeof v === "string" && HHMM.test(v);
+  return {
+    version: 1,
+    repos,
+    caps: { day: pick("caps", "day", count, "a whole number ≥ 0"), night: pick("caps", "night", count, "a whole number ≥ 0") },
+    hours: { dayStart: pick("hours", "dayStart", time, "HH:MM"), dayEnd: pick("hours", "dayEnd", time, "HH:MM") },
+    warnings,
+  };
+}
+
+// The config with the repo added, and whether it was new (GitHub names ignore letter case).
+export function addRepo(config, repo) {
+  checkRepo(repo);
+  if (config.repos.some((r) => sameRepo(r, repo))) return { added: false, config };
+  return { added: true, config: { ...config, repos: [...config.repos, repo] } };
+}
+
+// The config with the repo dropped, and whether it was there.
+export function removeRepo(config, repo) {
+  checkRepo(repo);
+  const repos = config.repos.filter((r) => !sameRepo(r, repo));
+  return { removed: repos.length !== config.repos.length, config: { ...config, repos } };
+}
+
+// Whether the shift manages the repo (GitHub names ignore letter case). night-shift and
+// day-shift refuse to dispatch for a managed repo.
+export function isManaged(config, repo) {
+  checkRepo(repo);
+  return config.repos.some((r) => sameRepo(r, repo));
+}
+
+// Whether a repo's shipping.md pauses the shift: its line `- **Shift:** paused` (version 9's
+// Shift section), bold or not, any letter case. Absent, or anything but `paused`: running.
+export function shiftPaused(shippingMd) {
+  const m = String(shippingMd ?? "").match(/^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?shift:(?:\*\*)?[ \t]*(.*?)[ \t]*$/im);
+  return !!m && m[1].toLowerCase() === "paused";
+}
+
+// --- files, under ~/.ship/shift ($SHIP_HOME overrides ~/.ship, as the Mac runner's shipDirs)
+
+export const PRIVATE_DIR = 0o700;
+export const PRIVATE_FILE = 0o600;
+export const PRIVATE_EXECUTABLE = 0o700;
+export const LABEL = "ship.shift";
+
+export function shiftDirs(env = process.env) {
+  const home = env.SHIP_HOME || join(homedir(), ".ship");
+  const dir = join(home, "shift");
+  return {
+    home, dir, config: join(dir, "config.json"), log: join(dir, "shift.log"), lock: join(dir, "pass.lock"),
+    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"), tmp: join(dir, "tmp"),
+    plist: join(env.HOME || homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
+  };
+}
+
+// ~/.ship, ~/.ship/shift and its tmp folder (a pass's working files), and any `more` folders,
+// created readable by the owner alone.
+export function privateDirs(dirs, ...more) {
+  for (const d of [dirs.home, dirs.dir, dirs.tmp, ...more]) {
+    mkdirSync(d, { recursive: true, mode: PRIVATE_DIR });
+    chmodSync(d, PRIVATE_DIR);
+  }
+  return dirs;
+}
+
+export function readConfig(env = process.env) {
+  const { config } = shiftDirs(env);
+  try {
+    return parseConfig(existsSync(config) ? readFileSync(config, "utf8") : "");
+  } catch (e) {
+    throw new Error(`${config}: ${e.message}`);
+  }
+}
+
+export function writeConfig(config, env = process.env) {
+  const dirs = privateDirs(shiftDirs(env));
+  const { warnings, ...stored } = config;
+  const tmp = `${dirs.config}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(stored, null, 2) + "\n", { mode: PRIVATE_FILE });
+  renameSync(tmp, dirs.config);
+}

@@ -50,12 +50,9 @@ import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shif
 import { builderEnv, cloneOrFetch, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { manualTesting } from "../../build-spec/scripts/spec-flags.mjs";
-import { checkRepo, isManaged, isRepo, readConfig, sameRepo, shiftDirs, shiftPaused } from "./shift.mjs";
+import { checkRepo, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
 
 const PR_NUMBER = /^[1-9]\d{0,8}$/;
-const PRIVATE_DIR = 0o700;
-const PRIVATE_FILE = 0o600;
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const lastLine = (text) => String(text ?? "").trim().split("\n").at(-1) ?? "";
 
 // The spec a build PR is for: the <n> of its spec/<n>-<slug> head branch, or null.
@@ -346,11 +343,7 @@ export function readCopies(env = process.env) {
 }
 
 export function writeCopy(copy, env = process.env) {
-  const dirs = shiftDirs(env);
-  for (const d of [dirs.home, dirs.dir, copiesDir(env)]) {
-    mkdirSync(d, { recursive: true, mode: PRIVATE_DIR });
-    chmodSync(d, PRIVATE_DIR);
-  }
+  privateDirs(shiftDirs(env), copiesDir(env));
   const file = `${copyStem(copy.repo, copy.pr, env)}.json`;
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(copy, null, 2) + "\n", { mode: PRIVATE_FILE });
