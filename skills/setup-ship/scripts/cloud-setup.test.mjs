@@ -116,6 +116,15 @@ test("a command that installs into ~/.cargo/bin puts it on the PATH of later com
   assert.equal(readFileSync(join(dir, "version"), "utf8"), "cargo 1.0\n");
 });
 
+test("an Image that isn't an image name is skipped, not run", () => {
+  const dir = project((d) => environment(`- **Image:** \`a;touch ${join(d, "marker")}\``, `- **Setup:** \`touch ${join(d, "setup")}\``));
+  const out = run(dir, remote);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(existsSync(join(dir, "marker")), false, "the Image ran as shell");
+  assert.ok(existsSync(join(dir, "setup")), "Setup still ran");
+  assert.match(out.stdout, /skipped the Image `a;touch /);
+});
+
 // What the script would run for a shipping.md, without running it: a stand-in `bash` on the PATH
 // logs each command the script hands it. Returns them as parseBuildEnvironment names them.
 function planned(md) {
@@ -147,6 +156,7 @@ const fixtures = {
   "blank spans and spaces are dropped": "## Build environment\n\n- **Setup:** `  `, ` a `\n",
   "only the first section counts": "## Build environment\n\n- **Setup:** `a`\n\n## Checks\n\n- **Setup:** `x`\n\n## Build environment\n\n- **Setup:** `y`\n",
   "other labels are not Setup": "## Build environment\n\n- **Setup only:** `x`\n- **Check:** `y`\n- **Mac only:** `z`\n- **Setup:** `a`\n",
+  "an Image that isn't an image name": "## Build environment\n\n- **Image:** `alpine;id`\n- **Setup:** `a`\n",
   "this repo's shipping.md": readFileSync(join(repo, "docs", "agents", "shipping.md"), "utf8"),
 };
 

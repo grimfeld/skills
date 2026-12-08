@@ -124,6 +124,15 @@ test("environment: unreadable lines take the defaults, with a warning each", () 
   assert.match(out.warnings[0], /Builds/);
 });
 
+test("environment: an Image that isn't an image name is unreadable", () => {
+  for (const image of ["alpine;id", "a b", "-flag", "$(id)"]) {
+    const out = parseBuildEnvironment(environment(`**Image:** \`${image}\``));
+    assert.equal(out.image, null, image);
+    assert.match(out.warnings.join("\n"), /unreadable "Image"/, image);
+  }
+  assert.equal(parseBuildEnvironment(environment("**Image:** `ghcr.io/acme/build@sha256:ab12`")).image, "ghcr.io/acme/build@sha256:ab12");
+});
+
 test("environment: the script reads shipping.md on stdin", () => {
   const out = run(["environment"], checks("npm test") + environment("**Check:** `node --version`"));
   assert.equal(out.declared, true);

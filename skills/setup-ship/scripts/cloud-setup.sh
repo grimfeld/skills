@@ -16,7 +16,8 @@
 # line is an optional "-" or "*" bullet, then the label (any case) with optional ** around it
 # or its colon, then its value. The Setup commands are the backticked spans of the last Setup
 # line that has any (blank spans dropped), the Image the first span of the last such Image
-# line; "none" (no backticks) leaves a line empty.
+# line; "none" (no backticks) leaves a line empty. An Image that isn't an image name
+# (^[A-Za-z0-9][A-Za-z0-9._/:@-]*$) is skipped with a line saying so.
 
 [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
 
@@ -45,7 +46,13 @@ spans() {
 
 commands=()
 image="$(spans image | head -n 1)"
-[ -n "$image" ] && commands+=("docker pull $image")
+# An Image is a name to pull, never shell: anything else is skipped.
+image_name='^[A-Za-z0-9][A-Za-z0-9._/:@-]*$'
+if [[ -n "$image" && ! "$image" =~ $image_name ]]; then
+  echo "ship cloud setup: skipped the Image \`$image\`: not an image name."
+elif [ -n "$image" ]; then
+  commands+=("docker pull $image")
+fi
 while IFS= read -r command; do
   commands+=("$command")
 done < <(spans setup)

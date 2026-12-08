@@ -103,6 +103,8 @@ export const ENVIRONMENT_DEFAULTS = Object.freeze({ declared: false, builds: "cl
 // colon, then the value as written (so a "**" inside a command stays). The committed
 // cloud-setup.sh reads Image and Setup with the same grammar.
 const ENVIRONMENT_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?(Builds|Mac builds at once|Image|Setup|Check|Mac only)(?:\*\*)?:(?:\*\*)?\s*(.*?)\s*$/i;
+// An Image cloud-setup.sh will pull: a name, never shell (setup-ship's detect.mjs proposes the same).
+const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
 // The list lines, by lowercased label: the field each fills.
 const ENVIRONMENT_LISTS = { setup: "setup", check: "check", "mac only": "macOnly" };
 
@@ -136,8 +138,8 @@ export function parseBuildEnvironment(shippingMd = "") {
       else unreadable(ENVIRONMENT_DEFAULTS.macBuildsAtOnce);
     } else if (key === "image") {
       const [image] = commands(value);
-      if (image) out.image = image;
-      else if (!isNone(value)) unreadable("none");
+      if (image && IMAGE_NAME.test(image)) out.image = image;
+      else if (image || !isNone(value)) unreadable("none");
     } else {
       const found = commands(value);
       if (found.length) out[ENVIRONMENT_LISTS[key]] = found;
