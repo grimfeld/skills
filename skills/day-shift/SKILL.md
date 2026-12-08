@@ -1,11 +1,13 @@
 ---
 name: day-shift
-description: While you work, propose the small spec:ready specs nobody has dispatched, build the ones you approve in the night shift's cloud builders, and report each PR as it becomes ready to test and land. One pass per run; `/loop /ship:day-shift` repeats it. Never runs while a night build does.
+description: Deprecated, use /ship:shift. While you work, propose the small spec:ready specs nobody has dispatched, build the ones you approve in the night shift's cloud builders, and report each PR as it becomes ready to test and land. One pass per run; `/loop /ship:day-shift` repeats it. Never runs while a night build does.
 disable-model-invocation: true
 argument-hint: "[#<spec> ...]  (named specs skip the proposal and build whatever their size)"
 ---
 
 # Day shift
+
+**Deprecated:** `/ship:shift` replaces the day shift (and the night shift): it runs on the owner's Mac and dispatches for every repository on its list. This skill is kept for the repositories the shift doesn't manage, and refuses to run for one it does (The shift's repositories, below).
 
 You run locally, in the user's own session, while they work. Each run is one **pass**: check the night shift isn't building, report the day builds that finished, dispatch what's queued, propose new small specs, and dispatch the ones the user approves. `/loop /ship:day-shift` (self-paced) repeats it; stopping the loop or closing the session pauses the day shift. Builds already dispatched finish in the cloud (or on the Mac), and their reports wait for the next pass.
 
@@ -15,8 +17,15 @@ You must never:
 - build or dispatch a spec without the user's yes in this session (or their naming it in the arguments)
 - add the `ship` label, merge a PR, or land anything: day PRs land as every PR does, with `ship` and then `/ship:land`
 - dispatch while a night build is `spec:building` or queued on the Mac, or once today's evening run has dispatched
+- run a pass for a repository the shift manages
 
 Before each pass, read `docs/agents/shipping.md` and `docs/agents/issue-tracker.md` as `${CLAUDE_PLUGIN_ROOT}/references/project-docs.md` says (fetched, from the default branch, with its defaults for a missing file), and `${CLAUDE_PLUGIN_ROOT}/references/github.md`.
+
+## The shift's repositories
+
+Before every pass, before anything else, check whether the shift manages this repository: take `<owner>/<repo>` from the remote as "Naming the repository" in `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, and run `node ${CLAUDE_PLUGIN_ROOT}/skills/shift/scripts/shift.mjs managed <owner>/<repo>`. It reads the shift's list on this machine (`~/.ship/shift/config.json`); with no list there, no repository is managed. If it fails (a broken config), show its error and stop: whether the shift dispatches here can't be told, and two orchestrators must never dispatch the same specs.
+- `"managed": false`: run the pass as below.
+- `"managed": true`: say "<owner>/<repo> is managed by the shift (~/.ship/shift/config.json): use `/ship:shift`; `/ship:shift remove <owner>/<repo>` hands it back" and stop: no pass, and no next wake-up, so a `/loop` ends. Day builds already dispatched finish and post their status comments on their specs; the pass that would have reported them doesn't run.
 
 ## The script
 

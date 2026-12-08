@@ -45,6 +45,11 @@
 //   paths
 //     {label, dir, plist, wrapper, launchdLog}, for uninstall.
 //
+//   managed <owner/repo>
+//     Whether the config lists the repo, in any letter case. Prints {managed, repo}; no
+//     config file is false. /ship:night-shift and /ship:day-shift run it first and refuse to
+//     dispatch for a managed repo.
+//
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -122,6 +127,13 @@ export function removeRepo(config, repo) {
   checkRepo(repo);
   const repos = config.repos.filter((r) => !sameRepo(r, repo));
   return { removed: repos.length !== config.repos.length, config: { ...config, repos } };
+}
+
+// Whether the shift manages the repo (GitHub names ignore letter case). night-shift and
+// day-shift refuse to dispatch for a managed repo.
+export function isManaged(config, repo) {
+  checkRepo(repo);
+  return config.repos.some((r) => sameRepo(r, repo));
 }
 
 // Whether a repo's shipping.md pauses the shift: its line `- **Shift:** paused` (version 9's
@@ -371,6 +383,10 @@ function main(argv) {
       if (removed) writeConfig(config);
       return print({ removed, repo, repos: config.repos });
     }
+    case "managed": {
+      const repo = rest[0];
+      return print({ managed: isManaged(readConfig(), repo), repo });
+    }
     case "list": {
       const i = rest.indexOf("--status");
       if (i !== -1 && !rest[i + 1]) throw new Error("--status takes a file");
@@ -388,7 +404,7 @@ function main(argv) {
     case "paths":
       return print(paths(shiftDirs()));
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|plist|paths");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|plist|paths");
   }
 }
 

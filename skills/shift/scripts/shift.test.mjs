@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -116,6 +116,15 @@ test("list: one line per repo, flagging the ones the token can't reach and the p
 test("list: status is matched in any letter case; a repo with no status gets no flag", () => {
   assert.equal(listLines(config(["Acme/App", "acme/new"]), { "acme/app": { reachable: false } }),
     "Acme/App: the shift's token can't reach it\nacme/new\n");
+});
+
+// --- managed (night-shift and day-shift refuse a managed repo)
+
+test("managed: a listed repo is managed in any letter case; another, or none listed, is not", () => {
+  assert.equal(isManaged(config(["Acme/App"]), "acme/app"), true);
+  assert.equal(isManaged(config(["acme/app"]), "ACME/APP"), true);
+  assert.equal(isManaged(config(["acme/app"]), "acme/site"), false);
+  assert.equal(isManaged(config([]), "acme/app"), false);
 });
 
 // --- the command line, on a temporary SHIP_HOME
@@ -383,4 +392,20 @@ test("cli: plist prints the job; paths names its files", () => {
     label: "ship.shift", dir: join(home, "shift"), plist: join(user, "Library", "LaunchAgents", "ship.shift.plist"),
     wrapper: join(home, "shift", "pass.sh"), launchdLog: join(home, "shift", "launchd.log"),
   });
+});
+
+test("cli: managed prints whether the config lists the repo, in any letter case; no config file is false", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  let out = cli(home, "managed", "acme/app");
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { managed: false, repo: "acme/app" });
+
+  cli(home, "add", "Acme/App");
+  out = cli(home, "managed", "acme/app");
+  assert.deepEqual(JSON.parse(out.stdout), { managed: true, repo: "acme/app" });
+  assert.deepEqual(JSON.parse(cli(home, "managed", "acme/site").stdout), { managed: false, repo: "acme/site" });
+
+  out = cli(home, "managed", "nope");
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /^shift: not a repo \(owner\/name\): nope/);
 });
