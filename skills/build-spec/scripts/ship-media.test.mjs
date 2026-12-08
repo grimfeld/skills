@@ -106,6 +106,26 @@ test("a demo GIF and MP4 publish as demo.gif and demo.mp4, listed after the scre
   assert.deepEqual(JSON.parse(show(remote, "ship-media:pr-12/screens.json")), JSON.parse(r.stdout));
 });
 
+test("kind \"image\" is a plain screenshot: numbered with the others, with no kind in screens.json", () => {
+  const { dir, clone } = fixture();
+  writeFileSync(join(dir, "a.png"), "png:a");
+  writeFileSync(join(dir, "b.png"), "png:b");
+  const m = join(dir, "m.json");
+  writeFileSync(m, JSON.stringify([
+    { file: join(dir, "a.png"), caption: "First", kind: "image" },
+    { file: join(dir, "b.png"), caption: "Second" },
+    { file: join(dir, "b.png"), caption: "Third", kind: "image" },
+  ]));
+  const r = publish(clone, "7", m, "--repo", "o/r");
+  assert.equal(r.status, 0, r.stderr);
+  const base = "https://github.com/o/r/raw/ship-media/pr-7";
+  assert.deepEqual(JSON.parse(r.stdout), [
+    { url: `${base}/01.png`, caption: "First" },
+    { url: `${base}/02.png`, caption: "Second" },
+    { url: `${base}/03.png`, caption: "Third" },
+  ]);
+});
+
 test("publishing again replaces the PR's folder, keeps another PR's folder, and says [skip ci]", () => {
   const { dir, remote, clone } = fixture();
   assert.equal(publish(clone, "7", manifest(dir, "a.json", [["a1.png", "one"], ["a2.png", "two"], ["a3.png", "three"]]), "--repo", "o/r").status, 0);
@@ -207,7 +227,8 @@ test("bad input exits 1 with one ship-media: line and publishes nothing", () => 
     ["1", write("gifpng.json", [{ ...shot, kind: "gif" }])],
     ["1", write("videogif.json", [{ ...gif, kind: "video" }])],
     ["1", write("pnggif.json", [{ file: join(dir, "d.gif"), caption: "x" }])],
-    ["1", write("kind.json", [{ ...shot, kind: "image" }])],
+    ["1", write("kind.json", [{ ...shot, kind: "audio" }])],
+    ["1", write("imagegif.json", [{ file: join(dir, "d.gif"), caption: "x", kind: "image" }])],
     ["1", write("twogifs.json", [shot, gif, gif])],
     ["1", write("twovideos.json", [shot, video, video])],
     ["0", good], ["-3", good], ["1.5", good], ["abc", good],
