@@ -113,7 +113,7 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
     - add `enabledPlugins["ship@grimfeld"] = true`
     - add a `SessionStart` hook that runs the setup script in cloud sessions: append `{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ship-cloud-setup.sh\"", "timeout": 600}]}` to `hooks.SessionStart`. Skip it when a `SessionStart` hook's command already names `.claude/hooks/ship-cloud-setup.sh`, so a re-run adds no second one.
     - keep everything already there: every other key, and every other hook, `SessionStart` ones included
-  - `.claude/hooks/ship-cloud-setup.sh`: a copy of `${CLAUDE_SKILL_DIR}/scripts/cloud-setup.sh`, replacing any older copy. It does nothing outside a cloud session (`CLAUDE_CODE_REMOTE` not `true`) or without a Build environment section; in one, it pulls the Image, runs each Setup command, prints the ones that fail and exits 0, so the session starts and the builder's Check decides.
+  - `.claude/hooks/ship-cloud-setup.sh`: a copy of `${CLAUDE_SKILL_DIR}/scripts/cloud-setup.sh`, replacing any older copy. It does nothing outside a cloud session (`CLAUDE_CODE_REMOTE` not `true`) or without a Build environment section; in one, it pulls the Image, runs each Setup command, prints the ones that fail and exits 0, so the session starts and the builder's Check decides. Say plainly in the plan what the yes allows: at every cloud session start and resume, this hook runs the Build environment's Setup commands as shell, as root in cloud sessions.
   - One line in `CLAUDE.md` (or `AGENTS.md`): "How work ships: `docs/agents/shipping.md`."
 - **Repository settings**, applied after the PR merges:
   - Upgrade only: the upgrade steps.
