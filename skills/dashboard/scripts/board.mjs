@@ -268,6 +268,16 @@ export function designLink(body) {
   return link ? safeUrl(link[1], CLAUDE) : null;
 }
 
+// The specs a spec waits for: its Slicing section's "- **Depends on:** #<spec>[, #<spec>]" line, as
+// /ship:slice writes it (skills/slice/SKILL.md, "Write it down"), "none" when it waits for nothing.
+// → the spec numbers, in order; [] for "none", no such line, or a line that isn't one of those.
+export function dependsOn(body) {
+  const line = (section(body, /^##\s+Slicing\b/i) ?? []).find((l) => /^\s*[-*]\s+\*\*Depends on:\*\*/i.test(l));
+  const value = line?.replace(/^.*?\*\*Depends on:\*\*\s*/i, "").trim() ?? "";
+  if (!/^#\d+(\s*,\s*#\d+)*$/.test(value)) return [];
+  return value.split(",").map((n) => Number(n.trim().slice(1)));
+}
+
 // night-shift's morning comment on each spec it collected (skills/night-shift/SKILL.md, morning step 5):
 // "<!-- ship:morning-page -->" then "Reviewed on this morning's page: <url>". A new one is posted
 // every morning, so the newest is current. comments: issue_read get_comments items
@@ -518,14 +528,16 @@ const sortStages = (p) => {
 };
 
 // A spec item's notes: its builders' draft PRs as a count, in any stage ("2 draft PRs", linked when it is
-// one), its PR when that isn't one of them as "→ PR #n" while Building or In review, then the host the
-// shift builds it on, when the snapshot has it.
-function specNotes(project, issue, stage, prs, snapshot) {
+// one), its PR when that isn't one of them as "→ PR #n" while Building or In review, "waits for #n" for
+// each spec it depends on (dependsOn) that is still open (open: the open issues' numbers), then the host
+// the shift builds it on, when the snapshot has it.
+function specNotes(project, issue, stage, prs, snapshot, open) {
   const out = [];
   const drafts = draftPrs(project, issue.number, prs);
   if (drafts.length) out.push(stageNote(plural(drafts.length, "draft PR"), drafts.length === 1 ? prLink(project, drafts[0].number).url : null));
   const found = specPr(project, issue.number, prs);
   if (found && !drafts.some((p) => p.number === found.number) && (stage === "building" || stage === "inReview")) out.push(stageNote(`→ PR #${found.number}`, found.url));
+  for (const n of dependsOn(issue.body)) if (open.has(n)) out.push(stageNote(`waits for #${n}`, `https://github.com/${project}/issues/${n}`));
   const build = snapshot?.builds.find((b) => b.spec === issue.number && b.repo.toLowerCase() === project.toLowerCase());
   if (build) out.push(stageNote(build.host));
   return out;
@@ -551,15 +563,16 @@ export function pipeline(project, issues, prs, checks, now, snapshot = null) {
   const allPrs = prs ?? [];
   const snap = validSnapshot(snapshot);
   const item = (it, path) => ({ project, number: it.number, title: it.title, url: `https://github.com/${project}/${path}/${it.number}`, since: it.updated_at });
+  const isOpen = (issue) => String(issue.state).toUpperCase() === "OPEN";
+  const openIssues = new Set((issues ?? []).filter(isOpen).map((i) => i.number));
   for (const issue of issues ?? []) {
     const labels = names(issue.labels);
-    const open = String(issue.state).toUpperCase() === "OPEN";
-    if (!open) {
+    if (!isOpen(issue)) {
       if (isSpec(labels) && now - Date.parse(issue.updated_at) < LANDED_WINDOW) out.specs.landed.push({ ...item(issue, "issues"), notes: [] });
       continue;
     }
     const stage = SPEC_STAGE.find(([label]) => labels.includes(label))?.[1];
-    if (stage) out.specs[stage].push({ ...item(issue, "issues"), notes: specNotes(project, issue, stage, allPrs, snap) });
+    if (stage) out.specs[stage].push({ ...item(issue, "issues"), notes: specNotes(project, issue, stage, allPrs, snap, openIssues) });
     else if (labels.includes("design:ready")) out.designs.push({ ...item(issue, "issues"), notes: [] });
   }
   const openPrs = allPrs.filter(isOpenPr);

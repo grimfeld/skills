@@ -1589,3 +1589,38 @@ test("Review rows and PR stage items name the PR a stacked PR lands after", () =
   const closedBase = [{ ...prs[0], state: "closed" }, prs[1]];
   assert.equal(yourMove("acme/app", [], closedBase, {}, {}, NOW)[0].landsAfter, null, "its base PR closed: nothing to land after");
 });
+
+// ---- Dependency notes (#301 review): a spec's Slicing "Depends on" line, as /ship:slice writes it
+// (skills/slice/SKILL.md), and "waits for #n" on its stage item while #n is still open.
+
+import { dependsOn } from "./board.mjs";
+
+const sliced = (depends) => `## Problem\n\nX.\n\n<!-- slice:start -->\n## Slicing\n\n- **Estimate:** ~200 lines\n- **Decision:** one PR\n- **Depends on:** ${depends}\n<!-- slice:end -->\n`;
+
+test("dependsOn: none, one, several", () => {
+  assert.deepEqual(dependsOn(sliced("none")), []);
+  assert.deepEqual(dependsOn(sliced("None")), []);
+  assert.deepEqual(dependsOn(sliced("#12")), [12]);
+  assert.deepEqual(dependsOn(sliced("#12, #15")), [12, 15]);
+});
+
+test("dependsOn: a malformed line, no line, no Slicing section or no body gives none", () => {
+  for (const bad of ["the auth spec", "#12 or so", "12", "#", "#12,, #3", ""]) assert.deepEqual(dependsOn(sliced(bad)), [], bad);
+  assert.deepEqual(dependsOn(spec("None")), [], "a Slicing section without the line");
+  assert.deepEqual(dependsOn("- **Depends on:** #12"), [], "outside a Slicing section");
+  assert.deepEqual(dependsOn(undefined), []);
+});
+
+test("pipeline: a spec waiting on open specs notes each, linked in its repo; a closed or unlisted dependency gives no note", () => {
+  const issues = [
+    { ...issue(20, ["spec:ready"]), body: sliced("#12, #13, #14") },
+    issue(12, ["spec:building"]),
+    issue(13, ["spec:in-review"], { state: "CLOSED", updated: hoursAgo(3) }),
+    { ...issue(21, ["spec:ready"]), body: sliced("none") },
+  ];
+  const p = pipeline("acme/app", issues, [], {}, NOW);
+  assert.deepEqual(p.specs.ready.map((i) => [i.number, i.notes]), [
+    [20, [{ text: "waits for #12", url: "https://github.com/acme/app/issues/12" }]],
+    [21, []],
+  ]);
+});
