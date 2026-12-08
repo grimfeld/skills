@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-// The Mac runner: builds a shift's Mac queue on the owner's Mac (spec #307). Reached as
-// `day-shift.mjs mac-runner …` or directly.
+// The Mac runner: builds a shift's Mac queue on the owner's Mac (spec #307).
 //
-//   start --repo <owner/name> --shift night|day [--remote <url>] < builds.json
-//     Queues the builds (one record each, state "queued") and starts the detached runner
-//     for the repo unless one is already running, which then picks them up. Returns at
-//     once. Prints {dir, records: [<path>...], runner: {pid, log, started}}.
-//   run --repo <owner/name> [--remote <url>]
-//     The runner itself, in the foreground (what `start` spawns).
-//   records --repo <owner/name>
-//     Prints every record of the repo, oldest first, each with "alive": whether its pid runs.
+//   start --repo <owner/name> --shift night|day [--remote <url>] [--no-run] < builds.json
+//     Queues the builds (one record each) and returns at once. Prints {dir, records:
+//     [<path>...], ids: [<id>...], runner}. With --no-run the records are "held": no runner
+//     builds them until `launch` releases them (runner null), so the caller can post its
+//     dispatch comments first. Without it, start launches them itself.
+//   launch --repo <owner/name> --records <id,id...> [--remote <url>]
+//     Releases held records (state "queued") and starts the detached runner for the repo
+//     unless one is already running, which then picks them up. Prints {records, runner:
+//     {pid, log, started}}.
+//   run --repo <owner/name> [--for <id,id...>] [--remote <url>]
+//     The runner itself, in the foreground (what launch spawns). It builds the queued records
+//     it was started for (--for) and those released since it took the lock (less 10 minutes);
+//     any other queued record is a dead runner's leftover, and ends unbuilt with error
+//     "runner gone before start".
 //
 // builds.json is an array, in build order. Each entry is one headless session:
 //   {"specs": [303, 305]}                 a chain, built in order in one session and worktree
@@ -27,12 +32,14 @@
 // Each build runs `claude -p <builder prompt> --allowedTools <routines' tools> --permission-mode
 // dontAsk --session-id <uuid>` in its worktree, with night-shift's builder template filled and
 // host `mac`. At most "Mac builds at once" (the clone's default-branch shipping.md) run
-// together. `caffeinate -is -w <runner pid>` holds while any build runs. $SHIP_CLAUDE,
-// $SHIP_CAFFEINATE and $SHIP_GIT name stand-ins for the three commands.
+// together. `caffeinate -is -w <runner pid>` holds while any build runs. A build is not
+// sandboxed: it runs as the owner, so claude and git get only BUILDER_ENV's variables. A build
+// still running after $SHIP_MAC_BUILD_HOURS (default 5) is stopped, its record saying so.
+// $SHIP_CLAUDE and $SHIP_CAFFEINATE name stand-ins for those two commands.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +54,22 @@ export const BUILDER_ALLOWED_TOOLS = Object.freeze(["Bash", "Read", "Write", "Ed
 export const RECORD_VERSION = 1;
 const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/; // untrusted-input.md rule 4
-// The parent Claude session's own variables: a build is its own session, not a child of night-shift's.
-const PARENT_SESSION_VARS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT"];
+// A Mac build runs unsandboxed on the owner's Mac, as the owner, so it gets only the variables a
+// build needs, never the rest of the owner's environment (other services' keys, the parent Claude
+// session's own variables: a build is its own session). Exact names, then prefixes.
+export const BUILDER_ENV = Object.freeze([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ",
+  "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", // Claude's auth and its installed plugins
+  "GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", // GitHub: gh, and git over SSH
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+  "SHIP_BUILDER_MARKERS", // build-spec's builder guard
+]);
+export const BUILDER_ENV_PREFIXES = Object.freeze(["LC_", "ANTHROPIC_"]);
+
+export function builderEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k, v]) =>
+    v !== undefined && (BUILDER_ENV.includes(k) || BUILDER_ENV_PREFIXES.some((p) => k.startsWith(p)))));
+}
 
 function checkRepo(repo) {
   if (typeof repo !== "string" || !REPO.test(repo) || repo.includes("..")) throw new Error(`not a repo (owner/name): ${repo}`);
@@ -105,35 +126,76 @@ export function fillBuilderPrompt(template, { repo, build, host = "mac" }) {
   return out;
 }
 
+// How long one build may run before the runner stops it: $SHIP_MAC_BUILD_HOURS, else 5 hours,
+// a cloud session's own limit. A stuck builder would otherwise hold a slot, and the Mac awake, for good.
+export const DEFAULT_BUILD_HOURS = 5;
+export function buildTimeLimitMs(env = process.env) {
+  const raw = env.SHIP_MAC_BUILD_HOURS;
+  if (raw === undefined || raw === "") return DEFAULT_BUILD_HOURS * 3600_000;
+  const hours = Number(raw);
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error(`SHIP_MAC_BUILD_HOURS must be a number of hours above 0, not ${raw}`);
+  return Math.round(hours * 3600_000);
+}
+const KILL_GRACE_MS = 30_000;
+const LAUNCH_GRACE_MS = 10 * 60_000;
+
 export const claudeArgs = (prompt, session) =>
   ["-p", prompt, "--allowedTools", BUILDER_ALLOWED_TOOLS.join(","), "--permission-mode", "dontAsk", "--session-id", session];
 
 // --- records
 
+// Logs hold a build's whole output and the clone its code: folders 0700, files 0600, so no other
+// user of the Mac reads them. An existing folder is narrowed too.
+const PRIVATE_DIR = 0o700;
+const PRIVATE_FILE = 0o600;
+function privateDir(dir, home) {
+  for (const d of home ? [home, dir] : [dir]) {
+    mkdirSync(d, { recursive: true, mode: PRIVATE_DIR });
+    chmodSync(d, PRIVATE_DIR);
+  }
+}
+
 function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: PRIVATE_FILE });
   renameSync(tmp, file);
+}
+
+// A new file, never an existing one (wx): null when the name is taken.
+function createFile(file, text) {
+  let fd;
+  try {
+    fd = openSync(file, "wx", PRIVATE_FILE);
+  } catch (e) {
+    if (e.code === "EEXIST") return null;
+    throw e;
+  }
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+  return file;
 }
 
 const stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
-export function queueBuilds(repo, shift, builds, { env = process.env, now = new Date() } = {}) {
+export function queueBuilds(repo, shift, builds, { env = process.env, now = new Date(), hold = false } = {}) {
   if (shift !== "night" && shift !== "day") throw new Error(`--shift must be night or day, not ${shift}`);
   const dirs = shipDirs(repo, env);
   const normal = normalizeBuilds(builds);
-  mkdirSync(dirs.builds, { recursive: true });
+  privateDir(dirs.builds, dirs.home);
   return normal.map((build, seq) => {
-    const id = [stamp(now), seq, ...build.specs, ...build.bugs.map((b) => b.number)].join("-");
-    const record = {
-      version: RECORD_VERSION, id, repo, shift, host: "mac", ...build, seq,
-      state: "queued", queued_at: now.toISOString(), started_at: null, ended_at: null,
-      pid: null, runner_pid: null, session: null, log: join(dirs.builds, `${id}.log`), worktree: null,
-      exit_code: null, signal: null, error: null,
-    };
-    const file = join(dirs.builds, `${id}.json`);
-    writeJson(file, record);
-    return file;
+    const base = [stamp(now), seq, ...build.specs, ...build.bugs.map((b) => b.number)].join("-");
+    // Two starts in the same second: the later record takes a suffix, never the earlier one's file.
+    for (let n = 0; ; n++) {
+      const id = n ? `${base}-${n}` : base;
+      const record = {
+        version: RECORD_VERSION, id, repo, shift, host: "mac", ...build, seq,
+        state: "queued", queued_at: now.toISOString(), started_at: null, ended_at: null,
+        pid: null, runner_pid: null, session: null, log: join(dirs.builds, `${id}.log`), worktree: null,
+        exit_code: null, signal: null, error: null,
+      };
+      if (hold) record.state = "held";
+      const file = createFile(join(dirs.builds, `${id}.json`), JSON.stringify(record, null, 2) + "\n");
+      if (file) return file;
+    }
   });
 }
 
@@ -177,7 +239,7 @@ function lockRunner(dirs) {
   const lock = join(dirs.builds, "runner.lock");
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const fd = openSync(lock, "wx");
+      const fd = openSync(lock, "wx", PRIVATE_FILE);
       writeFileSync(fd, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }) + "\n");
       closeSync(fd);
       return true;
@@ -190,7 +252,7 @@ function lockRunner(dirs) {
   return false;
 }
 
-function runnerPid(dirs) {
+export function runnerPid(dirs) {
   try { return JSON.parse(readFileSync(join(dirs.builds, "runner.lock"), "utf8")).pid ?? null; } catch { return null; }
 }
 
@@ -198,21 +260,35 @@ function unlock(dirs) {
   if (runnerPid(dirs) === process.pid) try { unlinkSync(join(dirs.builds, "runner.lock")); } catch { /* gone */ }
 }
 
-// Runs the repo's queued builds to the end. Resolves with {built} or {skipped}.
+// Runs the repo's queued builds to the end. Resolves with {ran} (builds started and ended,
+// whatever their outcome) or {skipped}.
 export async function runQueue(repo, opts = {}) {
   const env = opts.env ?? process.env;
   const dirs = shipDirs(repo, env);
-  const gitBin = opts.git ?? env.SHIP_GIT ?? "git";
+  const gitBin = "git";
   const claudeBin = opts.claude ?? env.SHIP_CLAUDE ?? "claude";
   const caffeinateBin = opts.caffeinate ?? env.SHIP_CAFFEINATE ?? "caffeinate";
   const template = opts.template ?? readFileSync(TEMPLATE, "utf8");
   const log = opts.log ?? ((line) => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
-  const childEnv = { ...(opts.childEnv ?? process.env) };
-  for (const k of PARENT_SESSION_VARS) delete childEnv[k];
+  const childEnv = builderEnv(opts.childEnv ?? process.env);
   const remote = opts.remote ?? `https://github.com/${repo}.git`;
+  let timeLimitMs = opts.timeLimitMs;
+  if (timeLimitMs === undefined) {
+    try { timeLimitMs = buildTimeLimitMs(env); } catch (e) {
+      timeLimitMs = DEFAULT_BUILD_HOURS * 3600_000;
+      log(`${e.message}; using ${DEFAULT_BUILD_HOURS} h`);
+    }
+  }
 
-  mkdirSync(dirs.builds, { recursive: true });
+  privateDir(dirs.builds, dirs.home);
   if (!lockRunner(dirs)) return { skipped: "another runner is building this repo" };
+  // Its own: the records it was started for, and those released since it first took the lock
+  // (a later lock, after handing it back, keeps this time), less a few minutes for a launch
+  // whose own runner lost the lock to this one. Any other queued record waited for a runner
+  // that died before starting it: the morning reads it as crashed, so it never runs.
+  const since = Date.now() - LAUNCH_GRACE_MS;
+  const startedFor = new Set(opts.for ?? []);
+  const own = (r) => startedFor.has(r.id) || Date.parse(r.released_at ?? r.queued_at) >= since;
 
   const git = (args, cwd) => {
     const r = spawnSync(gitBin, args, { cwd, encoding: "utf8", env: childEnv });
@@ -227,7 +303,7 @@ export async function runQueue(repo, opts = {}) {
   let atOnce = 1;
   let awake = null;
   const running = new Map();
-  let built = 0;
+  let ran = 0;
   // caffeinate -w also lets go if this runner dies.
   const keepAwake = () => {
     if (awake) return;
@@ -241,9 +317,10 @@ export async function runQueue(repo, opts = {}) {
   try {
     if (existsSync(join(dirs.clone, ".git"))) fetch();
     else {
-      mkdirSync(dirname(dirs.clone), { recursive: true });
+      privateDir(dirname(dirs.clone));
       git(["clone", "--quiet", "--", remote, dirs.clone]);
     }
+    chmodSync(dirs.clone, PRIVATE_DIR);
     try {
       atOnce = parseBuildEnvironment(git(["show", "origin/HEAD:docs/agents/shipping.md"], dirs.clone)).macBuildsAtOnce;
     } catch (e) {
@@ -262,21 +339,35 @@ export async function runQueue(repo, opts = {}) {
       try {
         updateRecord(dirs, record.id, { state: "running", runner_pid: process.pid, session, worktree, started_at: new Date().toISOString() });
         try { fetch(); } catch (e) { log(`${e.message}; building from the last fetch`); }
-        mkdirSync(dirs.worktrees, { recursive: true });
+        privateDir(dirs.worktrees);
         git(["worktree", "prune"], dirs.clone);
         git(["worktree", "add", "--detach", "--quiet", worktree, "origin/HEAD"], dirs.clone);
         const prompt = fillBuilderPrompt(template, { repo, build: record });
-        fd = openSync(record.log, "a");
+        fd = openSync(record.log, "a", PRIVATE_FILE);
         keepAwake();
-        const child = spawn(claudeBin, claudeArgs(prompt, session), { cwd: worktree, stdio: ["ignore", fd, fd], env: childEnv });
+        // Its own process group, so the time limit stops claude and whatever it started.
+        const child = spawn(claudeBin, claudeArgs(prompt, session), { cwd: worktree, stdio: ["ignore", fd, fd], env: childEnv, detached: true });
         closeSync(fd);
         fd = undefined;
         let failed = null;
+        let timedOut = false;
+        let killer = null;
+        const stop = (signal) => {
+          try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
+        };
+        const limit = child.pid ? setTimeout(() => {
+          timedOut = true;
+          log(`${record.id}: time limit (${timeLimitMs / 3600_000} h) reached; stopping it`);
+          stop("SIGTERM");
+          killer = setTimeout(() => stop("SIGKILL"), KILL_GRACE_MS);
+        }, timeLimitMs) : null;
         child.on("error", (e) => { failed = e; });
         child.on("close", (code, signal) => {
+          clearTimeout(limit);
+          clearTimeout(killer);
           if (failed) return end({ error: `${claudeBin}: ${failed.code ?? failed.message}` });
           if (code === 0) try { git(["worktree", "remove", "--force", worktree], dirs.clone); } catch (e) { log(e.message); }
-          end({ exit_code: code, signal });
+          end({ exit_code: code, signal, error: timedOut ? `stopped at the time limit (${timeLimitMs / 3600_000} h)` : null });
         });
         if (child.pid) updateRecord(dirs, record.id, { pid: child.pid });
         log(`started ${record.id} (pid ${child.pid ?? "none"})`);
@@ -287,11 +378,18 @@ export async function runQueue(repo, opts = {}) {
       }
     });
 
+    const queuedNow = () => readRecords(repo, env).filter((r) => {
+      if (r.state !== "queued" || running.has(r.id)) return false;
+      if (own(r)) return true;
+      updateRecord(dirs, r.id, { state: "ended", ended_at: new Date().toISOString(), error: "runner gone before start" });
+      log(`${r.id}: queued before this runner, by one gone before starting it; ended unbuilt`);
+      return false;
+    });
     for (;;) {
-      const queued = readRecords(repo, env).filter((r) => r.state === "queued" && !running.has(r.id));
+      const queued = queuedNow();
       while (running.size < atOnce && queued.length) {
         const record = queued.shift();
-        const done = startBuild(record).then(() => { running.delete(record.id); built++; });
+        const done = startBuild(record).then(() => { running.delete(record.id); ran++; });
         running.set(record.id, done);
       }
       if (running.size) {
@@ -302,40 +400,60 @@ export async function runQueue(repo, opts = {}) {
       // build queued meanwhile is either seen here or starts a runner of its own.
       release();
       unlock(dirs);
-      if (!readRecords(repo, env).some((r) => r.state === "queued") || !lockRunner(dirs)) break;
+      if (!readRecords(repo, env).some((r) => r.state === "queued" && own(r)) || !lockRunner(dirs)) break;
     }
   } finally {
     release();
     unlock(dirs);
   }
-  log(`runner ${process.pid} done: ${built} built`);
-  return { built };
+  log(`runner ${process.pid} done: ${ran} ran`);
+  return { ran };
 }
 
-// --- start: queue, then the detached runner
+// --- start: queue; launch: release, then the detached runner
 
-export function start(repo, shift, builds, { env = process.env, remote } = {}) {
+const RECORD_ID = /^[0-9]{8}T[0-9]{6}Z(-[0-9]+)+$/;
+
+export function start(repo, shift, builds, { env = process.env, remote, run = true } = {}) {
   const dirs = shipDirs(repo, env);
-  const records = queueBuilds(repo, shift, builds, { env });
+  const records = queueBuilds(repo, shift, builds, { env, hold: true });
+  const ids = records.map((f) => JSON.parse(readFileSync(f, "utf8")).id);
+  const runner = run ? launch(repo, ids, { env, remote }).runner : null;
+  return { dir: dirs.builds, records, ids, runner };
+}
+
+export function launch(repo, ids, { env = process.env, remote } = {}) {
+  const dirs = shipDirs(repo, env);
+  if (!Array.isArray(ids) || !ids.length) throw new Error("launch needs --records <id,id...>");
+  for (const id of ids) {
+    if (typeof id !== "string" || !RECORD_ID.test(id)) throw new Error(`not a record id: ${id}`);
+    if (!existsSync(recordFile(dirs, id))) throw new Error(`no record ${id} for ${repo}`);
+    if (JSON.parse(readFileSync(recordFile(dirs, id), "utf8")).state !== "held") throw new Error(`record ${id} is not held`);
+  }
+  const released_at = new Date().toISOString();
+  const records = ids.map((id) => { updateRecord(dirs, id, { state: "queued", released_at }); return recordFile(dirs, id); });
   const live = runnerPid(dirs);
   const runnerLog = join(dirs.builds, "runner.log");
-  if (pidAlive(live)) return { dir: dirs.builds, records, runner: { pid: live, log: runnerLog, started: false } };
-  const fd = openSync(runnerLog, "a");
-  const args = [fileURLToPath(import.meta.url), "run", "--repo", repo, ...(remote ? ["--remote", remote] : [])];
+  if (pidAlive(live)) return { records, runner: { pid: live, log: runnerLog, started: false } };
+  const fd = openSync(runnerLog, "a", PRIVATE_FILE);
+  const args = [fileURLToPath(import.meta.url), "run", "--repo", repo, "--for", ids.join(","), ...(remote ? ["--remote", remote] : [])];
   const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], env });
   closeSync(fd);
   child.unref();
-  return { dir: dirs.builds, records, runner: { pid: child.pid, log: runnerLog, started: true } };
+  return { records, runner: { pid: child.pid, log: runnerLog, started: true } };
 }
 
+const FLAGS = new Set(["no-run"]);
 function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     if (!argv[i].startsWith("--")) throw new Error(`unexpected argument: ${argv[i]}`);
-    opts[argv[i].slice(2)] = argv[++i];
+    const name = argv[i].slice(2);
+    opts[name] = FLAGS.has(name) ? true : argv[++i];
   }
   return opts;
 }
+const list = (v) => String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 
 export async function main(argv) {
   const [cmd, ...rest] = argv;
@@ -343,13 +461,13 @@ export async function main(argv) {
   const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
   switch (cmd) {
     case "start":
-      return print(start(opts.repo, opts.shift, JSON.parse(readFileSync(0, "utf8")), { remote: opts.remote }));
+      return print(start(opts.repo, opts.shift, JSON.parse(readFileSync(0, "utf8")), { remote: opts.remote, run: !opts["no-run"] }));
+    case "launch":
+      return print(launch(opts.repo, list(opts.records), { remote: opts.remote }));
     case "run":
-      return print(await runQueue(checkRepo(opts.repo), { remote: opts.remote }));
-    case "records":
-      return print(readRecords(opts.repo).map((r) => ({ ...r, alive: pidAlive(r.pid) })));
+      return print(await runQueue(checkRepo(opts.repo), { remote: opts.remote, for: list(opts.for) }));
     default:
-      throw new Error("usage: mac-runner.mjs start|run|records --repo <owner/name> …");
+      throw new Error("usage: mac-runner.mjs start|launch|run --repo <owner/name> …");
   }
 }
 

@@ -7,7 +7,7 @@ argument-hint: "[#<spec> ...]  (named specs skip the proposal and build whatever
 
 # Day shift
 
-You run locally, in the user's own session, while they work. Each run is one **pass**: check the night shift isn't building, report the day builds that finished, dispatch what's queued, propose new small specs, and dispatch the ones the user approves. `/loop /ship:day-shift` (self-paced) repeats it; stopping the loop or closing the session pauses the day shift. Builds already dispatched finish in the cloud, and their reports wait for the next pass.
+You run locally, in the user's own session, while they work. Each run is one **pass**: check the night shift isn't building, report the day builds that finished, dispatch what's queued, propose new small specs, and dispatch the ones the user approves. `/loop /ship:day-shift` (self-paced) repeats it; stopping the loop or closing the session pauses the day shift. Builds already dispatched finish in the cloud (or on the Mac), and their reports wait for the next pass.
 
 Builds run unattended in the night shift's builder routines, with the same builder prompt and `/ship:build-spec … unattended`; for a spec that builds on the Mac (its project's **Builds** is `mac`, its last cloud build failed on the environment, or a Mac only check is in scope: step 4), on the owner's Mac instead, through the night shift's Mac runner (step 5). Big features stay with the night shift.
 
@@ -25,7 +25,7 @@ Before each pass, read `docs/agents/shipping.md` and `docs/agents/issue-tracker.
 - `thresholds < shipping.md`: the limits from `shipping.md`'s `Day shift: ≤<lines> lines, <k> behaviour(s)` and `Day shift builders: <n>` lines (defaults: ≤200 lines, 1 behaviour; 2 builders). Name any `warnings` it prints to the user once per session.
 - `classify --shipping <shipping.md> --declined .scratch/day-shift/declined.json < specs.json`: `small` (to propose), `tonight` (left for tonight), `dispatched` (a dispatch under an hour old) and `declined` (said no to today). A sliced spec is judged from slice's Estimate (its upper bound), an unsliced one from spec-me's Size section saying one small PR.
 - `builds < specs.json`: the builds a new session takes over (see "A pass"), each with its `host` (`mac`: a Mac build, followed by its record).
-- `exclusion --side day < specs.json`: `{blocked, reason, specs}`. A night build queued on the Mac (a `spec:ready` spec whose latest `night-shift` comment is a night dispatch with `"host":"mac"`) blocks like one `spec:building`; `classify` likewise counts a Mac dispatch as `dispatched`, however old, until a status follows it. "Today's evening run has dispatched" means a night dispatch since 06:00 local time: an evening run that slipped past midnight belongs to last night, and its builds block only while they're `spec:building`.
+- `exclusion --side day < specs.json`: `{blocked, reason, specs, mac}`, `mac` being those of `specs` that block only as queued on the Mac. A night build queued on the Mac (a `spec:ready` spec whose latest `night-shift` comment is a night dispatch with `"host":"mac"`) blocks like one `spec:building`; `classify` likewise counts a Mac dispatch as `dispatched`, however old, until a status follows it. "Today's evening run has dispatched" means a night dispatch since 06:00 local time: an evening run that slipped past midnight belongs to last night, and its builds block only while they're `spec:building`.
 - `host --shipping <shipping.md> --mac-only "<n>,…" < specs.json`: each spec's `host` (`cloud` or `mac`) and `reason`. `mac` when the Build environment's **Builds** is `mac`, when the spec's last status comment is an `environment` failure in the cloud (a comment without `host` is a cloud one), or when the spec is one of `--mac-only`, the specs you judged a Mac only check in scope for (step 4); `cloud` otherwise, and with no Build environment section. Before those, a spec whose last status is an environment failure on the Mac (after one in the cloud, or alone) gets `"rule": "stuck"` and no host: it is never dispatched again (step 4).
 - `stuck-comment --spec <n> < specs.json`: that stuck spec's Stuck comment, naming each command that failed, built from the environment comments' untrusted reasons by a serializer.
 - `mac-builds --repo <owner/name> --since <iso> < issues.json`: run on the Mac, what became of each Mac build queued since `<iso>`, from its build record, whether its process still runs, and the `night-shift` comments in `issues.json` (`[{number, comments}]`, as `specs.json`): `state` `running`, `queued`, `reported` or `crashed`, per spec in `targets`, and for a crashed build `tail`, its log's last lines, scrubbed.
@@ -40,6 +40,10 @@ Keep, for the session, the list of **its builds** (spec, PR once there is one, h
 ### 1. Night shift
 
 Write `.scratch/day-shift/specs.json` from the `spec:building` issues and every spec issue updated since local midnight (`search/issues` with `is:issue label:spec:* updated:>=<date>`, or each `spec:*` label's listing), then run `exclusion --side day`.
+
+Blocked only by night Mac dispatches (every spec in `specs` is in `mac`): those builds may have crashed before starting, and only their records on the Mac tell.
+- **On the Mac** (`uname -s` prints `Darwin`): run `mac-builds --repo <owner/name> --since <their earliest dispatch, ISO>` with those specs' issues written to `.scratch/day-shift/mac-issues.json`, as step 2's Mac builds say. A `crashed` one doesn't block: label it `spec:stuck` and post its stuck comment as the morning does (`/ship:night-shift`'s Morning, Crashed and Mac builds bullets, read from `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md`, with the files under `.scratch/day-shift/`), then write `specs.json` again and run `exclusion` again. `running`, `queued` or `reported` ones still block.
+- **Not on the Mac:** name them, "queued on the Mac by the night shift (#…): run `/ship:night-shift morning` on your Mac to read their records", and stay blocked.
 
 Blocked: print "Night shift is building (#…); not dispatching" (or "Tonight's evening run has dispatched (#…); not dispatching") with the next wake time. Report your own builds (step 2) and skip steps 3–5.
 
@@ -89,7 +93,7 @@ Count the builders in flight: its builds still `spec:building`, one per session 
 
 **Otherwise:** list the open `spec:ready` issues into `specs.json` and run `classify`.
 - **Nothing to do:** no `small` spec: print "No small spec ready; N left for tonight (#…)" with the next wake time.
-- **Proposal:** one row per `small` spec (number, title, estimate, host and its reason, as **The host** below gives them), then the `tonight` specs as one compact line, "Left for tonight: #… (N)", however many. Then ask, with `AskUserQuestion` (up to four specs per call), for each `small` spec: yes on its host, yes on the other host, or no. Dispatch nothing without a yes.
+- **Proposal:** one row per `small` spec (number, title, estimate, host and its reason, as **The host** below gives them; with any `mac` row, one line: "Mac builds aren't sandboxed: they run as you on this Mac, with your credentials (GitHub, Claude)"), then the `tonight` specs as one compact line, "Left for tonight: #… (N)", however many. Then ask, with `AskUserQuestion` (up to four specs per call), for each `small` spec: yes on its host, yes on the other host, or no. Dispatch nothing without a yes.
   - A no: `declined add <n>`. It isn't proposed again today, and is tomorrow.
   - A yes: approved, on the host the user picked (the other host's reason is "set by you").
 
@@ -108,14 +112,14 @@ Count the builders in flight: its builds still `spec:building`, one per session 
 
 **The host** is each queued spec's (step 4). A `cloud` one is dispatched on the builder pool, below. A `mac` one goes to the Mac:
 - **Not on a Mac** (`uname -s` isn't `Darwin`): dispatch nothing to the Mac. Say "#<n> builds on the Mac (<reason>), but this session isn't on your Mac: run `/ship:day-shift` there", and keep those specs queued, `spec:ready`.
-- **On the Mac:** dispatch as the night shift's Mac runner step (step 4a) does, reading `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md` for it, with `.scratch/day-shift/mac-queue.json` holding this pass's entries and `--shift day`. Only one runner runs per repository: when an earlier pass's runner is still going, `start` adds the new records to its queue and returns `"started": false`, so a second pass never starts a second runner. Comment on each spec with its record, and add it to its builds:
+- **On the Mac:** dispatch as the night shift's Mac runner step (step 4a) does, reading `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md` for it, with `.scratch/day-shift/mac-queue.json` holding this pass's entries and `--shift day`. Queue with `start --no-run`, comment, then `launch`, in that order. Only one runner runs per repository: when an earlier pass's runner is still going, `launch` adds the new records to its queue and returns `"started": false`, so a second pass never starts a second runner. Comment on each spec with its record, and add it to its builds:
 
   ```
   <!-- night-shift {"status":"dispatched","shift":"day","host":"mac","record":{"id":"<id>","log":"~/.ship/builds/<owner>-<repo>/<id>.log"}} -->
   night-shift: building now (day shift) on the Mac (record <id>).
   ```
 
-  A failed `start` is a failed dispatch (below).
+  A failed `start` is a failed dispatch (below). A failed `launch` leaves the specs commented but unbuilt: say so; the next pass's `mac-builds` reads their held records as crashed.
 
 Dispatch on the night shift's builder pool, as `/ship:night-shift`'s Builder routines step (step 4) does, reading `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md` for it:
 - **The environment** is `shipping.md`'s "Cloud environment" line. With none, ask which of the user's cloud environments the builds run in, as the night plan does, once per session.

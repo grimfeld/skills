@@ -256,13 +256,13 @@ const since = "2026-11-24T06:00:00Z";
 
 test("exclusion: a day build blocks the night", () => {
   const specs = [spec(40, ["spec:building"], "", [dispatch("day", "2026-11-24T10:00:00Z")])];
-  assert.deepEqual(exclusion(specs, "night"), { blocked: true, reason: "day shift is building", specs: [40] });
+  assert.deepEqual(exclusion(specs, "night"), { blocked: true, reason: "day shift is building", specs: [40], mac: [] });
   assert.equal(exclusion(specs, "day", { since }).blocked, false);
 });
 
 test("exclusion: a night build blocks the day", () => {
   const specs = [spec(41, ["spec:building"], "", [dispatch("night", "2026-11-23T22:00:00Z")])];
-  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "night shift is building", specs: [41] });
+  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "night shift is building", specs: [41], mac: [] });
   assert.equal(exclusion(specs, "night").blocked, false);
 });
 
@@ -289,7 +289,7 @@ test("exclusion: a stale spec:stuck spec blocks neither shift", () => {
 
 test("exclusion: tonight's evening run having dispatched blocks the day, even once its builds are done", () => {
   const specs = [spec(46, ["spec:in-review"], "", [dispatch("night", "2026-11-24T19:30:00Z")])];
-  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "tonight's evening run has dispatched", specs: [46] });
+  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "tonight's evening run has dispatched", specs: [46], mac: [] });
   const yesterday = [spec(47, ["spec:in-review"], "", [dispatch("night", "2026-11-23T22:00:00Z")])];
   assert.equal(exclusion(yesterday, "day", { since }).blocked, false);
 });
@@ -400,10 +400,10 @@ test("classify: a cloud dispatch over an hour old still stops counting", () => {
 test("exclusion: a night build still queued on the Mac blocks the day, and a day one the night", () => {
   const since = "2026-12-09T06:00:00Z";
   const night = [spec(53, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z")])];
-  assert.deepEqual(exclusion(night, "day", { since }), { blocked: true, reason: "night shift is building", specs: [53] });
+  assert.deepEqual(exclusion(night, "day", { since }), { blocked: true, reason: "night shift is building", specs: [53], mac: [53] });
   assert.equal(exclusion(night, "night").blocked, false);
   const day = [spec(54, ["spec:ready"], "", [macDispatch("day", "2026-12-09T10:00:00Z")])];
-  assert.deepEqual(exclusion(day, "night"), { blocked: true, reason: "day shift is building", specs: [54] });
+  assert.deepEqual(exclusion(day, "night"), { blocked: true, reason: "day shift is building", specs: [54], mac: [54] });
 });
 
 test("exclusion: a Mac build that reported, or a stuck one, blocks nothing", () => {
@@ -412,6 +412,17 @@ test("exclusion: a Mac build that reported, or a stuck one, blocks nothing", () 
   assert.equal(exclusion(reported, "day", { since }).blocked, false);
   const stuck = [spec(56, ["spec:stuck"], "", [macDispatch("night", "2026-12-08T22:00:00Z")])];
   assert.equal(exclusion(stuck, "day", { since }).blocked, false);
+});
+
+test("exclusion: mac names the specs that block only as queued on the Mac, so a pass on the Mac can read their records", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const queued = spec(60, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z")]);
+  const building = spec(61, ["spec:building"], "", [macDispatch("night", "2026-12-08T22:00:00Z")]);
+  assert.deepEqual(exclusion([queued], "day", { since }).mac, [60]);
+  assert.deepEqual(exclusion([queued, building], "day", { since }), { blocked: true, reason: "night shift is building", specs: [60, 61], mac: [60] });
+  // Once its crash is labelled spec:stuck with a stuck comment, it blocks no more.
+  const stuck = spec(60, ["spec:stuck"], "", [...queued.comments, status("2026-12-09T08:00:00Z")]);
+  assert.deepEqual(exclusion([stuck], "day", { since }), { blocked: false, reason: "", specs: [], mac: [] });
 });
 
 // --- Mac build records
@@ -507,6 +518,32 @@ test("mac builds: a record marked running before its claude started runs while i
   const r = record({ pid: null });
   assert.equal(only(macBuildStates([r], [issue(303)], [4200])).state, "running");
   assert.equal(only(macBuildStates([r], [issue(303)], [])).state, "crashed");
+});
+
+test("mac builds: a queued record a later runner ended unbuilt is crashed, never started", () => {
+  const r = record({ state: "ended", started_at: null, pid: null, runner_pid: null, ended_at: "2026-12-10T20:00:00Z", error: "runner gone before start" });
+  const b = only(macBuildStates([r], [issue(303)], [4242, 4200], { runner: 4200 }));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.started, false);
+  assert.equal(b.error, "runner gone before start");
+});
+
+test("mac builds: a held record (queued, never launched) is crashed, never started", () => {
+  const held = record({ state: "held", started_at: null, pid: null, runner_pid: null });
+  const b = only(macBuildStates([held], [issue(303)], [4200], { runner: 4200 }));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.started, false);
+});
+
+test("mac builds: comments as the morning reads them (body, created_at, author_association) keep their reports", () => {
+  const morning = (c) => ({ body: c.body, created_at: c.created_at, author_association: c.author_association });
+  const b = only(macBuildStates([record()], [issue(303, [morning(report("ready", "2026-12-09T01:00:00Z"))])], []));
+  assert.equal(b.state, "reported");
+  // The morning's projected read keeps author_association: without it, every report would be dropped.
+  const skill = readFileSync(join(dirname(script), "../../night-shift/SKILL.md"), "utf8");
+  const read = skill.match(/issues\/<n>\/comments --jq '[^']*'/g) ?? [];
+  assert.ok(read.length > 0, "the morning's comment read");
+  for (const jq of read) assert.match(jq, /\{body, created_at, author_association\}/);
 });
 
 test("mac builds: --since drops older records; a missing issue reads as no report", () => {

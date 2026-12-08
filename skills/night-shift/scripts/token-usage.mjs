@@ -36,7 +36,8 @@
 //     newest `dispatched` night-shift comment's ("mac:<record id>" for a Mac one); tokens (and session_shared) come
 //     from the newest night-shift comment after it whose JSON has "tokens",
 //     passed through as written; none gives null. A spec whose newest night-shift
-//     comment since dispatched isn't ready, stuck or environment also gets
+//     comment since dispatched isn't a report (ready, stuck, environment or no-feedback,
+//     day-shift.mjs's REPORT_STATUSES) also gets
 //     "status": "building": no report yet. Comments can't tell a running
 //     session from one that crashed or stopped; the morning step decides that.
 //
@@ -54,6 +55,7 @@ import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { REPORT_STATUSES } from "../../day-shift/scripts/day-shift.mjs";
 
 const FIELDS = ["in", "out", "cache_read", "cache_write_5m", "cache_write_1h"];
 
@@ -310,8 +312,8 @@ function nightShiftNotes(n, opts) {
     .sort((a, b) => String(a.c.created_at).localeCompare(String(b.c.created_at)) || (a.c.id ?? 0) - (b.c.id ?? 0));
 }
 
-// The statuses that end a build: anything else after a dispatch is still building.
-const REPORTS = new Set(["ready", "stuck", "environment"]);
+// The statuses that end a build, one list with day-shift's: anything else after a dispatch is still building.
+const REPORTS = new Set(REPORT_STATUSES);
 
 // A cloud dispatch names its session; a Mac one ("host":"mac") names the runner's
 // record instead, one record per headless session, so it stands in as "mac:<id>".
