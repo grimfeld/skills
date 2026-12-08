@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
 import { isClaudeUsageLimit } from "./log.mjs";
-import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, gatherMac, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS } from "./supervise.mjs";
+import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, gatherMac, macRecordIds, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 const NOW = new Date("2026-12-08T12:00:00Z");
@@ -317,6 +317,13 @@ test("supervise: gatherMac reads each record's process, its output's age (log or
   assert.equal(got[other].state, "running");
   assert.equal(got[other].activityAt, ago(2));
   assert.equal(got.missing, undefined);
+});
+
+test("supervise: the pass reads only the Mac records of builds in flight, from their dispatches", () => {
+  const input = { repos: [{ repo: "acme/app", issues: [issue(1, ["spec:building"], [macDispatch(30, "r1")]), issue(2, ["spec:building"], [cloudDispatch(30)])], stuck: [issue(3, ["spec:stuck"], [macDispatch(90, "r3")])] }, { repo: "acme/web", issues: [issue(9, ["spec:ready"], [])] }] };
+  const lines = [JSON.stringify({ at: ago(5), event: "dispatched", repo: "acme/web", number: 9, host: "mac", record: { id: "r9", log: "~/l" } })];
+  assert.deepEqual(macRecordIds(input, lines), { "acme/app": ["r1", "r3"], "acme/web": ["r9"] });
+  assert.deepEqual(gatherMac("acme/app", [], { env: { HOME: mkdtempSync(join(tmpdir(), "shift-sup-")), SHIP_HOME: mkdtempSync(join(tmpdir(), "shift-sup-")) }, now: NOW }), {});
 });
 
 // --- the command line

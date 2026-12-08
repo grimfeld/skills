@@ -38,7 +38,7 @@ import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
 import { appendLog, readLog } from "./log.mjs";
 import { stuckCause } from "./notify.mjs";
-import { RECOVERY_VERBS, classifyBuilds, gatherMac, oneLine } from "./supervise.mjs";
+import { RECOVERY_VERBS, classifyBuilds, gatherPassMac, oneLine } from "./supervise.mjs";
 
 export const MAX_RECOVERIES = 2;
 // Usage-limit recoveries don't count toward MAX_RECOVERIES, but a build stopped at the limit this
@@ -382,7 +382,7 @@ export function main(argv, { slots = () => ({ free: 0, limitReset: null }), hold
       const lines = readLog(shiftDirs());
       const repos = (input?.repos ?? []).filter((r) => isRepo(r?.repo));
       const { free, limitReset } = slots({ repos }, lines, now);
-      const mac = Object.fromEntries(repos.map((r) => [r.repo, gatherMac(r.repo, null, { now })]));
+      const mac = gatherPassMac(input, lines, now);
       const opts = { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {}, free, limitReset };
       const deps = {};
       for (const d of dependencyReads(input, opts)) (deps[d.repo] ??= {})[d.number] = readDependency(d.repo, d.number);

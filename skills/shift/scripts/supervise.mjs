@@ -334,29 +334,35 @@ function tail(file, bytes = 8192) {
 const mtime = (file) => { try { return statSync(file).mtime.toISOString(); } catch { return null; } };
 
 // The session's transcript, which grows with every turn (a `claude -p` build writes its log only
-// when it ends): ~/.claude/projects/<its folder>/<session>.jsonl.
-function transcriptTime(session, env) {
-  if (typeof session !== "string" || !/^[A-Za-z0-9-]+$/.test(session)) return null;
+// when it ends): ~/.claude/projects/<its folder>/<session>.jsonl. projects: those folders, listed
+// once per pass (projectDirs).
+function projectDirs(env) {
   const projects = join(env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"), "projects");
-  let dirs = [];
-  try { dirs = readdirSync(projects); } catch { return null; }
-  return dirs.map((d) => mtime(join(projects, d, `${session}.jsonl`))).filter(Boolean).sort().at(-1) ?? null;
+  try { return readdirSync(projects).map((d) => join(projects, d)); } catch { return []; }
+}
+function transcriptTime(session, projects) {
+  if (typeof session !== "string" || !/^[A-Za-z0-9-]+$/.test(session)) return null;
+  return projects.map((d) => mtime(join(d, `${session}.jsonl`))).filter(Boolean).sort().at(-1) ?? null;
 }
 
-// Each Mac build record's side of the classification (ids: those records; null: all of them):
+// Each Mac build record's side of the classification (ids: those records, macRecordIds' for a
+// pass; null: all of them):
 // {state: running|queued|crashed (day-shift's macBuildStates: does its process live), activityAt
 // (its log's or session transcript's last write), limit: {reset} when its output's last line is claude's own usage
 // limit, error (the record's, scrubbed)}, by id. Its output is untrusted: only matched, never shown.
 export function gatherMac(repo, ids = null, { env = process.env, now = new Date(), issues = [] } = {}) {
-  const records = readRecords(repo, env);
+  const wanted = ids ? new Set(ids) : null;
+  const records = readRecords(repo, env).filter((r) => !wanted || wanted.has(r.id));
+  if (!records.length) return {};
   const runner = runnerPid(shipDirs(repo, env));
   const live = [...records.flatMap((r) => [r.pid, r.runner_pid]), runner].filter((p) => pidAlive(p));
   const byId = new Map(records.map((r) => [r.id, r]));
+  const projects = projectDirs(env);
   const out = {};
   for (const s of macBuildStates(records, issues, live, { runner, ids, now: now.getTime() })) {
     const r = byId.get(s.id);
     const state = s.state === "reported" ? "crashed" : s.state;
-    const times = [mtime(r.log), transcriptTime(r.session, env)].filter(Boolean).sort();
+    const times = [mtime(r.log), transcriptTime(r.session, projects)].filter(Boolean).sort();
     let limit = null;
     if (state === "crashed") {
       const line = [tail(r.log).split(/\r?\n/).filter((l) => l.trim()).at(-1)].find(isClaudeUsageLimit);
@@ -376,8 +382,32 @@ function flag(rest, name) {
   return i === -1 ? undefined : rest[i + 1];
 }
 
+// The Mac records the pass's builds run under, by repo: each gathered issue's dispatch on the Mac
+// (dispatchOf: its comment, or a start only shift.log has). → {"<owner/repo>": [<record id>…]}.
+export function macRecordIds(input, lines = []) {
+  const logged = loggedStarts(lines);
+  const out = {};
+  for (const r of input?.repos ?? []) {
+    if (!isRepo(r?.repo)) continue;
+    const ids = new Set();
+    for (const issue of [...(r.issues ?? []), ...(r.stuck ?? [])]) {
+      if (!Number.isInteger(issue?.number)) continue;
+      const d = dispatchOf(trustedStatuses(issue), logged.get(issueKey(r.repo, issue.number)));
+      if (d?.host === "mac" && d.record) ids.add(String(isObject(d.record) ? d.record.id ?? "" : d.record));
+    }
+    out[r.repo] = [...ids].filter(Boolean);
+  }
+  return out;
+}
+
+// gatherMac for every repo of the pass, only the records its builds run under.
+export function gatherPassMac(input, lines, now) {
+  const ids = macRecordIds(input, lines);
+  return Object.fromEntries(Object.entries(ids).map(([repo, list]) => [repo, gatherMac(repo, list, { now })]));
+}
+
 function gathered(input, now, lines = readLog(shiftDirs())) {
-  const mac = Object.fromEntries((input?.repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => [r.repo, gatherMac(r.repo, null, { now })]));
+  const mac = gatherPassMac(input, lines, now);
   return classifyBuilds(input, { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {} });
 }
 
