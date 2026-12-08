@@ -44,9 +44,10 @@
 //     record (mac-builds), not a session; it may still be spec:ready, queued on the Mac.
 //
 //   exclusion --side day|night [--since <iso>] < specs.json
-//     Whether the other shift is building. Prints {blocked, reason, specs, mac}; mac: those
-//     of specs that block only as queued on the Mac (spec:ready, the other shift's Mac
-//     dispatch with nothing after it), whose records mac-builds reads.
+//     Whether the other shift is building. Prints {blocked, reason, specs, mac, records}; mac:
+//     those of specs that block only as queued on the Mac (spec:ready, the other shift's Mac
+//     dispatch with nothing after it); records: their dispatch comments' record ids, which
+//     mac-builds --records reads.
 //     side day: blocked by a spec:building spec whose latest dispatch is a night
 //     one, or by a night dispatch comment since <since> (06:00 local time today by
 //     default: today's evening run has dispatched; a run that slipped past midnight
@@ -61,11 +62,12 @@
 //     {"date": "YYYY-MM-DD", "specs": [<n>...]}). A file from another day reads as empty
 //     and is replaced on the next add.
 //
-//   mac-builds --repo <owner/name> [--since <iso>] [--lines <n>] < issues.json
+//   mac-builds --repo <owner/name> [--since <iso> | --records <id,id...>] [--lines <n>] < issues.json
 //     Run on the Mac. Reads the repo's Mac build records (~/.ship/builds/<owner>-<name>,
 //     SHIP_HOME to move it), which of their pids (and the runner's) still run, and the
 //     night-shift comments in issues.json (the specs' and bugs' issues: {number, comments}),
-//     and prints one entry per build queued since <since>, oldest first, from macBuildStates:
+//     and prints one entry per build queued since <since> (or per record named by --records,
+//     however old), oldest first, from macBuildStates:
 //     {id, shift, mode, specs, bugs, pr, started, queued_at, started_at, ended_at, exit_code,
 //     signal, error, log, session, state: running|reported|crashed|queued,
 //     targets: [{number, state, status}]}. A crashed build also gets `tail`: its log's last
@@ -220,8 +222,9 @@ function statuses(issue) {
     if (!m) continue;
     let json;
     try { json = JSON.parse(m[1]); } catch { continue; }
+    const record = typeof json.record?.id === "string" ? json.record.id : null;
     out.push({
-      status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", created_at: c.created_at,
+      status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at,
       // An environment status's reason and output: untrusted text (a command and its log line), to scrub before showing.
       reason: typeof json.reason === "string" ? json.reason : "", output: typeof json.output === "string" ? json.output : "",
     });
@@ -243,12 +246,12 @@ export function inFlightDispatch(issue) {
   const all = statuses(issue);
   const i = all.findLastIndex((s) => s.status === "dispatched");
   if (i < 0 || all.slice(i + 1).some((s) => s.status === "environment")) return null;
-  return { shift: all[i].shift, host: all[i].host, created_at: all[i].created_at, queued: all[i].host === "mac" && i === all.length - 1 };
+  return { shift: all[i].shift, host: all[i].host, record: all[i].record, created_at: all[i].created_at, queued: all[i].host === "mac" && i === all.length - 1 };
 }
 
 export function queuedOnMac(issue) {
   const d = inFlightDispatch(issue);
-  return d?.queued ? { shift: d.shift, created_at: d.created_at } : null;
+  return d?.queued ? { shift: d.shift, record: d.record, created_at: d.created_at } : null;
 }
 // --- Host choice
 
@@ -340,10 +343,16 @@ export function stuckComment(issue) {
 export const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
 const REPORTS = new Set(REPORT_STATUSES);
 
-// Whether a record's build can still be going: "queued" (not started, its runner lives),
+// How long a record may wait between start --no-run (or a runner's lock) and launch before
+// it counts as left behind. mac-runner.mjs reads the same value.
+export const LAUNCH_GRACE_MS = 10 * 60_000;
+
+// Whether a record's build can still be going: "queued" (not started, its runner lives, or
+// held for launch less than LAUNCH_GRACE_MS ago),
 // "running" (its claude pid, or its runner's before claude started, lives) or "gone". An
 // ended record is gone whatever process now has its pid's number.
-function processStateOf(r, alive, runner) {
+function processStateOf(r, alive, runner, now) {
+  if (r.state === "held") return now - Date.parse(r.queued_at) <= LAUNCH_GRACE_MS ? "queued" : "gone";
   if (r.state === "queued" && !r.started_at) return runner != null && alive.has(runner) ? "queued" : "gone";
   if (r.state === "ended") return "gone";
   const pid = r.pid ?? r.runner_pid;
@@ -356,19 +365,24 @@ function processStateOf(r, alive, runner) {
 //             made after the build started;
 //   running:  not all reported, and its process lives (its claude pid, or its runner's
 //             before claude started); an `ended` record never runs, whatever pid now has its number;
-//   queued:   not started yet, while the runner lives;
+//   queued:   not started yet, while the runner lives, or held (start --no-run) and not yet
+//             launched, for LAUNCH_GRACE_MS after queued_at;
 //   crashed:  none of these: its process is gone without reporting (or it never started:
-//             held and never launched, or ended unbuilt as "runner gone before start").
+//             held and not launched within LAUNCH_GRACE_MS, or ended unbuilt as "runner gone before start").
 // live: the pids that run now. runner: runner.lock's pid. since: skip records queued before it.
-export function macBuildStates(records, issues, live = [], { runner = null, since = null } = {}) {
+// ids: read only these records, however old (since is then ignored): the ids dispatch comments
+// carry, which start --no-run stamps before the comment is posted.
+export function macBuildStates(records, issues, live = [], { runner = null, since = null, ids = null, now = Date.now() } = {}) {
+  const at = typeof now === "number" ? now : Date.parse(now);
   const alive = new Set(live);
+  const wanted = ids ? new Set(ids) : null;
   const byNumber = new Map((issues ?? []).map((i) => [Number(i.number), i]));
   const out = [];
   for (const r of records ?? []) {
-    if (since && Date.parse(r.queued_at) < Date.parse(since)) continue;
+    if (wanted ? !wanted.has(r.id) : since && Date.parse(r.queued_at) < Date.parse(since)) continue;
     const started = Boolean(r.started_at);
     const from = Date.parse(r.started_at ?? r.queued_at);
-    const processState = processStateOf(r, alive, runner);
+    const processState = processStateOf(r, alive, runner, at);
     // Records hold normalizeBuilds' shape: bugs are {number, base}.
     const numbers = [...(r.specs ?? []), ...(r.bugs ?? []).map((b) => b.number)].map(Number);
     const targets = numbers.map((number) => {
@@ -415,7 +429,8 @@ async function macBuilds(opts) {
   const pids = [runner, ...records.flatMap((r) => [r.pid, r.runner_pid])].filter((p) => p != null);
   const live = [...new Set(pids)].filter(pidAlive);
   const lines = opts.lines ? Number(opts.lines) : 20;
-  return macBuildStates(records, JSON.parse(stdin() || "[]"), live, { runner, since: opts.since ?? null })
+  const ids = opts.records ? opts.records.split(",").map((s) => s.trim()).filter(Boolean) : null;
+  return macBuildStates(records, JSON.parse(stdin() || "[]"), live, { runner, since: opts.since ?? null, ids })
     .map((b) => (b.state === "crashed" ? { ...b, tail: logTail(readTail(b.log), lines) } : b));
 }
 
@@ -460,6 +475,7 @@ export function exclusion(specs, side, { since } = {}) {
   const other = side === "day" ? "night" : "day";
   const building = [];
   const mac = [];
+  const records = [];
   const dispatchedToday = [];
   for (const spec of specs) {
     const last = latestDispatch(spec);
@@ -468,18 +484,20 @@ export function exclusion(specs, side, { since } = {}) {
     else if (labels.includes("spec:ready") && queuedOnMac(spec)?.shift === other) {
       building.push(spec.number);
       mac.push(spec.number);
+      const id = queuedOnMac(spec).record;
+      if (id && !records.includes(id)) records.push(id);
     }
     if (side === "day" && since && dispatches(spec).some((d) => d.shift === "night" && Date.parse(d.created_at) >= Date.parse(since))) {
       dispatchedToday.push(spec.number);
     }
   }
   if (building.length) {
-    return { blocked: true, reason: `${other} shift is building`, specs: building, mac };
+    return { blocked: true, reason: `${other} shift is building`, specs: building, mac, records };
   }
   if (dispatchedToday.length) {
-    return { blocked: true, reason: "tonight's evening run has dispatched", specs: dispatchedToday, mac: [] };
+    return { blocked: true, reason: "tonight's evening run has dispatched", specs: dispatchedToday, mac: [], records: [] };
   }
-  return { blocked: false, reason: "", specs: [], mac: [] };
+  return { blocked: false, reason: "", specs: [], mac: [], records: [] };
 }
 
 // The builds a new day-shift session takes over: every spec whose in-flight dispatch
