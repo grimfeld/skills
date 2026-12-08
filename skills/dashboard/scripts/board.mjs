@@ -116,11 +116,16 @@ export function latestRuns(runs) {
 // Each check is judged by its latest run (latestRuns), so a cancelled duplicate followed by a
 // passing run isn't failing; a check whose latest run is cancelled still is.
 // The `ship` status stays pending until the label is on: it is the approval gate, not a check.
-export function checksFailing(check) {
-  const runs = latestRuns(check?.check_runs);
-  const statuses = check?.statuses ?? [];
-  return runs.some((r) => FAILED_RUN.has(r?.conclusion)) ||
-    statuses.some((s) => s?.context !== "ship" && FAILED_STATUS.has(s?.state));
+export const checksFailing = (check) => failingCheck(check) !== null;
+
+// The first failing check, as Unblock names it: a check run (by its latest run) first, else a commit
+// status other than ship. → { name (the run's name or the status's context; null for a run with no
+// name), cause (its conclusion or state in words: "failure", "timed out") }, or null when none fails.
+export function failingCheck(check) {
+  const run = latestRuns(check?.check_runs).find((r) => FAILED_RUN.has(r?.conclusion));
+  if (run) return { name: run.name ?? null, cause: run.conclusion.replace(/_/g, " ") };
+  const status = (check?.statuses ?? []).find((s) => s?.context !== "ship" && FAILED_STATUS.has(s?.state));
+  return status ? { name: typeof status.context === "string" ? status.context : null, cause: status.state } : null;
 }
 
 // Each rule: when it matches, its bucket, its reason, and the time its age counts from.
@@ -252,11 +257,13 @@ const stillRunning = (c) => !!c && (
 // Whether a ready PR's checks are read now. prevRead is { updatedAt, pending } from the last read
 // (undefined if none), check what it returned ({ check_runs, statuses } or { unknown: true }).
 // A read in flight is never doubled. Otherwise the PR is read when never read, on Refresh, when it
-// changed since (updated_at moved), when the last read failed, or when a check was still running
-// (a check finishing doesn't move updated_at).
+// changed since (updated_at moved), when the last read failed, when a check was still running
+// (a check finishing doesn't move updated_at), or when GitHub was still working out whether it
+// conflicts (pull_request_read get's mergeable_state "unknown", kept on check).
 export function needsCheckRead(prevRead, check, pr, refresh) {
   if (prevRead?.pending) return false;
-  return !prevRead || refresh || prevRead.updatedAt !== pr.updated_at || !check || Boolean(check.unknown) || stillRunning(check);
+  return !prevRead || refresh || prevRead.updatedAt !== pr.updated_at || !check || Boolean(check.unknown) || stillRunning(check) ||
+    check.mergeable_state === "unknown";
 }
 
 // Whether a recent spec's comments are read now, for its morning-page link. prevRead is
@@ -406,9 +413,9 @@ export function statusComment(comments) {
 export const YOUR_MOVE = [
   { id: "decide", title: "Decide", tone: "stuck", hint: "builds wait on these" },
   { id: "review", title: "Review", tone: "review", hint: "then approve; /ship:land lands it" },
-  { id: "finish", title: "Finish a spec", tone: "draft", hint: "questions still open" },
-  { id: "unblock", title: "Unblock", tone: "warn", hint: "a check fails or it conflicts" },
-  { id: "turn", title: "Turn into specs", tone: "needs", hint: "designs ready" },
+  { id: "finish", title: "Finish a spec", tone: "draft", hint: "the night shift builds only ready specs" },
+  { id: "unblock", title: "Unblock", tone: "warn", hint: "builds can't land until fixed" },
+  { id: "turn", title: "Turn into specs", tone: "needs", hint: "designs waiting for specs" },
 ];
 
 // A PR to review: open, ready (not a draft), reviewed, not approved (ship) and not sent back.
@@ -454,23 +461,62 @@ function reviewRow(project, pr, { comments, now }) {
   return { ...moveRow("review", "pr", project, pr, what, pr.updated_at, now), review, decisions, action: prAction(pr, review) };
 }
 
+// Finish a spec: a draft. Its open question count (openQuestions), and the command its Continue starts
+// (skillFor's for a draft).
+function finishRow(project, issue, { now }) {
+  const count = openQuestions(issue.body);
+  const what = count ? `Finish the spec: ${plural(count, "open question")}` : "Finish the spec";
+  return { ...moveRow("finish", "spec", project, issue, what, issue.updated_at, now), openQuestions: count, command: SKILL_COMMAND.specMe(issue.number) };
+}
+
+// Turn into specs: a design ready to become specs. Its design (designLink) and the command its Start
+// starts (skillFor's for a design).
+function turnRow(project, issue, { now }) {
+  return { ...moveRow("turn", "design", project, issue, `Turn into specs: ${issue.title}`, issue.updated_at, now), designUrl: designLink(issue.body), command: SKILL_COMMAND.designMe(issue.number) };
+}
+
+// Unblock: an own-repo ready PR that can't land as it is: a failing check (failingCheck), a conflict
+// with its base (pull_request_read get's mergeable_state "dirty", which the page keeps on its checks),
+// or both, the check named first. A PR whose checks couldn't be read is none.
+const conflictOf = (pr, check) => (check?.mergeable_state === "dirty" ? { base: pr.base?.ref || "its base" } : null);
+const isBlocked = (project, pr, check) => isOpenPr(pr) && !pr.draft && isOwnPr(project, pr) && !check?.unknown &&
+  (failingCheck(check) !== null || conflictOf(pr, check) !== null);
+function unblockRow(project, pr, { checks, now }) {
+  const check = failingCheck(checks[pr.number]);
+  const conflict = conflictOf(pr, checks[pr.number]);
+  const failed = check ? `${check.name ?? "A check"} fails` : null;
+  const what = failed && conflict ? `${failed}, and it conflicts with ${conflict.base}`
+    : failed ?? `Conflicts with ${conflict.base}: merge ${conflict.base} into it`;
+  return { ...moveRow("unblock", "pr", project, pr, what, pr.updated_at, now), check, conflict };
+}
+
+const openIssueWith = (label) => (issue) => String(issue.state).toUpperCase() === "OPEN" && names(issue.labels).includes(label);
+
 const MOVE_RULES = {
   issues: [
-    { when: (issue) => String(issue.state).toUpperCase() === "OPEN" && names(issue.labels).includes("spec:stuck"), row: decideRow },
+    { when: openIssueWith("spec:stuck"), row: decideRow },
+    { when: openIssueWith("spec:draft"), row: finishRow },
+    { when: openIssueWith("design:ready"), row: turnRow },
   ],
+  // Unblock before Review: an approval of a PR that fails or conflicts can't land.
   prs: [
+    { when: (pr, { project, checks }) => isBlocked(project, pr, checks[pr.number]), row: unblockRow },
     { when: isReviewPr, row: reviewRow },
   ],
 };
 
 // yourMove(project, issues, prs, checks, comments, now) → one project's rows, unsorted.
-//   issues, prs, checks, now: as toCards takes them
+//   issues, prs, now: as toCards takes them
+//   checks: as toCards takes them, each also carrying pull_request_read get's mergeable_state when read
 //   comments: { [specNumber]: issue_read get_comments items }, for the specs commentSpecs names
 // Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
 //   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null)
 //   review: review (trustedReview), decisions (a count or null), action (prAction)
+//   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
+//   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
+//   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
 export function yourMove(project, issues, prs, checks, comments, now) {
-  const ctx = { prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now };
+  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now };
   const place = (rules, item) => { const rule = rules.find((r) => r.when(item, ctx)); return rule ? rule.row(project, item, ctx) : null; };
   return [...(issues ?? []).map((i) => place(MOVE_RULES.issues, i)), ...(prs ?? []).map((p) => place(MOVE_RULES.prs, p))].filter(Boolean);
 }
@@ -608,12 +654,13 @@ export function fileText(result) {
 //   a design:ready design          Spec design   /ship:design-me #n
 // No "Send back": /ship:land approves every PR it is given, so there is no command that sends one PR back.
 // Landed cards are closed or merged: they need nothing.
+const SKILL_COMMAND = { specMe: (n) => `/ship:spec-me #${n}`, designMe: (n) => `/ship:design-me #${n}` };
 export function skillFor(card) {
   if (!card || card.bucket === "landed") return null;
   const l = new Set(card.labels ?? []);
   const n = card.number;
-  if (card.kind === "spec" && l.has("spec:draft")) return { label: "Resume spec", command: `/ship:spec-me #${n}` };
-  if (card.kind === "design") return { label: "Spec design", command: `/ship:design-me #${n}` };
+  if (card.kind === "spec" && l.has("spec:draft")) return { label: "Resume spec", command: SKILL_COMMAND.specMe(n) };
+  if (card.kind === "design") return { label: "Spec design", command: SKILL_COMMAND.designMe(n) };
   return null;
 }
 
