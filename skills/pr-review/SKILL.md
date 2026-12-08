@@ -33,10 +33,15 @@ The argument `unattended` means no person is present, for example during a night
 - **Large diff (step 2.3):** review the whole diff.
 - **Page (step 8.4):** publish it only if the Artifact tool is available. Otherwise the PR description is the review.
 - **Approval (step 9):**
-  - Every blocker and major still `pending` (or `needs-person`) is `approved`, with the reason "unattended: fix before merge", except one with `options`: that one is `needs-person`, and `decision.reason` is "contradicts the spec's '<spec_line>'" when it has a `spec_line`, otherwise "a choice for a person". A decision a person already made (approved, rejected or deferred) is kept.
+  - Every blocker and major still `pending` (or `needs-person`) is `approved`, with the reason "unattended: fix before merge", except:
+    - **A sign-off finding** (category `needs-approval`, with or without `options`): `needs-person`, with `decision.reason` "crucial (<its category>): needs sign-off" (security and access for an auth or permission change, money or the outside world for a new external integration).
+    - **One with `options`:**
+      - **Crucial** (it has a `spec_line`, since contradicting the spec is crucial, or its choice falls in another category of `${CLAUDE_PLUGIN_ROOT}/references/crucial-decisions.md`): `needs-person`, and `decision.reason` is "contradicts the spec's '<spec_line>'" when it has a `spec_line`, otherwise "crucial (<category>): a choice for a person".
+      - **Not crucial:** `approved` with its first (recommended) option, as a person's chosen option is recorded: `decision.reason` is the option's `name` and `what`. The hand-off lists its other options with it, for the caller to record as alternatives, each with a one-line trade-off you write from the option's `what` and the finding's `why`.
+    A decision a person already made (approved, rejected or deferred) is kept.
   - Minors and nits stay `pending`, for the person who reviews the PR. A caller fixes one only inside a counted fix round, before that round's push and re-review, and never after the last review, so the review section always names the PR's head (build-spec step 5).
 - **Spec and tickets (step 10):** skip it. The caller fixes approved findings on the branch itself.
-- **Hand off (step 11.3):** end with the approved findings as a list of ids, titles, locations and fixes, marking each `fix_kind: "property"` finding `property: <the property its fix names>`. Then, only when there are any, a separate "Needs a person" list: each `needs-person` finding's id, title, options and the spec line it contradicts, if any. Don't suggest a next command.
+- **Hand off (step 11.3):** end with the approved findings as a list of ids, titles, locations and fixes, marking each `fix_kind: "property"` finding `property: <the property its fix names>`. A finding approved with its recommended option names the option chosen and lists its other options with their `what` and trade-off. Then, only when there are any, a separate "Needs a person" list: each `needs-person` finding's id, title, options and the spec line it contradicts, if any. Don't suggest a next command.
 
 GitHub: `${CLAUDE_PLUGIN_ROOT}/references/github.md` says what to use when `gh` isn't available, as in some cloud sessions.
 
@@ -233,7 +238,7 @@ Collect every `blocker` and `major` after dedupe. For each one, read only the li
 Refuted findings move to "Dropped by verification". `minor` and `nit` skip this step.
 
 **Decisions.** For each confirmed finding, fill `options` (see `references/state-format.md`) only when:
-- the fix is a real choice between behaviours that only a person can make, or
+- the fix is a real choice between behaviours, one a reviewer could reasonably make differently (in unattended mode, step 9 decides which of these need a person), or
 - its suggested fix would change something the spec **settles**: a line you can quote from its acceptance criteria, Out of scope, Implementation decisions, Decision records, or a "stays unchanged" / ruled-out statement anywhere in it. Put that quote in `spec_line`.
 
 Give two to four named moves, the recommended one first. A finding about behaviour the spec doesn't mention is an ordinary fix and gets no `options`.
@@ -264,7 +269,7 @@ Done when every blocker and major is `confirmed` or `refuted` with a reason, and
 
 Use the human `title` and `why` in every question.
 
-- **Fix-before-merge findings, one by one.** `AskUserQuestion`, up to 4 findings per call, options Approve / Reject / Defer. A rejection carries a reason (the user types it via Other, or you ask).
+- **Fix-before-merge findings, one by one.** `AskUserQuestion`, up to 4 findings per call, options Approve / Reject / Defer. A sign-off finding carried over as `needs-person` (no `options`) is asked here too: Approve signs off on the change. A rejection carries a reason (the user types it via Other, or you ask).
 - **Findings with `options`, each in its own question,** never in a batch, including one carried over as `needs-person` from an unattended run (that state waits for this question; it is not a decision): its `title` and `why` (and the `spec_line` it contradicts, if any), with its options as the choices, plus Reject and Defer. When options, Reject and Defer don't fit the question's four choices, offer Reject and Defer through Other and say so in the question. A chosen option records `approved` with the option's `name` and `what` as `decision.reason`.
 - **Smaller improvements, as a batch.** List them by theme with their ids, then one question: approve all, reject all, or pick by id.
 
