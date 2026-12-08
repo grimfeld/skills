@@ -22,32 +22,36 @@
 //
 //   prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]
 //     The preparer `copies` starts. It records its own pid, then fetches the PR's branch and the
-//     default branch into ship's clone (~/.ship/clones/<owner>-<repo>, cloned from --remote or
-//     GitHub when missing) under refs/ship/, those refs alone and no FETCH_HEAD, retrying once on
-//     a lock; checks the branch out into the copy's worktree (~/.ship/worktrees/<owner>-<repo>/
-//     try-pr-<n>), reused only when the clone still lists it as its worktree; then runs the
-//     default branch's Build environment Setup commands and the Run a branch command's build
-//     steps in it. Every git call runs from the clone (or ~/.ship), never inside the copy, with
-//     hooks and fsmonitor off (COPY_GIT_CONFIG). Setup and the build steps are the PR's own code,
-//     run unsandboxed as the owner (as a Mac build is), with copyEnv's variables: no GitHub token,
-//     SSH agent or Claude login in their environment. Records the copy `ready`, or `failed` with
-//     why; its output goes to ~/.ship/shift/copies/<owner>-<repo>-<n>.log.
+//     default branch into the copies' own clone (~/.ship/copies/clones/<owner>-<repo>, apart from
+//     the Mac runner's; cloned from --remote or GitHub, with no checkout and no hooks, when missing)
+//     under refs/ship/, those refs alone and no FETCH_HEAD, retrying once on a lock. Before that
+//     fetch, the only git call but the clone with credentials, it checks the clone holds nothing a
+//     copy's build could have planted (cloneTampered: config keys ship didn't write, hooks), and
+//     clones it again if so. It checks the branch out into the copy's worktree
+//     (~/.ship/copies/worktrees/<owner>-<repo>/try-pr-<n>), reused only when the clone still lists
+//     it as its worktree; then runs the default branch's Build environment Setup commands and the
+//     Run a branch command's build steps in it. Every other git call runs with copyEnv's variables,
+//     from the clone (or ~/.ship), never inside the copy, with hooks and fsmonitor off
+//     (COPY_GIT_CONFIG). Setup and the build steps are the PR's own code, run unsandboxed as the
+//     owner (as a Mac build is), with copyEnv's variables: no GitHub token, SSH agent or Claude
+//     login in their environment. Records the copy `ready`, or `failed` with why; its output goes
+//     to ~/.ship/shift/copies/<owner>-<repo>-<n>.log.
 //
 //   try <owner/repo>#<pr>
 //     The answer for /ship:shift try, by tryAnswer below, from the PR and the default branch's
 //     shipping.md it reads itself: {ready: true, path, command, stale, message} (the copy's folder
 //     and the Run a branch command to start there), or {ready: false, why: unmanaged|closed|
 //     not-ready|fork|branch|no-spec|unknown|unflagged|previewed|not-prepared|preparing|failed,
-//     message}.
+//     message}. The path is always the copy's own (copyPath), never one read from its record.
 //
 // Errors print `shift: <message>` on stderr and exit 1.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { setPriority } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shift.mjs";
-import { builderEnv, cloneOrFetch, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
+import { builderEnv, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { manualTesting } from "../../build-spec/scripts/spec-flags.mjs";
 import { checkRepo, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
@@ -158,8 +162,16 @@ export function gatherShipping(repo, { gh = runGh } = {}) {
 
 // --- the plan
 
-// Where a PR's copy lives: a worktree of ship's clone, beside the Mac runner's build worktrees.
-export const copyPath = (repo, pr, env = process.env) => join(shipDirs(repo, env).worktrees, `try-pr-${Number(pr)}`);
+// The copies' own clone of a repo and their worktrees, under ~/.ship/copies: apart from the Mac
+// runner's clone and build worktrees (shipDirs), so nothing a copy's build writes in them reaches a
+// Mac build's git.
+export function copyDirs(repo, env = process.env) {
+  const { home } = shipDirs(repo, env);
+  const slug = checkRepo(repo).replace("/", "-");
+  return { home, root: join(home, "copies"), clone: join(home, "copies", "clones", slug), worktrees: join(home, "copies", "worktrees", slug) };
+}
+// Where a PR's copy lives: a worktree of the copies' clone.
+export const copyPath = (repo, pr, env = process.env) => join(copyDirs(repo, env).worktrees, `try-pr-${Number(pr)}`);
 
 // The Mac runner's records that hold a Mac slot: held (this pass's dispatch, about to launch),
 // queued and running.
@@ -354,27 +366,94 @@ export function writeCopy(copy, env = process.env) {
   renameSync(tmp, file);
 }
 
-// --- git on a copy: from ship's clone, never inside the copy
+// --- git on a copy: from the copies' clone, never inside the copy
 
 // The copy is the PR's code, which its own build steps can rewrite, .git file included: git that
-// runs there, or with hooks or fsmonitor on, would run what the branch planted with git's
-// credentials. So every call runs from the clone (or ~/.ship) with both off.
+// runs there, or with hooks or fsmonitor on, would run what the branch planted. So every call runs
+// from the clone (or ~/.ship) with both off.
 export const COPY_GIT_CONFIG = Object.freeze(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+// The fetch alone holds credentials: no automatic gc or maintenance runs after it.
+const FETCH_GIT_CONFIG = Object.freeze(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
 
-// git for the copies of `repo`: the Mac runner's variables (a private repo's fetch needs the
-// credentials), COPY_GIT_CONFIG, from ~/.ship unless the call names the clone. A folder under the
-// repo's worktrees (the copies, the builds) is refused.
+// git for the copies of `repo`, with copyEnv's variables (no token, as the copy's build has) and
+// COPY_GIT_CONFIG, from ~/.ship unless the call names the clone. A folder under the copies'
+// worktrees is refused. Only syncClone's clone and fetch run with credentials.
 export function copyGit(repo, env = process.env, { bin = "git" } = {}) {
-  const dirs = shipDirs(repo, env);
-  const run = makeGit({ env: builderEnv(env), bin, pre: COPY_GIT_CONFIG, cwd: dirs.home, clean: scrub });
+  const dirs = copyDirs(repo, env);
+  const run = makeGit({ env: copyEnv(env), bin, pre: COPY_GIT_CONFIG, cwd: dirs.home, clean: scrub });
   return (args, cwd = dirs.home) => {
     if (cwd === dirs.worktrees || String(cwd).startsWith(dirs.worktrees + sep)) throw new Error(`git never runs from inside a copy: ${cwd}`);
     return run(args, cwd);
   };
 }
 
-// A fetch into the clone can meet the Mac runner's own fetch there: a lock error is tried once
-// more after a pause; any other error, or a second lock error, throws.
+// The clone's local config may hold only what `git clone` writes: these keys, origin's url as
+// ship cloned it, origin's default refspec and the default branch's tracking. Anything else (a
+// filter, a credential helper, an include, an ssh or upload-pack command) is something a copy's
+// build wrote.
+const CLONE_KEYS = new Set([
+  "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
+  "core.precomposeunicode", "core.symlinks", "extensions.objectformat", "extensions.refstorage",
+]);
+const DEFAULT_REFSPEC = "+refs/heads/*:refs/remotes/origin/*";
+function cloneKeyOk(key, value, remote) {
+  if (CLONE_KEYS.has(key)) return true;
+  if (key === "remote.origin.url") return value === remote;
+  if (key === "remote.origin.fetch") return value === DEFAULT_REFSPEC;
+  const m = key.match(/^branch\.(.+)\.(remote|merge)$/);
+  return !!m && (m[2] === "remote" ? value === "origin" : value === `refs/heads/${m[1]}`);
+}
+
+// Why the copies' clone can't be fetched into with credentials, or null when it can (or there is
+// none yet): its .git isn't a plain folder, its local config holds a key ship didn't write, or its
+// hooks folder holds anything (ship clones it with no hooks). Read without credentials.
+export function cloneTampered(clone, remote, git) {
+  const dotGit = join(clone, ".git");
+  if (!existsSync(clone)) return null;
+  let st;
+  try { st = lstatSync(dotGit); } catch { return "has no .git folder"; }
+  if (!st.isDirectory()) return "has a .git that isn't a folder";
+  let listed;
+  try { listed = git(["config", "--list", "--local", "-z"], clone); } catch (e) { return `has a config git can't read (${e.message})`; }
+  for (const entry of listed.split("\0").filter(Boolean)) {
+    const at = entry.indexOf("\n");
+    const [key, value] = at === -1 ? [entry, ""] : [entry.slice(0, at), entry.slice(at + 1)];
+    if (!cloneKeyOk(key.toLowerCase(), value, remote)) return `has config ship didn't write (${key})`;
+  }
+  const hooks = join(dotGit, "hooks");
+  if (existsSync(hooks) && readdirSync(hooks).length) return "has hooks ship didn't write";
+  return null;
+}
+
+// The copies' clone, fetched: checked first (cloneTampered) and, when anything was planted in it,
+// deleted and cloned again, with no checkout and no hooks; then `refspecs` alone are fetched, no
+// FETCH_HEAD written. The clone and the fetch are the only git calls with credentials (a private
+// repo needs them). → "cloned" or "fetched".
+export function syncClone(repo, { env = process.env, remote, refspecs, bin = "git", log = () => {} }) {
+  const dirs = copyDirs(repo, env);
+  const why = cloneTampered(dirs.clone, remote, copyGit(repo, env, { bin }));
+  if (why) {
+    log(`the copies' clone ${why}: cloning it again`);
+    rmSync(dirs.clone, { recursive: true, force: true });
+  }
+  const withCredentials = makeGit({ env: builderEnv(env), bin, pre: [...COPY_GIT_CONFIG, ...FETCH_GIT_CONFIG], cwd: dirs.home, clean: scrub });
+  let how = "fetched";
+  if (!existsSync(join(dirs.clone, ".git"))) {
+    rmSync(dirs.clone, { recursive: true, force: true });
+    for (const d of [dirs.home, dirs.root, dirname(dirs.clone)]) {
+      mkdirSync(d, { recursive: true, mode: PRIVATE_DIR });
+      chmodSync(d, PRIVATE_DIR);
+    }
+    withCredentials(["clone", "--quiet", "--no-checkout", "--template=", "--", remote, dirs.clone]);
+    how = "cloned";
+  }
+  chmodSync(dirs.clone, PRIVATE_DIR);
+  withCredentials(["fetch", "--quiet", "--no-write-fetch-head", "origin", ...refspecs], dirs.clone);
+  return how;
+}
+
+// Two preparers of one repo can fetch into its clone at once: a lock error is tried once more
+// after a pause; any other error, or a second lock error, throws.
 const LOCK_ERROR = /\.lock\b|cannot lock ref|unable to lock/i;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export function retryOnLock(fn, { sleep = pause, ms = 3000 } = {}) {
@@ -417,7 +496,7 @@ function dropFolder(git, clone, path, refs = []) {
 
 // Removes a copy: its folder, the clone's worktree entry and refs for it, then its record.
 export function removeCopy({ repo, pr }, env = process.env) {
-  dropFolder(copyGit(repo, env), shipDirs(repo, env).clone, copyPath(repo, pr, env), [copyRef(pr), `${copyRef(pr)}-base`]);
+  dropFolder(copyGit(repo, env), copyDirs(repo, env).clone, copyPath(repo, pr, env), [copyRef(pr), `${copyRef(pr)}-base`]);
   try { unlinkSync(`${copyStem(repo, pr, env)}.json`); } catch { /* gone */ }
 }
 
@@ -458,18 +537,17 @@ export function prepareCopy(repo, pr, { env = process.env, remote } = {}) {
   const copy = { ...JSON.parse(readFileSync(`${copyStem(repo, pr, env)}.json`, "utf8")), pid: process.pid };
   writeCopy(copy, env);
   const finish = (patch) => writeCopy({ ...copy, ended_at: new Date().toISOString(), ...patch }, env);
-  const fd = openSync(copy.log, "a", PRIVATE_FILE);
+  const fd = openSync(`${copyStem(repo, pr, env)}.log`, "a", PRIVATE_FILE);
   const say = (line) => writeFileSync(fd, `${new Date().toISOString()} ${line}\n`);
   try {
     if (!SAFE_BRANCH.test(copy.branch)) throw new Error(`not a shell-safe branch name: ${copy.branch}`);
     const path = copyPath(repo, pr, env);
-    const { clone } = shipDirs(repo, env);
+    const { clone } = copyDirs(repo, env);
     const git = copyGit(repo, env);
     const ref = copyRef(pr);
-    // Refs of ship's own: this fetch and the Mac runner's (all of origin) share no ref but the
-    // branch's remote-tracking one, and neither writes FETCH_HEAD for the other to read.
-    retryOnLock(() => cloneOrFetch(clone, {
-      git, remote: remote || `https://github.com/${repo}.git`, refspecs: [`+refs/heads/${copy.branch}:${ref}`, `+HEAD:${ref}-base`],
+    // Refs of this copy's own, so two preparers' fetches share none, and no FETCH_HEAD.
+    retryOnLock(() => syncClone(repo, {
+      env, remote: remote || `https://github.com/${repo}.git`, refspecs: [`+refs/heads/${copy.branch}:${ref}`, `+HEAD:${ref}-base`], log: say,
     }));
     const sha = git(["rev-parse", "--verify", `${ref}^{commit}`], clone).trim();
     const admin = worktreeAdmin(clone, path);
