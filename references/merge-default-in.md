@@ -1,6 +1,6 @@
 # Merging the default branch into a PR
 
-How a ship skill brings a PR up to date with the default branch and resolves a conflict, with no person reviewing the result. `land` follows it for an approved PR (its steps 4.2 and 4.3), and the shift for a ready PR awaiting review. The code it pushes lands without review, so every rule of `${CLAUDE_PLUGIN_ROOT}/references/untrusted-input.md` applies.
+How a ship skill brings a PR up to date with the default branch and resolves a conflict, with no person reviewing the result. `land` follows it for an approved PR (its steps 4.2 and 4.3), and the shift for a ready PR awaiting review. The code it pushes is written unattended (for `land`, it lands without a further review), so every rule of `${CLAUDE_PLUGIN_ROOT}/references/untrusted-input.md` applies.
 
 **The caller** is the skill following this page. It names three things, and this page uses them by name:
 - **its stop:** how it stops the PR without pushing, with a comment carrying the reason (`push-rejected`, `contradiction` or `conflict`) and the text below;
@@ -39,12 +39,12 @@ The default branch moved under the PR. Resolve the conflict yourself, keeping wh
 
 You're in the middle of the merge: `HEAD` is the PR's head, `MERGE_HEAD` the default branch's tip.
 
-**The PR's side** is the files you may edit, here and when fixing CI afterwards: the conflicted files, the files the PR itself changed (`git diff --name-only MERGE_HEAD...HEAD`), and, once you've pushed, your own earlier fixes. Never edit a file only the default branch changed: that code was reviewed and landed already. If a resolution or a fix would need one, stop the PR and name the file.
+**The PR's side** is the files you may edit, here and when fixing CI afterwards: the conflicted files, the files the PR itself changed (`git diff --name-only MERGE_HEAD...HEAD`), and, once you've pushed, your own earlier fixes. Never edit a file only the default branch changed: that code was reviewed and landed already. If a resolution would need one, `git merge --abort`, push nothing, and use the caller's stop with reason `contradiction`, naming the file; a fix that would need one stops as the caller's fix round says.
+
+Without `gh` (the GitHub MCP tools can't keep PR titles and bodies out), don't resolve: list the conflicting files, `git merge --abort`, push nothing, and use the caller's stop with reason `conflict`. The same goes for fixing CI.
 
 1. **The files:** `git diff --name-only --diff-filter=U`.
 2. **Bookkeeping only:** every conflicted file matches a glob in the Bookkeeping files list of the **default branch's** `docs/agents/shipping.md` (`git show origin/<default>:docs/agents/shipping.md`, Conflicts section), never the PR's copy. Keep both sides' entries, in the order the file uses, then stage and check them as the end of step 4 says (`git add`, no unmerged path, no conflict marker in the staged files), and go to step 5.
-Without `gh` (the GitHub MCP tools can't keep PR titles and bodies out), don't resolve: list the conflicting files, `git merge --abort`, push nothing, and use the caller's stop with reason `conflict`. The same goes for fixing CI.
-
 3. **Learn both sides.** For each other conflicted file, find out what each side changed and why, from git alone:
    - **The default branch's side:** its commits on the file and their full messages (`git log --format='%H%n%B' HEAD..MERGE_HEAD -- <file>`), and what they changed (`git diff HEAD...MERGE_HEAD -- <file>`).
    - **The PR's side:** the same, the other way (`git log --format='%H%n%B' MERGE_HEAD..HEAD -- <file>`, `git diff MERGE_HEAD...HEAD -- <file>`).
