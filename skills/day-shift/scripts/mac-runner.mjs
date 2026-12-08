@@ -43,7 +43,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseBuildEnvironment, specNumber } from "./day-shift.mjs";
+import { LAUNCH_GRACE_MS, parseBuildEnvironment, specNumber } from "./day-shift.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
@@ -137,7 +137,6 @@ export function buildTimeLimitMs(env = process.env) {
   return Math.round(hours * 3600_000);
 }
 const KILL_GRACE_MS = 30_000;
-const LAUNCH_GRACE_MS = 10 * 60_000;
 
 export const claudeArgs = (prompt, session) =>
   ["-p", prompt, "--allowedTools", BUILDER_ALLOWED_TOOLS.join(","), "--permission-mode", "dontAsk", "--session-id", session];

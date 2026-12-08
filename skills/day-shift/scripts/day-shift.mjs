@@ -240,10 +240,16 @@ export function queuedOnMac(issue) {
 export const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
 const REPORTS = new Set(REPORT_STATUSES);
 
-// Whether a record's build can still be going: "queued" (not started, its runner lives),
+// How long a record may wait between start --no-run (or a runner's lock) and launch before
+// it counts as left behind. mac-runner.mjs reads the same value.
+export const LAUNCH_GRACE_MS = 10 * 60_000;
+
+// Whether a record's build can still be going: "queued" (not started, its runner lives, or
+// held for launch less than LAUNCH_GRACE_MS ago),
 // "running" (its claude pid, or its runner's before claude started, lives) or "gone". An
 // ended record is gone whatever process now has its pid's number.
-function processStateOf(r, alive, runner) {
+function processStateOf(r, alive, runner, now) {
+  if (r.state === "held") return now - Date.parse(r.queued_at) <= LAUNCH_GRACE_MS ? "queued" : "gone";
   if (r.state === "queued" && !r.started_at) return runner != null && alive.has(runner) ? "queued" : "gone";
   if (r.state === "ended") return "gone";
   const pid = r.pid ?? r.runner_pid;
@@ -256,13 +262,15 @@ function processStateOf(r, alive, runner) {
 //             made after the build started;
 //   running:  not all reported, and its process lives (its claude pid, or its runner's
 //             before claude started); an `ended` record never runs, whatever pid now has its number;
-//   queued:   not started yet, while the runner lives;
+//   queued:   not started yet, while the runner lives, or held (start --no-run) and not yet
+//             launched, for LAUNCH_GRACE_MS after queued_at;
 //   crashed:  none of these: its process is gone without reporting (or it never started:
-//             held and never launched, or ended unbuilt as "runner gone before start").
+//             held and not launched within LAUNCH_GRACE_MS, or ended unbuilt as "runner gone before start").
 // live: the pids that run now. runner: runner.lock's pid. since: skip records queued before it.
 // ids: read only these records, however old (since is then ignored): the ids dispatch comments
 // carry, which start --no-run stamps before the comment is posted.
-export function macBuildStates(records, issues, live = [], { runner = null, since = null, ids = null } = {}) {
+export function macBuildStates(records, issues, live = [], { runner = null, since = null, ids = null, now = Date.now() } = {}) {
+  const at = typeof now === "number" ? now : Date.parse(now);
   const alive = new Set(live);
   const wanted = ids ? new Set(ids) : null;
   const byNumber = new Map((issues ?? []).map((i) => [Number(i.number), i]));
@@ -271,7 +279,7 @@ export function macBuildStates(records, issues, live = [], { runner = null, sinc
     if (wanted ? !wanted.has(r.id) : since && Date.parse(r.queued_at) < Date.parse(since)) continue;
     const started = Boolean(r.started_at);
     const from = Date.parse(r.started_at ?? r.queued_at);
-    const processState = processStateOf(r, alive, runner);
+    const processState = processStateOf(r, alive, runner, at);
     // Records hold normalizeBuilds' shape: bugs are {number, base}.
     const numbers = [...(r.specs ?? []), ...(r.bugs ?? []).map((b) => b.number)].map(Number);
     const targets = numbers.map((number) => {

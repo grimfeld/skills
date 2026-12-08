@@ -536,6 +536,16 @@ test("mac builds: a held record (queued, never launched) is crashed, never start
   assert.deepEqual(b.targets, [{ number: 303, state: "crashed", status: null }]);
 });
 
+test("mac builds: a held record reads as queued for 10 minutes after queued_at, between start --no-run and launch (F23)", () => {
+  const held = record({ state: "held", started_at: null, pid: null, runner_pid: null });
+  for (const now of ["2026-12-08T23:01:02Z", "2026-12-08T23:05:00Z", "2026-12-08T23:11:01Z"]) {
+    const b = only(macBuildStates([held], [issue(303)], [], { now }));
+    assert.equal(b.state, "queued", now);
+    assert.deepEqual(b.targets, [{ number: 303, state: "queued", status: null }]);
+  }
+  assert.equal(only(macBuildStates([held], [issue(303)], [], { now: "2026-12-08T23:11:03Z" })).state, "crashed");
+});
+
 test("mac builds: comments as the morning reads them (body, created_at, author_association) keep their reports", () => {
   const morning = (c) => ({ body: c.body, created_at: c.created_at, author_association: c.author_association });
   const b = only(macBuildStates([record()], [issue(303, [morning(report("ready", "2026-12-09T01:00:00Z"))])], []));
@@ -580,11 +590,11 @@ test("day-shift step 1: a night Mac record queued seconds before its dispatch co
   const dir = join(home, "builds", "o-r");
   mkdirSync(dir, { recursive: true });
   // start --no-run stamps the record, then the dispatch comment is posted; launch never ran.
-  const id = "20261208T230102Z-0-62";
+  const id = "20261130T230102Z-0-62";
   writeFileSync(join(dir, `${id}.json`), JSON.stringify(record({
-    id, specs: [62], state: "held", queued_at: "2026-12-08T23:01:02.400Z", started_at: null, pid: null, runner_pid: null, log: join(dir, `${id}.log`),
+    id, specs: [62], state: "held", queued_at: "2026-11-30T23:01:02.400Z", started_at: null, pid: null, runner_pid: null, log: join(dir, `${id}.log`),
   })));
-  const queued = spec(62, ["spec:ready"], "", [macDispatch("night", "2026-12-08T23:01:07Z", id)]);
+  const queued = spec(62, ["spec:ready"], "", [macDispatch("night", "2026-11-30T23:01:07Z", id)]);
   const blocked = run(["exclusion", "--side", "day", "--since", "2026-12-09T06:00:00Z"], JSON.stringify([queued]));
   assert.deepEqual(blocked, { blocked: true, reason: "night shift is building", specs: [62], mac: [62], records: [id] });
   // The arguments day-shift's SKILL.md gives step 1's mac-builds.

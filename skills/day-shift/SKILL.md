@@ -110,7 +110,7 @@ Count the builders in flight: its builds still `spec:building`, one per session 
   night-shift: building now (day shift) on the Mac (record <id>).
   ```
 
-  A failed `start` is a failed dispatch (below). A failed `launch` leaves the specs commented but unbuilt: say so; the next pass's `mac-builds` reads their held records as crashed.
+  A failed `start` is a failed dispatch (below). A failed `launch` leaves the specs commented but unbuilt: say so; a later pass's `mac-builds` reads their held records as `queued` for 10 minutes after `start`, then as crashed.
 
 Dispatch on the night shift's builder pool, as `/ship:night-shift`'s Builder routines step (step 4) does, reading `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md` for it:
 - **The environment** is `shipping.md`'s "Cloud environment" line. With none, ask which of the user's cloud environments the builds run in, as the night plan does, once per session.
