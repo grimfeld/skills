@@ -14,6 +14,18 @@ A choice is crucial when it falls in one of these:
 4. **Contradicting the spec:** a choice that goes against a line the spec settles: its acceptance criteria, Out of scope, Implementation decisions, Decision records, or a "stays unchanged" or ruled-out statement.
 5. **Removing something users have today:** a feature, command, option, screen or behaviour that exists on the default branch.
 
+## The project's own
+
+A project adds its own crucial areas with one optional line in its `docs/agents/shipping.md`, in the Spec labels section, added by hand:
+
+```
+Crucial decisions also: <area>, <area>, …
+```
+
+Each area listed is crucial like the five, for example `pricing, the public API, the database schema`. Read it from the default branch, as `${CLAUDE_PLUGIN_ROOT}/references/project-docs.md` says, and parse it with `git show origin/<default>:docs/agents/shipping.md | node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/crucial-decisions.mjs`, which prints `{"also": [<area>, …]}` (empty when the line is missing). Every skill that goes by this page reads it: `build-spec`, `pr-review` and `spec-me`.
+
+## Everything else
+
 Anything else, including what a user sees or does when nothing is taken away, is decided by the builder and listed as a numbered decision, so the owner can pick another alternative at review.
 
 When in doubt whether a choice falls in a category, treat it as crucial: a night stuck costs less than a wrong call in one of them.
