@@ -27,7 +27,7 @@ Everything is in `~/.ship/shift/` on the Mac (`$SHIP_HOME` moves `~/.ship`, as f
 - `list --status <file>`: the lines to print, from what you gathered per repo.
 - `managed <owner/repo>`: `{"managed": true|false}`, whether the list has the repo, in any letter case. `/ship:night-shift` and `/ship:day-shift` run it first and refuse to dispatch for a managed repo.
 - `install-files`, `paths`, `lock`, `unlock`: the job's files and the pass lock, used as "install / uninstall" and "A pass" say.
-- `queue`, `start-cloud`, `comment`, `log`: a pass's dispatch, used as "Dispatch" says. The log, `shift.log` in the same directory, holds one JSON line per dispatch and per usage-limit stop.
+- `queue`, `start-cloud`, `comment`, `log`: a pass's dispatch, used as "Dispatch" says. The log, `shift.log` in the same directory, holds one JSON line per dispatch, per start that timed out (`uncertain`) and per usage-limit stop.
 
 ## The shift's token
 
