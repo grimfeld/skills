@@ -3,7 +3,8 @@
 //
 //   node ship-media.mjs publish <pr> <manifest.json> [--repo <owner>/<repo>] [--remote <name>]
 //     Run with cwd inside the clone. manifest.json is a JSON array, in step order, of
-//     {"file": "<path to a .png>", "caption": "<step text>"}, plus at most one
+//     {"file": "<path to a .png>", "caption": "<step text>"} (a screenshot; "kind": "image" means the
+//     same, and screens.json lists it with no kind), plus at most one
 //     {"file": "<a .gif>", "caption": "…", "kind": "gif"} and one {"file": "<a .mp4>", …, "kind": "video"}
 //     (demo-video.mjs's demo). On <remote>'s `ship-media` branch (made as an orphan commit on first
 //     use) it replaces the folder pr-<n>/ with 01.png, 02.png, …, demo.gif, demo.mp4 and
@@ -146,9 +147,10 @@ function validatePr(pr) {
   return n;
 }
 
-// The file each manifest kind takes: its extension, and its name in pr-<n>/ (a screenshot, with no
-// kind, is numbered instead).
+// The file each demo kind takes: its extension, and its name in pr-<n>/. A screenshot (no kind, or
+// kind "image") is a .png, numbered instead.
 const KINDS = { gif: { ext: ".gif", name: "demo.gif" }, video: { ext: ".mp4", name: "demo.mp4" } };
+const isShot = (e) => e.kind === undefined || e.kind === "image";
 
 // Checks <pr> and the manifest's entries; returns the PR number.
 export function validate(pr, entries, cwd = process.cwd()) {
@@ -158,10 +160,13 @@ export function validate(pr, entries, cwd = process.cwd()) {
   entries.forEach((e, i) => {
     const at = `manifest entry ${i + 1}`;
     if (!e || typeof e !== "object") fail(`${at} is not an object`);
-    if (e.kind !== undefined && !Object.hasOwn(KINDS, e.kind)) fail(`${at}: kind must be "gif" or "video", or left out for a screenshot`);
-    if (e.kind !== undefined && seen.has(e.kind)) fail(`${at}: only one entry of kind "${e.kind}"`);
-    seen.add(e.kind);
-    const ext = e.kind ? KINDS[e.kind].ext : ".png";
+    let ext = ".png";
+    if (!isShot(e)) {
+      if (!Object.hasOwn(KINDS, e.kind)) fail(`${at}: kind must be "gif" or "video", or "image" or left out for a screenshot`);
+      if (seen.has(e.kind)) fail(`${at}: only one entry of kind "${e.kind}"`);
+      seen.add(e.kind);
+      ext = KINDS[e.kind].ext;
+    }
     if (typeof e.file !== "string" || !e.file.toLowerCase().endsWith(ext)) fail(`${at}: file must be a path ending in ${ext}`);
     const file = resolve(cwd, e.file);
     if (!existsSync(file) || !statSync(file).isFile()) fail(`${at}: no file at ${e.file}`);
@@ -180,12 +185,16 @@ export function publish({ cwd = process.cwd(), pr, entries, repo, remote = "orig
   }
   if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) fail(`--repo must be <owner>/<repo>, not "${repo}"`);
   const folder = `pr-${n}`;
-  const shots = entries.filter((e) => !e.kind);
+  // The screenshots, numbered in step order, then each demo found, in KINDS order.
+  const shots = entries.filter(isShot);
   const width = Math.max(2, String(shots.length).length);
-  const files = [
-    ...shots.map((e, i) => ({ path: `${folder}/${String(i + 1).padStart(width, "0")}.png`, e })),
-    ...Object.keys(KINDS).flatMap((kind) => entries.filter((e) => e.kind === kind).map((e) => ({ path: `${folder}/${KINDS[kind].name}`, e }))),
-  ].map(({ path, e }) => ({ path, data: readFileSync(resolve(cwd, e.file)), caption: e.caption, kind: e.kind }));
+  const demos = Object.keys(KINDS).map((kind) => entries.find((e) => e.kind === kind)).filter(Boolean);
+  const files = [...shots, ...demos].map((e, i) => ({
+    path: isShot(e) ? `${folder}/${String(i + 1).padStart(width, "0")}.png` : `${folder}/${KINDS[e.kind].name}`,
+    data: readFileSync(resolve(cwd, e.file)),
+    caption: e.caption,
+    kind: isShot(e) ? undefined : e.kind,
+  }));
   const screens = files.map((f) => ({ url: rawUrl(repo, f.path), caption: f.caption, ...(f.kind ? { kind: f.kind } : {}) }));
   commitShipMedia({
     cwd,
