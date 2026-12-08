@@ -23,10 +23,11 @@
 //     shipping.md says `Shift: paused`, is flagged on its line. Without --status, no flags.
 //
 //   lock --pid <pid> / unlock --pid <pid>
-//     The pass lock, ~/.ship/shift/pass.lock: a file created with O_EXCL holding the running
-//     pass's pid (the skill passes its claude process's pid). lock prints {acquired, pid}:
-//     acquired false, with the holder's pid, while a live pass holds it, and the pass exits at
-//     once; a lock whose pid is dead is taken over. unlock removes it only for the pid that holds
+//     The pass lock, ~/.ship/shift/pass.lock: a file holding the running pass's pid (the skill
+//     passes its claude process's pid), created whole by a hard link that fails if one is there.
+//     lock prints {acquired, pid}: acquired false, with the holder's pid, while a live pass holds
+//     it (or a lock under 5 seconds old has no pid yet: pid null), and the pass exits at once; a
+//     lock whose pid is dead is taken over atomically (rename). unlock removes it only for the pid that holds
 //     it, and prints {released, pid}. Both exit 0; read the JSON.
 //
 //   install-files --claude <absolute path to claude>
@@ -82,13 +83,13 @@
 //
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { fillBuilderPrompt, normalizeBuilds, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
+import { fillBuilderPrompt, normalizeBuilds, pidAlive, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -635,6 +636,7 @@ export function renderWrapper({ claude, dir }) {
 
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
+const PRIVATE_EXECUTABLE = 0o700;
 
 export function shiftDirs(env = process.env) {
   const home = env.SHIP_HOME || join(homedir(), ".ship");
@@ -672,17 +674,10 @@ export function writeConfig(config, env = process.env) {
   renameSync(tmp, dirs.config);
 }
 
-// --- the pass lock: pass.lock holds the running pass's pid, created with O_EXCL
+// --- the pass lock: pass.lock holds the running pass's pid, created whole (hard link) or not at all
 
-export function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-}
+// A lock this fresh with no readable pid may be a pass (of an older version) still writing it: held.
+export const FRESH_LOCK_MS = 5000;
 
 function lockHolder(dirs) {
   try {
@@ -698,28 +693,58 @@ const checkPid = (pid) => {
   return pid;
 };
 
-// Takes the lock for the pass `pid`. Held by a live pass: {acquired: false, pid: its pid}, and
-// this pass exits at once. Held by a dead one (or unreadable): taken over.
+// The same lock file: its inode and its write time (a rename or link changes its ctime, not these).
+const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev && a.mtimeMs === b.mtimeMs;
+
+// Moves a stale lock aside, atomically (rename), only if pass.lock is still the file `seen` (its
+// stat when judged stale). Two passes taking it over at once: one rename finds nothing; and one
+// that would move a lock another pass made since puts it back. → whether the stale lock is gone.
+export function takeOverLock(dirs, seen) {
+  const aside = `${dirs.lock}.${process.pid}.stale`;
+  try { renameSync(dirs.lock, aside); } catch (e) {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  }
+  if (sameFile(statSync(aside), seen)) {
+    unlinkSync(aside);
+    return true;
+  }
+  try { linkSync(aside, dirs.lock); } catch (e) { if (e.code !== "EEXIST") throw e; }
+  unlinkSync(aside);
+  return false;
+}
+
+// Takes the lock for the pass `pid`. The lock is written to a private file first, then linked to
+// pass.lock, which fails if one is there: a lock is never seen empty. Held by a live pass, or
+// fresh (FRESH_LOCK_MS) with no readable pid: {acquired: false, pid: its pid or null}, and this
+// pass exits at once. Held by a dead pass, or old and unreadable: taken over (takeOverLock).
 export function acquireLock(dirs, pid) {
   checkPid(pid);
   privateDirs(dirs);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(dirs.lock, "wx", PRIVATE_FILE);
+  const mine = `${dirs.lock}.${pid}.new`;
+  writeFileSync(mine, JSON.stringify({ pid, started_at: new Date().toISOString() }) + "\n", { mode: PRIVATE_FILE });
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        writeFileSync(fd, JSON.stringify({ pid, started_at: new Date().toISOString() }) + "\n");
-      } finally {
-        closeSync(fd);
+        linkSync(mine, dirs.lock);
+        return { acquired: true, pid };
+      } catch (e) {
+        if (e.code !== "EEXIST") throw e;
       }
-      return { acquired: true, pid };
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
+      let seen;
+      try { seen = statSync(dirs.lock); } catch (e) {
+        if (e.code === "ENOENT") continue;
+        throw e;
+      }
       const holder = lockHolder(dirs);
       if (pidAlive(holder)) return { acquired: false, pid: holder };
-      try { unlinkSync(dirs.lock); } catch { /* another pass took it over first */ }
+      if (holder === null && Date.now() - seen.mtimeMs < FRESH_LOCK_MS) return { acquired: false, pid: null };
+      takeOverLock(dirs, seen);
     }
+    return { acquired: false, pid: lockHolder(dirs) };
+  } finally {
+    try { unlinkSync(mine); } catch { /* already gone */ }
   }
-  return { acquired: false, pid: lockHolder(dirs) };
 }
 
 // Releases the lock if the pass `pid` holds it. Prints who held it (null: nobody).
@@ -748,7 +773,7 @@ export function installFiles(claude, env = process.env) {
   }
   const dirs = privateDirs(shiftDirs(env));
   const wrapperTmp = `${dirs.wrapper}.${process.pid}.tmp`;
-  writeFileSync(wrapperTmp, renderWrapper({ claude, dir: dirs.dir }), { mode: PRIVATE_DIR });
+  writeFileSync(wrapperTmp, renderWrapper({ claude, dir: dirs.dir }), { mode: PRIVATE_EXECUTABLE });
   renameSync(wrapperTmp, dirs.wrapper);
   mkdirSync(dirname(dirs.plist), { recursive: true });
   const plistTmp = `${dirs.plist}.${process.pid}.tmp`;

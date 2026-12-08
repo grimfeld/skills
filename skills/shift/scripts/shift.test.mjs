@@ -1,13 +1,13 @@
 // node --test skills/shift/scripts/shift.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, parseConfig as parse, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, parseConfig as parse, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -337,11 +337,38 @@ test("lock: a lock whose pass has died is taken over", () => {
   assert.deepEqual(acquireLock(dirs, process.pid), { acquired: true, pid: process.pid });
 });
 
-test("lock: an unreadable lock file is taken over", () => {
+const aged = (file, seconds) => { const t = Date.now() / 1000 - seconds; utimesSync(file, t, t); };
+
+test("lock: an unreadable lock file is taken over once it is a few seconds old", () => {
   const dirs = lockDirs();
   acquireLock(dirs, process.pid);
   writeFileSync(dirs.lock, "garbage");
+  aged(dirs.lock, 10);
   assert.equal(acquireLock(dirs, process.pid).acquired, true);
+  assert.deepEqual(readdirSync(dirs.dir).filter((f) => f.startsWith("pass.lock")), ["pass.lock"]);
+});
+
+test("lock: a fresh empty lock is a pass still writing its pid: held", () => {
+  const dirs = lockDirs();
+  acquireLock(dirs, process.pid);
+  writeFileSync(dirs.lock, "");
+  assert.deepEqual(acquireLock(dirs, process.pid + 1), { acquired: false, pid: null });
+  aged(dirs.lock, 10);
+  assert.equal(acquireLock(dirs, process.pid + 1).acquired, true);
+});
+
+test("lock: a takeover moves aside only the stale lock it judged; a lock another pass made since stays", () => {
+  const dirs = lockDirs();
+  acquireLock(dirs, deadPid());
+  const stale = statSync(dirs.lock);
+  // Another pass took the stale lock over first and now holds a new one.
+  releaseLock(dirs, JSON.parse(readFileSync(dirs.lock, "utf8")).pid);
+  acquireLock(dirs, process.pid);
+  assert.equal(takeOverLock(dirs, stale), false);
+  assert.equal(JSON.parse(readFileSync(dirs.lock, "utf8")).pid, process.pid);
+  assert.deepEqual(readdirSync(dirs.dir).filter((f) => f.startsWith("pass.lock")), ["pass.lock"]);
+  assert.equal(takeOverLock(dirs, statSync(dirs.lock)), true);
+  assert.equal(existsSync(dirs.lock), false);
 });
 
 test("unlock: only the pass holding the lock releases it", () => {
