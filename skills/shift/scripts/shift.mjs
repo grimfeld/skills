@@ -2,7 +2,8 @@
 // The deterministic rules behind /ship:shift. The skill makes dispatch's GitHub calls and keeps
 // the dialogue; this script reads and writes the shift's own files and makes no GitHub API call,
 // except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
-// `gh api` and fetches PR branches into the copies' own clone with git.
+// `gh api` and fetches PR branches into the copies' own clone with git, and answers.mjs (answers), which
+// edits the bodies of specs the owner answered on the Ship dashboard and comments on them.
 //
 //   config
 //     The shift's config, from ~/.ship/shift/config.json ($SHIP_HOME moves ~/.ship), read by
@@ -21,6 +22,10 @@
 //
 //   snapshot < pass.json
 //     The dashboard's `shift/snapshot` document, as JSON: see snapshot.mjs, which holds its rules.
+//
+//   answers --dir <dir> [--taken <k>] < pass.json
+//     Copies the owner's answers from the dashboard into their specs' Owner decisions: see
+//     answers.mjs, which reads and edits the spec bodies and comments itself with `gh api`.
 //
 //   remove <owner/repo>
 //     Drops the repo from the config, in any letter case. Prints {removed, repo, repos}.
@@ -653,6 +658,14 @@ function pidFlag(cmd, rest) {
   return Number(v);
 }
 
+// The build slots left after this pass's dispatch, and the usage-limit reset still ahead, for
+// recover.mjs and answers.mjs (which never import this script).
+function slots({ repos }, lines, now) {
+  const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo)]));
+  const p = passPlan({ repos: repos.map((r) => ({ ...r, issues: r.issues ?? [] })) }, { config: readConfig(), lines, now, records });
+  return { free: p.free - p.dispatch.length, limitReset: p.limitReset };
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
   // A command that starts something refuses while the token fails (notify.mjs's STARTS), as the
@@ -740,12 +753,10 @@ function route(cmd, rest) {
       // usage-limit reset, are handed over.
       return Promise.all([import("./recover.mjs"), import("./notify.mjs")]).then(([recover, notify]) => recover.main([cmd, ...rest], {
         hold: (plan) => notify.holdForToken(plan, notify.readNotified()),
-        slots: ({ repos }, lines, now) => {
-          const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo)]));
-          const p = passPlan({ repos: repos.map((r) => ({ ...r, issues: r.issues ?? [] })) }, { config: readConfig(), lines, now, records });
-          return { free: p.free - p.dispatch.length, limitReset: p.limitReset };
-        },
+        slots,
       }));
+    case "answers":
+      return import("./answers.mjs").then((answers) => answers.main(rest, { slots }));
     case "recovered":
     case "recovery-status":
     case "recovery-section":
@@ -774,7 +785,7 @@ function route(cmd, rest) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|snapshot|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
   }
 }
 
