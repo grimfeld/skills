@@ -718,9 +718,28 @@ test("cloud prompt: a bug is a bugs-only session run by fix-me", () => {
 
 test("cloud start: the session id from claude's JSON output", () => {
   assert.equal(startedSession('{"session_id":"session_01x","type":"result"}'), "session_01x");
-  assert.equal(startedSession('noise\n{"id":"session_02"}\n'), "session_02");
+  assert.equal(startedSession('noise\n{"session_id":"session_02"}\n'), "session_02");
   assert.equal(startedSession('{"session":{"id":"session_03"}}'), "session_03");
   assert.equal(startedSession("not json"), null);
+});
+
+test("cloud start: an error result, or a bare id, is no session", () => {
+  assert.equal(startedSession('{"type":"result","is_error":true,"session_id":"session_01x","result":"boom"}'), null);
+  assert.equal(startedSession('{"id":"msg_01"}'), null);
+});
+
+test("cli: start-cloud reads an exit-0 error result as a failure: a usage limit stops, another error logs nothing", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
+  mkdirSync(home);
+  const limit = fakeClaude(`echo '{"type":"result","is_error":true,"session_id":"session_5","result":"Claude AI usage limit reached|4102444800"}'`);
+  assert.deepEqual(JSON.parse(startCli(home, limit.bin, "--repo", "acme/app", "--spec", "12").stdout), { started: false, usageLimit: true, reset: "2100-01-01T00:00:00.000Z" });
+  const other = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
+  mkdirSync(other);
+  const boom = fakeClaude(`echo '{"type":"result","is_error":true,"session_id":"session_6","result":"boom"}'`);
+  const out = JSON.parse(startCli(other, boom.bin, "--repo", "acme/app", "--spec", "12").stdout);
+  assert.equal(out.started, false);
+  assert.match(out.error, /boom/);
+  assert.equal(existsSync(join(other, "shift", "shift.log")), false);
 });
 
 function fakeClaude(script) {

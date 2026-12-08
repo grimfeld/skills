@@ -494,15 +494,17 @@ export function cloudPrompt({ repo, kind = "spec", number }, { builder = readFil
   return check.replaceAll("{{ISSUES}}", `#${Number(number)}`) + fillBuilderPrompt(builder, { repo, build, host: "cloud" });
 }
 
-// The session id in `claude --cloud … --output-format json`'s output (its last JSON object that
-// names one: session_id, id or session.id), or null.
+// The session id in `claude --cloud … --output-format json`'s output: its last JSON object that
+// names one (session_id or session.id), or null. An object with is_error true is a failed start,
+// whatever id it names: null, and startCloud reads its text for a usage limit or an error.
 export function startedSession(stdout) {
   for (const line of String(stdout ?? "").trim().split("\n").reverse()) {
-    try {
-      const j = JSON.parse(line);
-      const id = j?.session_id ?? j?.session?.id ?? j?.id;
-      if (typeof id === "string" && id) return id;
-    } catch { /* not JSON */ }
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    if (!isObject(j)) continue;
+    if (j.is_error === true) return null;
+    const id = j.session_id ?? j.session?.id;
+    if (typeof id === "string" && id) return id;
   }
   return null;
 }
