@@ -1179,3 +1179,83 @@ test("needsCheckRead: an unchanged PR whose mergeability GitHub was still workin
   assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: "unknown" }, PR, false), true);
   for (const state of ["clean", "dirty", null]) assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: state }, PR, false), false, String(state));
 });
+
+// ---- The Shift panel (#302): the shift's snapshot in the dashboard's database.
+import { validSnapshot, shiftState, SHIFT_DOC } from "./board.mjs";
+
+const SNAPSHOT = () => ({
+  passAt: hoursAgo(0.1),
+  nextPassAt: new Date(NOW + 6 * 60e3).toISOString(),
+  cap: { now: 1, day: 1, night: 4, dayHours: [8, 20] },
+  token: { ok: true, expiresAt: "2027-03-01T00:00:00Z", unreachable: [] },
+  builds: [
+    { repo: "acme/app", spec: 21, title: "Builders decide", host: "mac", startedAt: hoursAgo(1), state: "running" },
+    { repo: "acme/web", spec: 5, title: "Pricing table", host: "cloud", startedAt: hoursAgo(3), state: "limit", resumesAt: hoursAgo(-1) },
+  ],
+  recoveries: [{ repo: "acme/app", spec: 7, at: hoursAgo(30), cause: "crashed", action: "redispatched", outcome: "ready" }],
+  decisions: [{
+    repo: "acme/app", spec: 7, pr: 40, question: "Count archived chores?", category: "scope",
+    options: [{ key: "a", text: "Yes", recommended: true }, { key: "b", text: "No", recommended: false }], since: hoursAgo(2),
+  }],
+  tryCopies: [{ repo: "acme/app", pr: 37, command: "/ship:shift try acme/app#37" }],
+});
+
+// Set (or, with DROP, remove) the field at a dotted path of a fresh snapshot.
+const DROP = Symbol("drop");
+const changed = (path, value) => {
+  const snap = SNAPSHOT();
+  const keys = path.split(".");
+  const last = keys.pop();
+  const parent = keys.reduce((o, k) => o[k], snap);
+  if (value === DROP) delete parent[last]; else parent[last] = value;
+  return snap;
+};
+
+test("validSnapshot: a whole, well-typed snapshot comes back as it is", () => {
+  const snap = SNAPSHOT();
+  assert.equal(validSnapshot(snap), snap);
+});
+
+test("validSnapshot: optional resumesAt, a null pr or expiresAt, empty lists and extra fields are fine", () => {
+  for (const [path, value] of [
+    ["builds.1.resumesAt", DROP], ["builds.1.resumesAt", null], ["decisions.0.pr", null], ["token.expiresAt", null],
+    ["builds", []], ["recoveries", []], ["decisions", []], ["tryCopies", []], ["token.unreachable", ["acme/old"]],
+    ["version", 2], ["builds.0.session", "session_1"], ["cap.note", "weekend"],
+  ]) assert.ok(validSnapshot(changed(path, value)), `${path} = ${String(value === DROP ? "dropped" : JSON.stringify(value))}`);
+});
+
+test("validSnapshot: a missing or mistyped field anywhere makes it malformed", () => {
+  const cases = [
+    ["passAt", DROP], ["passAt", "yesterday"], ["passAt", 1700000000000], ["nextPassAt", DROP], ["nextPassAt", ""],
+    ["cap", DROP], ["cap", 1], ["cap.now", DROP], ["cap.now", "1"], ["cap.now", -1], ["cap.now", 1.5], ["cap.day", null], ["cap.night", "4"],
+    ["cap.dayHours", DROP], ["cap.dayHours", "08-20"], ["cap.dayHours", [8]], ["cap.dayHours", [8, 25]], ["cap.dayHours", ["8", "20"]],
+    ["token", DROP], ["token", null], ["token.ok", DROP], ["token.ok", "yes"], ["token.expiresAt", DROP], ["token.expiresAt", "soon"],
+    ["token.unreachable", DROP], ["token.unreachable", "acme/old"], ["token.unreachable", [3]],
+    ["builds", DROP], ["builds", {}], ["builds.0", null], ["builds.0.repo", DROP], ["builds.0.repo", 3], ["builds.0.spec", "21"], ["builds.0.spec", 0],
+    ["builds.0.title", DROP], ["builds.0.host", "laptop"], ["builds.0.host", DROP], ["builds.0.startedAt", "now"],
+    ["builds.0.state", "crashed"], ["builds.0.state", DROP], ["builds.1.resumesAt", "later"],
+    ["recoveries", DROP], ["recoveries", null], ["recoveries.0.repo", DROP], ["recoveries.0.spec", null], ["recoveries.0.at", "x"],
+    ["recoveries.0.cause", DROP], ["recoveries.0.action", 1], ["recoveries.0.outcome", null],
+    ["decisions", DROP], ["decisions", "none"], ["decisions.0.repo", null], ["decisions.0.spec", DROP], ["decisions.0.pr", "40"],
+    ["decisions.0.question", DROP], ["decisions.0.category", 2], ["decisions.0.options", DROP], ["decisions.0.options", {}],
+    ["decisions.0.options.0.key", DROP], ["decisions.0.options.0.text", 1], ["decisions.0.options.0.recommended", "yes"],
+    ["decisions.0.since", "earlier"],
+    ["tryCopies", DROP], ["tryCopies", {}], ["tryCopies.0.repo", DROP], ["tryCopies.0.pr", DROP], ["tryCopies.0.pr", -2], ["tryCopies.0.command", null],
+  ];
+  for (const [path, value] of cases) {
+    assert.equal(validSnapshot(changed(path, value)), null, `${path} = ${value === DROP ? "dropped" : JSON.stringify(value)}`);
+  }
+  for (const bad of [null, undefined, "{}", [], 3]) assert.equal(validSnapshot(bad), null, JSON.stringify(bad));
+});
+
+test("shiftState: loading, not reported (no database, no document, a read error), malformed, reported", () => {
+  assert.equal(SHIFT_DOC, "shift/snapshot");
+  assert.deepEqual(shiftState({ loading: true }), { state: "loading" });
+  assert.deepEqual(shiftState({ db: false }), { state: "unreported", code: null });
+  assert.deepEqual(shiftState({ exists: false }), { state: "unreported", code: null });
+  assert.deepEqual(shiftState({ error: "not_granted" }), { state: "unreported", code: "not_granted" });
+  assert.deepEqual(shiftState({ error: undefined }), { state: "unreported", code: "unavailable" });
+  assert.deepEqual(shiftState({ exists: true, data: { passAt: "x" } }), { state: "malformed" });
+  const snap = SNAPSHOT();
+  assert.deepEqual(shiftState({ exists: true, data: snap }), { state: "reported", snapshot: snap });
+});
