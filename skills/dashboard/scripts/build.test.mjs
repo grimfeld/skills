@@ -32,10 +32,15 @@ test("build fails when the page has no placeholder", () => {
   );
 });
 
-test("SKILL.md's capabilities name exactly the connector tools the page calls", () => {
+test("SKILL.md's capabilities name exactly the connector tools the page calls, and declare the database and the viewer", () => {
   const skill = readFileSync(join(here, "..", "SKILL.md"), "utf8");
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
-  const declared = JSON.parse(skill.match(/```json\n([^]*?)\n```/)[1]).mcp.servers;
+  const capabilities = JSON.parse(skill.match(/```json\n([^]*?)\n```/)[1]);
+  assert.deepEqual(Object.keys(capabilities).sort(), ["db", "mcp", "user"]);
+  // Only the owner and editors (admin) write the database, and only they read it.
+  assert.deepEqual(capabilities.db, { rules: [{ path: "", read: "admin", write: "admin" }] });
+  assert.deepEqual(capabilities.user, {});
+  const declared = capabilities.mcp.servers;
   const literal = page.match(/const CONNECTORS = (\{[^]*?\n\s*\});/)[1];
   const called = Object.values(new Function(`return ${literal}`)());
   const shape = (servers) => Object.fromEntries(servers.map((s) => [s.server, [...s.tools].sort()]));
@@ -131,4 +136,25 @@ test("Continue and Start are the card's renderSkill under move- data-keys; Unblo
   assert.ok(checks, "readChecks is found");
   assert.deepEqual([...checks.matchAll(/one\("(\w+)"\)/g)].map((m) => m[1]), ["get_check_runs", "get_status", "get"]);
   assert.match(checks, /readOnce\("pull_request_read", \{ method, owner, repo, pullNumber: p\.number \}/);
+});
+
+test("the page reads the database once, in readSnapshot, and never writes it; its GitHub writes are the ones above", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const read = page.match(/async function readSnapshot\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(read, "readSnapshot is found");
+  // The database is reached in one place: readSnapshot's use("db"), which never leaves the function.
+  assert.deepEqual([...page.matchAll(/use\("db"\)/g)].length, 1, "one use(\"db\")");
+  assert.match(read, /const db = await use\("db"\);/);
+  assert.deepEqual([...read.matchAll(/\bdb\.(\w+)\(([^)]*)\)\.(\w+)\(\)/g)].map((m) => m.slice(1).join(" ")), ["doc SHIFT_DOC get"], "one read: get on the snapshot");
+  // The variable db (not the "db" name or a { db: false } key): declared, tested, read once; never returned or stored.
+  assert.equal([...read.matchAll(/(?<!["\w])db(?![":\w])/g)].length, 3);
+  assert.doesNotMatch(read, /\.(set|update|delete|add|acquire|collection|onSnapshot)\(/);
+  // Nowhere else on the page: no other way into the database, no subscription, no write.
+  assert.doesNotMatch(page, /use\(["'](?!db")\w*["']\)[^;]*\.doc\(/);
+  assert.equal([...page.matchAll(/\.doc\(/g)].length, 1, "one .doc( on the page");
+  assert.doesNotMatch(page, /onSnapshot|\.acquire\(|\.collection\(|claude\.use\("db"\)/);
+  // readSnapshot is called only from loadShift, which load, Refresh and the 5-minute timer call.
+  assert.deepEqual([...page.matchAll(/(?<!function )readSnapshot\(\)/g)].length, 1);
+  assert.deepEqual([...page.matchAll(/(?<!function )loadShift\(\)/g)].length, 3, "boot, refresh, the REFETCH timer");
+  assert.equal(board.match(/export const SHIFT_DOC = "([^"]+)";/)?.[1], "shift/snapshot");
 });

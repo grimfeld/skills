@@ -1,7 +1,7 @@
 // node --test skills/dashboard/scripts/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toCards, counts, ago, BUCKETS, normaliseRepo, mergeProjects, sortBucket, LANDED_WINDOW, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, skillFor, preselectEnvironment, sessionLink, singleFlight } from "./board.mjs";
+import { toCards, counts, ago, BUCKETS, normaliseRepo, mergeProjects, sortBucket, LANDED_WINDOW, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, skillFor, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW - h * 3600e3).toISOString();
@@ -1178,4 +1178,176 @@ test("groupMoves: all five groups in the spec's order, each oldest first", () =>
 test("needsCheckRead: an unchanged PR whose mergeability GitHub was still working out is re-read; a known one isn't", () => {
   assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: "unknown" }, PR, false), true);
   for (const state of ["clean", "dirty", null]) assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: state }, PR, false), false, String(state));
+});
+
+// ---- The Shift panel (#302): the shift's snapshot in the dashboard's database.
+
+const SNAPSHOT = () => ({
+  passAt: hoursAgo(0.1),
+  nextPassAt: new Date(NOW + 6 * 60e3).toISOString(),
+  cap: { now: 1, day: 1, night: 4, dayHours: [8, 20] },
+  token: { ok: true, expiresAt: "2027-03-01T00:00:00Z", unreachable: [] },
+  builds: [
+    { repo: "acme/app", spec: 21, title: "Builders decide", host: "mac", startedAt: hoursAgo(1), state: "running" },
+    { repo: "acme/web", spec: 5, title: "Pricing table", host: "cloud", startedAt: hoursAgo(3), state: "limit", resumesAt: hoursAgo(-1) },
+  ],
+  recoveries: [{ repo: "acme/app", spec: 7, at: hoursAgo(30), cause: "crashed", action: "redispatched", outcome: "ready" }],
+  decisions: [{
+    repo: "acme/app", spec: 7, pr: 40, question: "Count archived chores?", category: "scope",
+    options: [{ key: "a", text: "Yes", recommended: true }, { key: "b", text: "No", recommended: false }], since: hoursAgo(2),
+  }],
+  tryCopies: [{ repo: "acme/app", pr: 37, command: "/ship:shift try acme/app#37" }],
+});
+
+// Set (or, with DROP, remove) the field at a dotted path of a fresh snapshot.
+const DROP = Symbol("drop");
+const changed = (path, value) => {
+  const snap = SNAPSHOT();
+  const keys = path.split(".");
+  const last = keys.pop();
+  const parent = keys.reduce((o, k) => o[k], snap);
+  if (value === DROP) delete parent[last]; else parent[last] = value;
+  return snap;
+};
+
+test("validSnapshot: a whole, well-typed snapshot comes back as it is", () => {
+  const snap = SNAPSHOT();
+  assert.equal(validSnapshot(snap), snap);
+});
+
+test("validSnapshot: optional resumesAt, a null pr or expiresAt, empty lists and extra fields are fine", () => {
+  for (const [path, value] of [
+    ["builds.1.resumesAt", DROP], ["builds.1.resumesAt", null], ["decisions.0.pr", null], ["token.expiresAt", null],
+    ["builds", []], ["recoveries", []], ["decisions", []], ["tryCopies", []], ["token.unreachable", ["acme/old"]],
+    ["version", 2], ["builds.0.session", "session_1"], ["cap.note", "weekend"],
+  ]) assert.ok(validSnapshot(changed(path, value)), `${path} = ${String(value === DROP ? "dropped" : JSON.stringify(value))}`);
+});
+
+test("validSnapshot: a missing or mistyped field anywhere makes it malformed", () => {
+  const cases = [
+    ["passAt", DROP], ["passAt", "yesterday"], ["passAt", 1700000000000], ["nextPassAt", DROP], ["nextPassAt", ""],
+    ["cap", DROP], ["cap", 1], ["cap.now", DROP], ["cap.now", "1"], ["cap.now", -1], ["cap.now", 1.5], ["cap.day", null], ["cap.night", "4"],
+    ["cap.dayHours", DROP], ["cap.dayHours", "08-20"], ["cap.dayHours", [8]], ["cap.dayHours", [8, 25]], ["cap.dayHours", ["8", "20"]],
+    ["token", DROP], ["token", null], ["token.ok", DROP], ["token.ok", "yes"], ["token.expiresAt", DROP], ["token.expiresAt", "soon"],
+    ["token.unreachable", DROP], ["token.unreachable", "acme/old"], ["token.unreachable", [3]],
+    ["builds", DROP], ["builds", {}], ["builds.0", null], ["builds.0.repo", DROP], ["builds.0.repo", 3], ["builds.0.spec", "21"], ["builds.0.spec", 0],
+    ["builds.0.title", DROP], ["builds.0.host", "laptop"], ["builds.0.host", DROP], ["builds.0.startedAt", "now"],
+    ["builds.0.state", "crashed"], ["builds.0.state", DROP], ["builds.1.resumesAt", "later"],
+    ["recoveries", DROP], ["recoveries", null], ["recoveries.0.repo", DROP], ["recoveries.0.spec", null], ["recoveries.0.at", "x"],
+    ["recoveries.0.cause", DROP], ["recoveries.0.action", 1], ["recoveries.0.outcome", null],
+    ["decisions", DROP], ["decisions", "none"], ["decisions.0.repo", null], ["decisions.0.spec", DROP], ["decisions.0.pr", "40"],
+    ["decisions.0.question", DROP], ["decisions.0.category", 2], ["decisions.0.options", DROP], ["decisions.0.options", {}],
+    ["decisions.0.options.0.key", DROP], ["decisions.0.options.0.text", 1], ["decisions.0.options.0.recommended", "yes"],
+    ["decisions.0.since", "earlier"],
+    ["tryCopies", DROP], ["tryCopies", {}], ["tryCopies.0.repo", DROP], ["tryCopies.0.pr", DROP], ["tryCopies.0.pr", -2], ["tryCopies.0.command", null],
+  ];
+  for (const [path, value] of cases) {
+    assert.equal(validSnapshot(changed(path, value)), null, `${path} = ${value === DROP ? "dropped" : JSON.stringify(value)}`);
+  }
+  for (const bad of [null, undefined, "{}", [], 3]) assert.equal(validSnapshot(bad), null, JSON.stringify(bad));
+});
+
+test("shiftState: loading, not reported (no database, no document, a read error), malformed, reported", () => {
+  assert.equal(SHIFT_DOC, "shift/snapshot");
+  assert.deepEqual(shiftState({ loading: true }), { state: "loading" });
+  assert.deepEqual(shiftState({ db: false }), { state: "unreported", code: null });
+  assert.deepEqual(shiftState({ exists: false }), { state: "unreported", code: null });
+  assert.deepEqual(shiftState({ error: "not_granted" }), { state: "unreported", code: "not_granted" });
+  assert.deepEqual(shiftState({ error: undefined }), { state: "unreported", code: "unavailable" });
+  assert.deepEqual(shiftState({ exists: true, data: { passAt: "x" } }), { state: "malformed" });
+  const snap = SNAPSHOT();
+  assert.deepEqual(shiftState({ exists: true, data: snap }), { state: "reported", snapshot: snap });
+});
+
+// ---- The Shift panel's contents (#373): what a valid snapshot shows, and the empty main column.
+test("nextPassMinutes: minutes to the next pass, rounded up, never negative", () => {
+  const at = (ms) => ({ nextPassAt: new Date(NOW + ms).toISOString() });
+  assert.equal(nextPassMinutes(at(6 * 60e3), NOW), 6);
+  assert.equal(nextPassMinutes(at(5 * 60e3 + 1000), NOW), 6);
+  assert.equal(nextPassMinutes(at(30e3), NOW), 1);
+  assert.equal(nextPassMinutes(at(0), NOW), 0);
+  assert.equal(nextPassMinutes(at(-20 * 60e3), NOW), 0);
+});
+
+test("clearText: the empty main column, with the next pass when there is a snapshot", () => {
+  const next = (min) => ({ ...SNAPSHOT(), nextPassAt: new Date(NOW + min * 60e3).toISOString() });
+  assert.equal(clearText(2, null, NOW), "Nothing needs you. 2 building.");
+  assert.equal(clearText(0, next(6), NOW), "Nothing needs you. 0 building, next pass in 6 min.");
+  assert.equal(clearText(3, next(1), NOW), "Nothing needs you. 3 building, next pass in 1 min.");
+  assert.equal(clearText(1, next(-3), NOW), "Nothing needs you. 1 building, next pass due.");
+});
+
+test("capInForce: names day or night from the snapshot's caps, not the clock", () => {
+  const cap = { now: 1, day: 1, night: 4, dayHours: [8, 20] };
+  assert.equal(capInForce(cap), "cap 1 (day)");
+  assert.equal(capInForce({ ...cap, now: 4 }), "cap 4 (night)");
+  assert.equal(capInForce({ ...cap, now: 2 }), "cap 2", "matches neither");
+  assert.equal(capInForce({ now: 3, day: 3, night: 3, dayHours: [8, 20] }), "cap 3", "day and night are the same");
+});
+
+test("nextPassText: next pass in N min, or due", () => {
+  const at = (ms) => ({ nextPassAt: new Date(NOW + ms).toISOString() });
+  assert.equal(nextPassText(at(6 * 60e3), NOW), "next pass in 6 min");
+  assert.equal(nextPassText(at(-60e3), NOW), "next pass due");
+});
+
+test("shiftView: the last pass, its age (stale over 30 min), the next pass, the cap in force", () => {
+  const view = shiftView(SNAPSHOT(), NOW);
+  assert.deepEqual(view.pass, { at: hoursAgo(0.1), age: "6 min ago", stale: false, next: "next pass in 6 min" });
+  assert.equal(view.cap, "cap 1 (day)");
+  assert.equal(shiftView(changed("cap.now", 4), NOW).cap, "cap 4 (night)");
+  const minsAgo = (m) => new Date(NOW - m * 60e3).toISOString();
+  assert.equal(shiftView(changed("passAt", minsAgo(30)), NOW).pass.stale, false);
+  assert.deepEqual(shiftView(changed("passAt", minsAgo(31)), NOW).pass, { at: minsAgo(31), age: "31 min ago", stale: true, next: "next pass in 6 min" });
+  assert.equal(shiftView(changed("passAt", hoursAgo(5)), NOW).pass.age, "5 h ago");
+  assert.equal(shiftView(changed("nextPassAt", minsAgo(2)), NOW).pass.next, "next pass due");
+});
+
+test("shiftView: token health, and the repos the token can't reach", () => {
+  const token = (patch) => shiftView(changed("token", { ok: true, expiresAt: null, unreachable: [], ...patch }), NOW);
+  const inDays = (d) => new Date(NOW + d * 24 * 3600e3).toISOString();
+  assert.deepEqual(token({}).token, { text: "token OK", tone: null });
+  assert.deepEqual(token({ expiresAt: inDays(30) }).token, { text: "token OK", tone: null });
+  assert.deepEqual(token({ expiresAt: inDays(7) }).token, { text: "token expires in 7 d", tone: "warn" });
+  assert.deepEqual(token({ expiresAt: inDays(2.5) }).token, { text: "token expires in 3 d", tone: "warn" });
+  assert.deepEqual(token({ expiresAt: inDays(0.1) }).token, { text: "token expires in 1 d", tone: "warn" });
+  assert.deepEqual(token({ expiresAt: inDays(-1) }).token, { text: "token expired", tone: "bad" });
+  assert.deepEqual(token({ ok: false, expiresAt: inDays(30) }).token, { text: "token problem", tone: "bad" });
+  assert.equal(token({}).unreachable, null);
+  assert.deepEqual(token({ unreachable: ["acme/old"] }).unreachable, { text: "1 repo unreachable", repos: ["acme/old"] });
+  assert.deepEqual(token({ unreachable: ["acme/old", "acme/gone"] }).unreachable, { text: "2 repos unreachable", repos: ["acme/old", "acme/gone"] });
+});
+
+test("shiftView: each running build, with its link, host, elapsed time and state", () => {
+  const resumes = new Date(2026, 10, 23, 14, 5).toISOString(); // 14:05 local, whatever the zone
+  const snap = changed("builds", [
+    { repo: "acme/app", spec: 21, title: "Builders decide", host: "mac", startedAt: hoursAgo(1), state: "running" },
+    { repo: "acme/web", spec: 5, title: "Pricing table", host: "cloud", startedAt: hoursAgo(0.5), state: "stalled" },
+    { repo: "acme/web", spec: 6, title: "Footer", host: "cloud", startedAt: hoursAgo(3), state: "limit", resumesAt: resumes },
+    { repo: "not a repo", spec: 9, title: "Odd", host: "cloud", startedAt: hoursAgo(50), state: "limit", resumesAt: null },
+  ]);
+  assert.deepEqual(shiftView(snap, NOW).builds, [
+    { repo: "acme/app", spec: 21, url: "https://github.com/acme/app/issues/21", title: "Builders decide", host: "mac", elapsed: "1 h", state: "running", tone: null },
+    { repo: "acme/web", spec: 5, url: "https://github.com/acme/web/issues/5", title: "Pricing table", host: "cloud", elapsed: "30 min", state: "stalled", tone: "warn" },
+    { repo: "acme/web", spec: 6, url: "https://github.com/acme/web/issues/6", title: "Footer", host: "cloud", elapsed: "3 h", state: "at the limit, until 14:05", tone: "warn" },
+    { repo: "not a repo", spec: 9, url: null, title: "Odd", host: "cloud", elapsed: "2 d", state: "at the limit", tone: "warn" },
+  ]);
+  // Only a plain owner/name links: a URL or a path in repo stays text.
+  for (const repo of ["https://github.com/acme/app", "acme/app/issues", "javascript:alert(1)//a/b"]) {
+    assert.equal(shiftView(changed("builds.0.repo", repo), NOW).builds[0].url, null, repo);
+  }
+});
+
+test("shiftView: the last 7 days' recoveries, newest first, cause → action → outcome", () => {
+  const snap = changed("recoveries", [
+    { repo: "acme/app", spec: 7, at: hoursAgo(30), cause: "crashed", action: "redispatched", outcome: "ready" },
+    { repo: "acme/web", spec: 8, at: hoursAgo(2), cause: "stalled 2 h", action: "restarted", outcome: "building" },
+    { repo: "bad repo", spec: 9, at: hoursAgo(100), cause: "c", action: "a", outcome: "o" },
+  ]);
+  assert.deepEqual(shiftView(snap, NOW).recoveries, [
+    { repo: "acme/web", spec: 8, url: "https://github.com/acme/web/issues/8", cause: "stalled 2 h", action: "restarted", outcome: "building", age: "2 h ago" },
+    { repo: "acme/app", spec: 7, url: "https://github.com/acme/app/issues/7", cause: "crashed", action: "redispatched", outcome: "ready", age: "30 h ago" },
+    { repo: "bad repo", spec: 9, url: null, cause: "c", action: "a", outcome: "o", age: "4 d ago" },
+  ]);
+  assert.deepEqual(shiftView(changed("recoveries", []), NOW).recoveries, []);
 });

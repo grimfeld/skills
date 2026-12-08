@@ -252,6 +252,43 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .rail .project .land { grid-column: 1 / -1; width: 100%; }
 .rail .project.is-error .btn { justify-self: end; }
 .project .name .row-error { font-family: var(--font-body); font-weight: 400; }
+/* Rail panels: the Shift panel first (the shift's snapshot, from the dashboard's database). */
+.panel { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0; }
+.panel > h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.shift-body { display: grid; gap: 6px; min-width: 0; }
+.shift-body p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.shift-body .shift-off { color: var(--muted); }
+.shift-body code { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+.shift-body .tone-warn { color: var(--warn); }
+.shift-body .tone-bad { color: var(--danger); }
+.shift-body .sep { opacity: 0.6; }
+.shift-pass .shift-age { font-weight: 500; color: var(--good); }
+.shift-pass .shift-age.tone-bad { color: var(--danger); }
+.shift-next, .shift-body .shift-meta { color: var(--muted); }
+.shift-body .shift-meta { font-size: 13px; display: flex; flex-wrap: wrap; gap: 0 6px; }
+.shift-builds, .shift-recovered ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+.shift-builds { padding-top: 6px; border-top: 1px solid var(--line); }
+.shift-build { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: start; min-width: 0; }
+.host { font-size: 12px; line-height: 1; padding: 3px 7px; border-radius: 999px; margin-top: 2px; color: var(--host); border: 1px solid color-mix(in srgb, var(--host) 45%, var(--line)); background: color-mix(in srgb, var(--host) 12%, transparent); }
+.host-cloud { --host: var(--flight); }
+.host-mac { --host: var(--ready); }
+.shift-build-text { display: grid; gap: 2px; min-width: 0; }
+.shift-body .shift-build-what { font-size: 13px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.shift-body .shift-state { font-size: 12px; color: var(--muted); }
+.shift-body .shift-state.tone-warn { color: var(--warn); }
+.shift-elapsed { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.shift-ref { color: var(--muted); font-size: 12px; text-decoration: none; }
+a.shift-ref:hover { text-decoration: underline; color: var(--accent); }
+.shift-recovered { padding-top: 6px; border-top: 1px solid var(--line); font-size: 13px; }
+.shift-recovered summary { cursor: pointer; color: var(--muted); min-height: 24px; }
+.shift-recovered ul { margin-top: 8px; }
+.shift-body .shift-recovered p { font-size: 13px; }
+.shift-body .shift-chain { color: var(--fg); }
+.shift-body .shift-recovery-at { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; color: var(--muted); }
+.shift-skeleton { display: grid; gap: 8px; padding-block: 2px; }
+.shift-skeleton span { display: block; height: 14px; border-radius: 6px; background: var(--skeleton); animation: pulse 1.4s ease-in-out infinite; }
+.shift-skeleton span:first-child { width: 60%; }
+.shift-skeleton span + span { width: 85%; }
 @media (max-width: 720px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .move { grid-template-columns: minmax(0, 1fr); }
@@ -363,7 +400,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <h2 class="moves-title" id="moves-title" tabindex="-1">Your move</h2>
     <div class="groups" id="groups"></div>
   </main>
-  <aside class="rail" aria-label="Projects and buckets">
+  <aside class="rail" aria-label="Shift, projects and buckets">
+    <section class="panel shift" id="shift" aria-labelledby="shift-title" aria-busy="true">
+      <h2 id="shift-title">Shift</h2>
+      <div class="shift-body" id="shift-body"></div>
+    </section>
     <div class="toolbar">
       <form class="addrepo" id="addrepo" autocomplete="off">
         <label class="sr-only" for="addrepo-name">Repository to add</label>
@@ -1249,14 +1290,105 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   setInterval(() => {
     if (!state.mcp || document.hidden) return;
     for (const load of loads.values()) load.poll?.();
+    loadShift();
   }, REFETCH);
 
   // A file-read refusal (or a lost connector) is re-tested from the start: boot() asks the
   // connector for its tools again and clears the refusal, so Add repo and Rescan come back if allowed.
   async function refresh() {
     if (!state.mcp || connectorShowing() || state.fileReads) return boot();
+    loadShift();
     try { await state.mcp.invalidate(GH); } catch { stopAll(); syncWatches(); }
     for (const load of loads.values()) { load.poll?.(true); readChecks(load, true); readShip(load); }
+  }
+
+  // ---- The Shift panel: each pass, the shift (#292) writes board.mjs's SHIFT_DOC into this page's
+  // database. The page only reads it, in readSnapshot and nowhere else (build.test.mjs checks): once
+  // per load, on Refresh and on the 5-minute timer. The page also declares `user`, unused for now:
+  // it is for answering decisions on the page (#306), whose answers record who gave them (`by`).
+
+  const SHIFT_WAIT = 10e3; // the database can stay silent (viewer not answering, network): stop the skeleton
+  let shiftRead = { loading: true };
+  let shiftSeq = 0;
+
+  // The page's one database call: a single read of the snapshot. Never rejects.
+  async function readSnapshot() {
+    const db = await use("db");
+    if (!db) return { db: false };
+    try {
+      const doc = await db.doc(SHIFT_DOC).get();
+      return { exists: doc.exists, data: doc.exists ? doc.data() : undefined };
+    } catch (e) {
+      return { error: e?.code };
+    }
+  }
+
+  // Reads it again; until the answer, the panel keeps what it shows (the skeleton only on the first load).
+  async function loadShift() {
+    const seq = ++shiftSeq;
+    const timer = setTimeout(() => {
+      if (seq === shiftSeq && shiftRead.loading) { shiftRead = { error: "timeout" }; renderShift(); }
+    }, SHIFT_WAIT);
+    const read = await readSnapshot();
+    clearTimeout(timer);
+    if (seq !== shiftSeq) return;
+    shiftRead = read;
+    renderShift();
+    scheduleRender(); // the empty main column names the next pass
+  }
+
+  // A valid snapshot's contents, from board.mjs's shiftView. Every string in it is the shift's data:
+  // el's text and title attributes only, never markup.
+  const toneClass = (tone) => (tone ? `tone-${tone}` : "");
+  const classes = (...names) => names.filter(Boolean).join(" ");
+  // Whether the "Recovered" list is open: kept here because every render rebuilds the details.
+  let recoveredOpen = false;
+  const specRef = (item) => (item.url
+    ? el("a", { class: "shift-ref mono", href: item.url, target: "_blank", rel: "noopener", text: `${item.repo} #${item.spec}` })
+    : el("span", { class: "shift-ref mono", text: `${item.repo} #${item.spec}` }));
+
+  function renderSnapshot(snap) {
+    const v = shiftView(snap, Date.now());
+    const pass = el("p", { class: "shift-pass" }, "Last pass ",
+      el("time", { class: classes("shift-age", toneClass(v.pass.stale && "bad")), datetime: v.pass.at, title: new Date(Date.parse(v.pass.at)).toLocaleString(), text: v.pass.age }),
+      " ", el("span", { class: "shift-next", text: `· ${v.pass.next}` }));
+    const meta = el("p", { class: "shift-meta" }, el("span", { text: v.cap }), sep(), el("span", { class: toneClass(v.token.tone), text: v.token.text }),
+      ...(v.unreachable ? [sep(), el("span", { class: "tone-warn", title: v.unreachable.repos.join(", "), text: v.unreachable.text })] : []));
+    const builds = v.builds.length
+      ? el("ul", { class: "shift-builds", "aria-label": "Running builds" }, ...v.builds.map((b) => el("li", { class: "shift-build" },
+        el("span", { class: `host host-${b.host} mono`, text: b.host }),
+        el("div", { class: "shift-build-text" },
+          el("p", { class: "shift-build-what" }, specRef(b), " ", el("span", { text: b.title })),
+          el("p", { class: classes("shift-state", toneClass(b.tone)), text: b.state })),
+        el("span", { class: "shift-elapsed mono", title: "Running for", text: b.elapsed }))))
+      : el("p", { class: "shift-off", text: "No builds running" });
+    const recovered = `Recovered · 7 days: ${v.recoveries.length}`;
+    const list = v.recoveries.length
+      ? el("details", { class: "shift-recovered", ...(recoveredOpen ? { open: "" } : {}) },
+        el("summary", { "data-key": "shift-recovered", text: recovered }),
+        el("ul", {}, ...v.recoveries.map((r) => el("li", {},
+          el("p", { class: "shift-recovery-at" }, specRef(r), sep(), el("span", { class: "shift-off", text: r.age })),
+          el("p", { class: "shift-chain", text: `${r.cause} → ${r.action} → ${r.outcome}` })))))
+      : el("p", { class: "shift-off", text: recovered });
+    list.addEventListener?.("toggle", () => { recoveredOpen = list.open; });
+    const recoveries = list;
+    return [pass, meta, builds, recoveries];
+  }
+
+  const SHIFT_PANEL = {
+    loading: () => [el("div", { class: "shift-skeleton" }, el("span"), el("span")),
+      el("p", { class: "sr-only", role: "status", text: "Loading the shift's report" })],
+    // No database here, no snapshot yet, or a read that failed (its code on hover).
+    unreported: ({ code }) => [el("p", { class: "shift-off", ...(code ? { title: `Couldn't read the shift's snapshot (${code})` } : {}) },
+      "The shift hasn't reported. Is ", el("code", { text: "/ship:shift install" }), " done?")],
+    malformed: () => [el("p", { class: "shift-off", text: "shift: no data" })],
+    reported: ({ snapshot }) => renderSnapshot(snapshot),
+  };
+
+  function renderShift() {
+    const panel = shiftState(shiftRead);
+    $("shift").setAttribute("aria-busy", String(panel.state === "loading"));
+    $("shift-body").replaceChildren(...SHIFT_PANEL[panel.state](panel));
   }
 
   // ---- Rendering
@@ -1480,14 +1612,15 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     el("div", { class: "move-text" }, el("span"), el("span")), el("div", { class: "move-act" }, el("span")));
 
   // groups: groupMoves' answer. loading: some project hasn't answered yet (skeleton rows follow what has).
-  // building: open spec:building specs across the loaded projects, for the empty column.
-  function renderMoves(groups, { loading, building, cardOf }) {
+  // building: open spec:building specs across the loaded projects, and snapshot: the shift's (or null),
+  // for the empty column.
+  function renderMoves(groups, { loading, building, snapshot, cardOf }) {
     const out = groups.map((g) => el("section", { class: `group t-${g.tone}`, "data-group": g.id, "aria-labelledby": `group-${g.id}` },
       el("h3", { id: `group-${g.id}` }, el("span", { class: "dot", "aria-hidden": "true" }), g.title,
         el("span", { class: "group-n mono", text: String(g.rows.length) }), el("span", { class: "group-hint", text: g.hint })),
       el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r, cardOf)))));
     if (loading) out.push(el("div", { class: "rows", "aria-label": "Loading" }, skeletonMove(), skeletonMove()));
-    else if (!groups.length) out.push(el("p", { class: "clear", text: `Nothing needs you. ${building} building.` }));
+    else if (!groups.length) out.push(el("p", { class: "clear", text: clearText(building, snapshot, Date.now()) }));
     $("moves").setAttribute("aria-busy", String(loading));
     return out;
   }
@@ -1562,6 +1695,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   function paint() {
+    renderShift(); // its age moves on with the page's minute tick
     const list = projects();
     const box = $("projects");
     box.replaceChildren(el("h2", { text: "Projects" }));
@@ -1592,7 +1726,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const moveRows = list.flatMap(movesOf);
     const building = list.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
     const cardOf = (row) => cardsBy.get(row.project)?.find((c) => c.kind === row.kind && c.number === row.number);
-    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading: list.some((full) => phaseOf(loads.get(full)) === "loading"), building, cardOf }));
+    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading: list.some((full) => phaseOf(loads.get(full)) === "loading"), building, snapshot: shiftState(shiftRead).snapshot ?? null, cardOf }));
     noteLayout(cards, moveRows);
     announceMoves(cards);
     const board = renderBoard(cards, stillLoading);
@@ -1620,6 +1754,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     $("app").hidden = false;
     syncToolbar();
     render();
+    loadShift();
     if (canDiscover() && !store.get("found", null)) await runDiscover();
     else scanNote();
   }
