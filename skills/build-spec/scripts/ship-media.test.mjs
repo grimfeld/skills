@@ -78,6 +78,34 @@ test("first publish creates ship-media as an orphan branch holding only pr-<n>/ 
   assert.equal(git(remote, "merge-base", "main", "ship-media").ok, false);
 });
 
+test("a demo GIF and MP4 publish as demo.gif and demo.mp4, listed after the screenshots with their kind", () => {
+  const { dir, remote, clone } = fixture();
+  writeFileSync(join(dir, "out.gif"), "gif-bytes");
+  writeFileSync(join(dir, "out.mp4"), "mp4-bytes");
+  const m = join(dir, "m.json");
+  writeFileSync(m, JSON.stringify([
+    { file: join(dir, "out.mp4"), caption: "The whole run", kind: "video" },
+    { file: join(dir, "home.png"), caption: "Open the home page" },
+    { file: join(dir, "out.gif"), caption: "The run", kind: "gif" },
+    { file: join(dir, "saved.png"), caption: "Click Save" },
+  ]));
+  writeFileSync(join(dir, "home.png"), "png:home");
+  writeFileSync(join(dir, "saved.png"), "png:saved");
+  const r = publish(clone, "12", m, "--repo", "o/r");
+  assert.equal(r.status, 0, r.stderr);
+  const base = "https://github.com/o/r/raw/ship-media/pr-12";
+  assert.deepEqual(JSON.parse(r.stdout), [
+    { url: `${base}/01.png`, caption: "Open the home page" },
+    { url: `${base}/02.png`, caption: "Click Save" },
+    { url: `${base}/demo.gif`, caption: "The run", kind: "gif" },
+    { url: `${base}/demo.mp4`, caption: "The whole run", kind: "video" },
+  ]);
+  assert.deepEqual(tree(remote, "ship-media"), ["pr-12/01.png", "pr-12/02.png", "pr-12/demo.gif", "pr-12/demo.mp4", "pr-12/screens.json"]);
+  assert.equal(show(remote, "ship-media:pr-12/demo.gif"), "gif-bytes");
+  assert.equal(show(remote, "ship-media:pr-12/demo.mp4"), "mp4-bytes");
+  assert.deepEqual(JSON.parse(show(remote, "ship-media:pr-12/screens.json")), JSON.parse(r.stdout));
+});
+
 test("publishing again replaces the PR's folder, keeps another PR's folder, and says [skip ci]", () => {
   const { dir, remote, clone } = fixture();
   assert.equal(publish(clone, "7", manifest(dir, "a.json", [["a1.png", "one"], ["a2.png", "two"], ["a3.png", "three"]]), "--repo", "o/r").status, 0);
@@ -170,7 +198,18 @@ test("bad input exits 1 with one ship-media: line and publishes nothing", () => 
   const good = manifest(dir, "good.json", [["s.png", "step"]]);
   const write = (name, value) => { const p = join(dir, name); writeFileSync(p, typeof value === "string" ? value : JSON.stringify(value)); return p; };
   writeFileSync(join(dir, "s.jpg"), "jpg");
+  writeFileSync(join(dir, "d.gif"), "gif");
+  writeFileSync(join(dir, "d.mp4"), "mp4");
+  const shot = { file: join(dir, "s.png"), caption: "x" };
+  const gif = { file: join(dir, "d.gif"), caption: "x", kind: "gif" };
+  const video = { file: join(dir, "d.mp4"), caption: "x", kind: "video" };
   const cases = [
+    ["1", write("gifpng.json", [{ ...shot, kind: "gif" }])],
+    ["1", write("videogif.json", [{ ...gif, kind: "video" }])],
+    ["1", write("pnggif.json", [{ file: join(dir, "d.gif"), caption: "x" }])],
+    ["1", write("kind.json", [{ ...shot, kind: "image" }])],
+    ["1", write("twogifs.json", [shot, gif, gif])],
+    ["1", write("twovideos.json", [shot, video, video])],
     ["0", good], ["-3", good], ["1.5", good], ["abc", good],
     ["1", write("empty.json", [])],
     ["1", write("obj.json", { file: join(dir, "s.png"), caption: "x" })],
