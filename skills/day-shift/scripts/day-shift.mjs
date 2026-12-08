@@ -94,7 +94,8 @@ export function section(body = "", heading) {
 //   localChecks      the Checks section's local checks.
 //   macOnlyNotLocal  Mac only commands that aren't local checks (each also warned about).
 // Lines are read only inside the section. A missing line, or "none", takes its default; an
-// unreadable one too, with a warning. Commands are the backticked spans of their line.
+// unreadable one too, with a warning. Commands are the non-blank backticked spans of their
+// line; when a line comes twice, the last one with commands counts.
 // The lists (setup, check, macOnly) default to empty.
 export const ENVIRONMENT_DEFAULTS = Object.freeze({ declared: false, builds: "cloud", macBuildsAtOnce: 1, image: null });
 
@@ -105,7 +106,7 @@ const ENVIRONMENT_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?(Builds|Mac builds at once|Im
 // The list lines, by lowercased label: the field each fills.
 const ENVIRONMENT_LISTS = { setup: "setup", check: "check", "mac only": "macOnly" };
 
-const commands = (value) => [...value.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
+const commands = (value) => [...value.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
 const isNone = (value) => /^(none|-)?\.?$/i.test(value.trim());
 
 function localChecks(shippingMd) {

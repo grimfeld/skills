@@ -9,36 +9,45 @@
 # one, then runs each Setup command. It always exits 0, so the session starts even when a
 # command fails: it prints the failing ones, and the builder's own Check decides.
 #
-# It needs nothing from the ship plugin. Its reading of the section: only lines between
-# "## Build environment" and the next "## " heading count; the Image is the first backticked
-# span on the "- **Image:**" line, the Setup commands every backticked span on the
-# "- **Setup:**" line; "none" (no backticks) leaves a line empty.
+# It needs nothing from the ship plugin, and reads the section as the plugin's parser does
+# (parseBuildEnvironment in skills/day-shift/scripts/day-shift.mjs): only lines after the
+# first "## Build environment" heading (any case) and before the next "## " heading count. A
+# line is an optional "-" or "*" bullet, then the label (any case) with optional ** around it
+# or its colon, then its value. The Setup commands are the backticked spans of the last Setup
+# line that has any (blank spans dropped), the Image the first span of the last such Image
+# line; "none" (no backticks) leaves a line empty.
 
 [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
 
 shipping="${1:-${CLAUDE_PROJECT_DIR:-.}/docs/agents/shipping.md}"
 [ -f "$shipping" ] || exit 0
 
-# Prints the backticked spans of one Build environment line ("Image" or "Setup"), one per line.
+# Prints the commands of one Build environment line ("image" or "setup", lowercase), one per line.
 spans() {
   awk -v name="$1" '
-    /^## / { inside = ($0 ~ /^## Build environment[[:space:]]*$/); next }
-    inside && index($0, "- **" name ":**") == 1 {
-      line = $0
+    { low = tolower($0); heading = low; gsub(/^[ \t]+|[ \t]+$/, "", heading) }
+    heading == "## build environment" && !seen { inside = 1; seen = 1; next }
+    /^##[ \t]/ { inside = 0; next }
+    inside && match(low, "^[ \t]*([-*][ \t]*)?([*][*])?" name "([*][*])?:([*][*])?") {
+      line = substr($0, RLENGTH + 1); found = ""
       while (match(line, /`[^`]+`/)) {
-        print substr(line, RSTART + 1, RLENGTH - 2)
+        span = substr(line, RSTART + 1, RLENGTH - 2)
+        gsub(/^[ \t]+|[ \t]+$/, "", span)
+        if (span != "") found = found span "\n"
         line = substr(line, RSTART + RLENGTH)
       }
+      if (found != "") last = found
     }
+    END { printf "%s", last }
   ' "$shipping"
 }
 
 commands=()
-image="$(spans Image | head -n 1)"
+image="$(spans image | head -n 1)"
 [ -n "$image" ] && commands+=("docker pull $image")
 while IFS= read -r command; do
   commands+=("$command")
-done < <(spans Setup)
+done < <(spans setup)
 
 [ "${#commands[@]}" -gt 0 ] || exit 0
 

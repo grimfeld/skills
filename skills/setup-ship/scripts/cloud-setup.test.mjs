@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseBuildEnvironment } from "../../day-shift/scripts/day-shift.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "cloud-setup.sh");
@@ -104,6 +105,48 @@ test("an Image is pulled before the Setup commands, and a failed pull is printed
   assert.equal(readFileSync(log, "utf8"), "docker pull bad/image\nsetup\n");
   assert.match(out.stdout, /failed \(exit 1\): `docker pull bad\/image`/);
 });
+
+// What the script would run for a shipping.md, without running it: a stand-in `bash` on the PATH
+// logs each command the script hands it. Returns them as parseBuildEnvironment names them.
+function planned(md) {
+  const dir = project(md);
+  const bin = join(dir, "bin");
+  const log = join(dir, "log");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "bash"), `#!/bin/sh\nprintf '%s\\n' "$2" >> ${log}\n`);
+  chmodSync(join(bin, "bash"), 0o755);
+  const out = spawnSync(realBash, [script, join(dir, "shipping.md")], {
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, ...remote },
+  });
+  assert.equal(out.status, 0, out.stderr);
+  const ran = existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1) : [];
+  const pull = ran[0]?.startsWith("docker pull ") ? ran.shift().slice("docker pull ".length) : null;
+  return { image: pull, setup: ran };
+}
+const realBash = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
+
+const fixtures = {
+  "lowercase heading": "## build environment\n\n- **Setup:** `a`\n",
+  "heading with spaces around": "  ## Build environment  \n\n- **Setup:** `a`\n",
+  "star bullets and bold before the colon": "## Build environment\n\n* **Setup:** `a`, `b`\n* **Image**: `alpine:3`\n",
+  "no bullet, no bold, any case": "## Build environment\n\nSetup: `a`\nimage: `ghcr.io/x/y@sha256:abc`\n",
+  "indented bullet": "## Build environment\n\n  - **Setup:** `a`\n",
+  "** inside a command": "## Build environment\n\n- **Setup:** `ls **/*.rs`, `npx prettier --check \"**/*.md\"`\n",
+  "the last line with commands wins": "## Build environment\n\n- **Setup:** `a`\n- **Setup:** `b`, `c`\n- **Setup:** none\n",
+  "blank spans and spaces are dropped": "## Build environment\n\n- **Setup:** `  `, ` a `\n",
+  "only the first section counts": "## Build environment\n\n- **Setup:** `a`\n\n## Checks\n\n- **Setup:** `x`\n\n## Build environment\n\n- **Setup:** `y`\n",
+  "other labels are not Setup": "## Build environment\n\n- **Setup only:** `x`\n- **Check:** `y`\n- **Mac only:** `z`\n- **Setup:** `a`\n",
+  "this repo's shipping.md": readFileSync(join(repo, "docs", "agents", "shipping.md"), "utf8"),
+};
+
+for (const [name, md] of Object.entries(fixtures)) {
+  test(`reads the section as setup-ship's parser does: ${name}`, () => {
+    const { image, setup } = parseBuildEnvironment(md);
+    assert.ok(setup.length, "the fixture has Setup commands");
+    assert.deepEqual(planned(md), { image, setup });
+  });
+}
 
 test("reads docs/agents/shipping.md under CLAUDE_PROJECT_DIR when given no path", () => {
   const dir = mkdtempSync(join(tmpdir(), "cloud-setup-"));
