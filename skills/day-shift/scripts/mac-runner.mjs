@@ -53,7 +53,8 @@ const TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-pro
 export const BUILDER_ALLOWED_TOOLS = Object.freeze(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent", "ToolSearch", "WebFetch"]);
 export const RECORD_VERSION = 1;
 const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
-const BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/; // untrusted-input.md rule 4
+// A branch name a shell may see: untrusted-input.md rule 4. The shift's prepared copies use it too.
+export const SAFE_BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 // A Mac build runs unsandboxed on the owner's Mac, as the owner, so it gets only the variables a
 // build needs, never the rest of the owner's environment (other services' keys, the parent Claude
 // session's own variables: a build is its own session). Exact names, then prefixes.
@@ -92,7 +93,7 @@ export function normalizeBuilds(builds) {
     const specs = (b.specs ?? []).map((s) => number(s, "spec"));
     const bugs = (b.bugs ?? []).map((bug) => {
       const { number: n, base = null } = typeof bug === "object" && bug !== null ? bug : { number: bug };
-      if (base !== null && (typeof base !== "string" || !BRANCH.test(base))) throw new Error(`not a branch name: ${base}`);
+      if (base !== null && (typeof base !== "string" || !SAFE_BRANCH.test(base))) throw new Error(`not a branch name: ${base}`);
       return { number: number(n, "bug"), base };
     });
     if (b.adjust !== undefined) {
@@ -171,6 +172,34 @@ function createFile(file, text) {
   }
   try { writeFileSync(fd, text); } finally { closeSync(fd); }
   return file;
+}
+
+// git, run with `pre` before its arguments (config such as -c core.hooksPath=…), only `env`'s
+// variables, and from `cwd` unless the call names its own folder. A failure throws its last
+// stderr line, passed through `clean` (the shift scrubs tokens from it).
+export function makeGit({ env, bin = "git", pre = [], cwd: home, clean = (s) => s }) {
+  return (args, cwd = home) => {
+    const r = spawnSync(bin, [...pre, ...args], { cwd, encoding: "utf8", env });
+    if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${clean((r.stderr || r.error?.message || "").trim().split("\n").at(-1) ?? "")}`);
+    return r.stdout;
+  };
+}
+
+// Ship's clone of a repo (shipDirs' `clone`), cloned from `remote` when missing (folder 0700),
+// else fetched: all of origin, pruned, with origin/HEAD re-read. → "cloned" or "fetched".
+export function cloneOrFetch(clone, { git, remote, log = () => {} }) {
+  let how = "fetched";
+  if (!existsSync(join(clone, ".git"))) {
+    privateDir(dirname(clone));
+    git(["clone", "--quiet", "--", remote, clone]);
+    how = "cloned";
+  }
+  chmodSync(clone, PRIVATE_DIR);
+  if (how === "fetched") {
+    git(["fetch", "--prune", "--quiet", "origin"], clone);
+    try { git(["remote", "set-head", "origin", "--auto"], clone); } catch (e) { log(`${e.message}; keeping origin/HEAD`); }
+  }
+  return how;
 }
 
 const stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -289,15 +318,8 @@ export async function runQueue(repo, opts = {}) {
   const startedFor = new Set(opts.for ?? []);
   const own = (r) => startedFor.has(r.id) || Date.parse(r.released_at ?? r.queued_at) >= since;
 
-  const git = (args, cwd) => {
-    const r = spawnSync(gitBin, args, { cwd, encoding: "utf8", env: childEnv });
-    if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${(r.stderr || r.error?.message || "").trim().split("\n").at(-1)}`);
-    return r.stdout;
-  };
-  const fetch = () => {
-    git(["fetch", "--prune", "--quiet", "origin"], dirs.clone);
-    try { git(["remote", "set-head", "origin", "--auto"], dirs.clone); } catch (e) { log(`${e.message}; keeping origin/HEAD`); }
-  };
+  const git = makeGit({ env: childEnv, bin: gitBin });
+  const fetch = () => cloneOrFetch(dirs.clone, { git, remote, log });
 
   let atOnce = 1;
   let awake = null;
@@ -314,12 +336,7 @@ export async function runQueue(repo, opts = {}) {
     if (awake) { awake.kill("SIGTERM"); awake = null; }
   };
   try {
-    if (existsSync(join(dirs.clone, ".git"))) fetch();
-    else {
-      privateDir(dirname(dirs.clone));
-      git(["clone", "--quiet", "--", remote, dirs.clone]);
-    }
-    chmodSync(dirs.clone, PRIVATE_DIR);
+    fetch();
     try {
       atOnce = parseBuildEnvironment(git(["show", "origin/HEAD:docs/agents/shipping.md"], dirs.clone)).macBuildsAtOnce;
     } catch (e) {

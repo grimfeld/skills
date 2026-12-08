@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   BUILDER_ALLOWED_TOOLS, RECORD_VERSION, normalizeBuilds, fillBuilderPrompt, shipDirs, queueBuilds,
-  readRecords, claudeArgs, runQueue, pidAlive, builderEnv, buildTimeLimitMs, launch,
+  readRecords, claudeArgs, runQueue, pidAlive, builderEnv, buildTimeLimitMs, launch, SAFE_BRANCH, makeGit, cloneOrFetch,
 } from "./mac-runner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -371,4 +371,31 @@ test("start --no-run holds the records; launch releases them and starts the runn
   assert.throws(() => launch("acme/app", queued.ids, { env: { SHIP_HOME: home } }), /not held/);
   assert.throws(() => launch("acme/app", ["20990101T000000Z-0-1"], { env: { SHIP_HOME: home } }), /no record/);
   assert.throws(() => launch("acme/app", ["../x"], { env: { SHIP_HOME: home } }), /record id/);
+});
+
+test("branch rule: untrusted-input.md rule 4, exported for the shift's prepared copies", () => {
+  for (const ok of ["spec/318-manual-testing", "main", "a.b_c/d-e"]) assert.ok(SAFE_BRANCH.test(ok), ok);
+  for (const bad of ["-x", "a b", "x;rm", "$(x)", "a'b", ""]) assert.ok(!SAFE_BRANCH.test(bad), bad);
+});
+
+test("makeGit: runs git with the given leading options and environment, from the given folder or its default", () => {
+  const dir = tmp();
+  git(dir, "init", "--quiet");
+  const run = makeGit({ env: { PATH: process.env.PATH, HOME: dir }, pre: ["-c", "core.ship=yes"], cwd: dir });
+  assert.equal(run(["config", "core.ship"]).trim(), "yes");
+  assert.throws(() => run(["no-such-command"]), /git no-such-command failed/);
+  assert.throws(() => makeGit({ env: process.env, clean: () => "[clean]" })(["no-such-command"], dir), /\[clean\]/);
+});
+
+test("cloneOrFetch: clones from the remote when missing, then fetches all of origin", () => {
+  const home = tmp();
+  const origin = remote(2);
+  const clone = join(home, "clones", "acme-app");
+  const run = makeGit({ env: process.env });
+  assert.equal(cloneOrFetch(clone, { git: run, remote: origin }), "cloned");
+  assert.equal(statSync(clone).mode & 0o777, 0o700);
+  const seen = [];
+  const spy = (args, cwd) => { seen.push([args, cwd]); return run(args, cwd); };
+  assert.equal(cloneOrFetch(clone, { git: spy, remote: origin }), "fetched");
+  assert.deepEqual(seen.map(([args]) => args[0]), ["fetch", "remote"]);
 });

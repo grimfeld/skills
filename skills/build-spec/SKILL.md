@@ -246,13 +246,16 @@ Skipped for a spec handed back at step 3 (no Agent tool): the caller runs it.
 1. **The recipe:** the "Previews" and "Run a branch" lines of `shipping.md`'s `## Try it` section (read from the default branch, as at the start). A missing section, or a missing line, is "none".
 2. **The preview URL,** only when Previews isn't "none": a preview the project's CD made for this PR, nothing else. Take `brief.preview_url` from pr-review's state (`.scratch/pr-review/pr-<n>.json`) only when it is an `https` URL that isn't on `localhost` or `127.0.0.1` and has no query string (a share link from the Vercel MCP's `get_access_to_vercel_url` carries its access token there, as `_vercel_share=`). Otherwise run `${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/find-preview-url.sh gh <pr>`, which reads only the PR's deployment statuses and the Vercel bot's comments (exit 3: read those two places through the GitHub MCP tools, as pr-review's step 4.1 does). Never use its `local` mode, deploy anything or wait for a preview.
 3. **The steps:** the ones step 3's capture wrote, when it ran. Otherwise, go through the spec's acceptance criteria, and the absorbed specs' too. A criterion a person can check by hand (something they run, open, click or read in the app or a page it produces) becomes one numbered step: what to do, then what they should see ("Run `/ship:night-shift morning`. The card for each ready PR shows its run command."). Leave out a criterion only tests or the diff can check: an internal contract, a file's contents, a script's exit code. No cap on the steps.
-4. **Write it** to `/tmp/build-spec-<n>/try-it.md`:
+4. **The Manual testing flag:** save the spec's body to `/tmp/build-spec-<n>/spec-body.md` and run `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/spec-flags.mjs manual-testing < /tmp/build-spec-<n>/spec-body.md`, and the same for each absorbed spec. It prints `{needed, reason}` from the `Manual testing:` line under the spec's UI states; a spec without the line reads as not needed. The PR's flag is needed when any of them is, with their reasons joined by "; ".
+5. **Write it** to `/tmp/build-spec-<n>/try-it.md`:
 
 ```
 <!-- build:try-it:start -->
 ## Try it
 - **Preview:** <url>
 - **Run this branch:** `<the Run a branch command, every <branch> replaced by the PR's head branch>`
+- **Manual testing:** needed (<reason>)
+- **Try it on the Mac:** `/ship:shift try <owner/repo>#<pr>`
 
 1. <what to do>. <what you should see>.
 <!-- build:try-it:end -->
@@ -261,8 +264,10 @@ Skipped for a spec handed back at step 3 (no Agent tool): the caller runs it.
    - The head branch goes into a command a person pastes into a shell: fill it into the Run this branch or Check it out line only when it matches `${CLAUDE_PLUGIN_ROOT}/references/untrusted-input.md`'s rule 4 (`^[A-Za-z0-9._][A-Za-z0-9._/-]*$`). When it doesn't, write that line as "- **Run this branch:** the branch name isn't shell-safe: check it out by hand" (or "- **Check it out:** …" with the same words) instead of the command.
    - Previews "none": leave out the Preview line. Previews set but no URL found: "- **Preview:** Preview not found yet: see the PR's deployments".
    - Run a branch "none": leave out the command line. Both lines out: one line instead, "- **Check it out:** `git fetch origin <branch> && git switch --detach FETCH_HEAD`", with the branch filled in.
+   - Manual testing: "- **Manual testing:** needed (<reason>)", or "needed" alone with no reason, or "- **Manual testing:** not needed".
+   - Try it on the Mac: only when the build's own spec (the `<n>` of its `spec/<n>-` branch, the one spec the shift reads) says needed and there is no preview URL; the shift prepares a testable copy of it on the Mac, which that command opens. Leave the line out otherwise, an absorbed spec's flag included: the Manual testing line still says needed for it, and the owner tries it from the Run this branch line.
    - No hand-checkable criterion: the list is the one line "Nothing to check by hand: the tests cover this spec."
-5. **Splice it** above Decisions: `uv run --no-project python ${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/update-pr-body.py --markers build:try-it --before build:decisions <pr> /tmp/build-spec-<n>/try-it.md`. Without `gh`, the "Splice a section into a PR body" row of `${CLAUDE_PLUGIN_ROOT}/references/github.md`, with the same `--markers build:try-it --before build:decisions`. A later run replaces the section in place.
+6. **Splice it** above Decisions: `uv run --no-project python ${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/update-pr-body.py --markers build:try-it --before build:decisions <pr> /tmp/build-spec-<n>/try-it.md`. Without `gh`, the "Splice a section into a PR body" row of `${CLAUDE_PLUGIN_ROOT}/references/github.md`, with the same `--markers build:try-it --before build:decisions`. A later run replaces the section in place.
 
 Ready or stuck, copy the spec's **Before ship** and **After merge** items to the top of the PR body, above the opening paragraph (below the Closes lines), as unchecked boxes under `## Before ship` and `## After merge` headings. They are deferred to a person, so they don't count as unmet criteria for Ready. Leave out a section that reads "None", or that the spec doesn't have.
 

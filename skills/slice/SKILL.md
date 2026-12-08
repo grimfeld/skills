@@ -66,6 +66,7 @@ Every Slicing section goes into a spec body by one way only: the "Splice a secti
 1. Create one issue per part, with its full body in one create call.
    - Copy the parent's template sections, narrowed to the part.
    - Each part gets its own acceptance criteria, Touches and Data.
+   - Under UI states, a part keeps the parent's `Manual testing:` line when its own UI states still hold a new screen or interaction, and reads `Manual testing: not needed` otherwise.
    - Each Decision record goes to the first part that relies on it, so it ships once.
    - Add a Depends on line where it applies.
    - Label each one `spec:ready`.
