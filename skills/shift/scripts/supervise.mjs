@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Supervising the builds in flight (spec #316): each pass classifies every build it, night-shift
 // or day-shift dispatched, and `/ship:shift status` shows them. shift.mjs hands these command
-// lines here. Recovering a build (#328) and notifying the owner (#330) build on classifyBuild and
-// renderStatus below.
+// lines here. Recovering a build (#328) builds on classifyBuild and renderStatus below; notifying
+// the owner is notify.mjs's.
 //
 //   classify < pass.json
 //     Every build in flight or just reported, by classifyBuilds below, from what the pass gathered
@@ -16,8 +16,8 @@
 //   status --status <file>
 //     The text of /ship:shift status, by renderStatus below. <file> holds what the skill gathered,
 //     as classify's input, with each repo's `reachable`. Reads the config, the job's plist (is it
-//     installed), the last pass's time (last-pass.json, written by `shift.mjs lock`), shift.log and
-//     the Mac runner's records.
+//     installed), the last pass's time (last-pass.json, written by `shift.mjs lock`), the token's
+//     last check (notified.json, written by `shift.mjs token`), shift.log and the Mac runner's records.
 //
 // Errors print `shift: <message>` on stderr and exit 1.
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { macBuildStates, SHIFT_ENDING_STATUSES, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { pidAlive, readRecords, runnerPid, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
+import { FAILING, readNotified } from "./notify.mjs";
 import { INTERVAL, isRepo, isUsageLimit, loggedStarts, readConfig, readLog, resetFrom, sameRepo, shiftDirs } from "./shift.mjs";
 
 // A build whose output hasn't grown for this long, and that isn't waiting on CI, is stalled.
@@ -233,8 +234,16 @@ function stateText(b, now) {
 const buildLine = (b, now) => `    #${b.number}${b.kind === "bug" ? " (bug)" : ""} ${WHERE[b.host] ?? b.host} since ${clock(b.since, now)} (${age(b.since, now)}): ${stateText(b, now)}`;
 const waitLine = (w) => (w.pr ? `    PR #${w.number} (#${w.spec}): ready for your review` : `    #${w.number}: ${w.what}${w.why ? ` (${w.why})` : ""}`);
 
-// #330's seam: a failing token goes first. Until it lands, nothing.
-const tokenLines = () => [];
+// A failing token goes first: no pass starts anything until it works (token: notified.json's,
+// recorded by the last pass's `shift.mjs token`; null when none ran).
+export function tokenLines(token, now = new Date()) {
+  if (!FAILING.includes(token?.state)) return [];
+  const at = typeof token.since === "string" && !Number.isNaN(Date.parse(token.since)) ? ` at ${clock(token.since, now)}` : "";
+  const fix = token.state === "missing"
+    ? "Run `/ship:shift install` to store one."
+    : "Make a new one (https://github.com/settings/personal-access-tokens) and store it in your own terminal: `security add-generic-password -U -s ship-shift -a github -w`.";
+  return [`The shift's token failed${at} (${token.state}${token.why ? `: ${oneLine(token.why)}` : ""}): no pass dispatches until it works. ${fix}`];
+}
 // #328's seam: a repo's recoveries in the last 24 hours, with causes. Until it lands, nothing.
 const recoveryLines = () => [];
 
@@ -254,7 +263,7 @@ function passLine({ installed, lastPass, now, interval }) {
 // and per repo the builds in flight (host, since when, state) and what waits for the owner.
 export function renderStatus({ repos = [], installed = true, lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = {} } = {}) {
   if (!repos.length) return "No repos yet: run `/ship:shift add <owner/repo>`\n";
-  const head = [...tokenLines(token)];
+  const head = [...tokenLines(token, now)];
   if (!installed) head.push("The shift isn't installed: run `/ship:shift install` on your Mac.");
   head.push(...passLine({ installed, lastPass, now, interval }));
   const blocks = repos.map((r) => {
@@ -362,7 +371,7 @@ export function main(argv) {
         if (!g) return { repo, read: false };
         return { repo, reachable: g.reachable, builds: builds.filter((b) => sameRepo(b.repo, repo)), waits: ownerWaits(g) };
       });
-      return process.stdout.write(renderStatus({ repos, installed: existsSync(dirs.plist), lastPass: readLastPass(dirs.lastPass), now }));
+      return process.stdout.write(renderStatus({ repos, installed: existsSync(dirs.plist), lastPass: readLastPass(dirs.lastPass), now, token: readNotified().token ?? null }));
     }
     default:
       throw new Error("usage: supervise.mjs classify < pass.json|status --status <file>");

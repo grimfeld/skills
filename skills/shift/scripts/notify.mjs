@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+// Telling the owner (spec #316, ticket #330): a desktop notification on the Mac when a crucial
+// decision waits for them or the shift's token fails, each once; a failing token also holds every
+// start of a pass (dispatch, relaunch, green jobs and re-runs, copies) until it works again.
+// shift.mjs hands these command lines here.
+//
+//   token [--missing]
+//     Checks the pass's GH_TOKEN with `gh api user` (--missing: the wrapper couldn't read it from
+//     the Keychain, so there is none to check), records the result in notified.json and notifies
+//     on the first failure of an episode. Prints {ok, state: ok|missing|expired|unknown, why,
+//     since?, notified}. `unknown` (the network, GitHub down) isn't a token failure: it keeps
+//     the last state. Never prints the token.
+//
+//   notify < pass.json
+//     Notifies each crucial decision a spec:stuck spec waits on (each repo's `stuck`, as Supervise
+//     gathers it) that it hasn't notified yet. Prints {sent: [{title, message}], waiting}.
+//
+// notified.json, in the shift's directory: {token: {state, since, why}, decisions: {"<owner/repo>#<n>":
+// "<the stuck comment's time>"}}. A notification is raised with osascript, its text passed as
+// arguments (never inside the AppleScript), and only on a Mac; SHIP_NO_NOTIFY=1 raises none.
+//
+// Errors print `shift: <message>` on stderr and exit 1.
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
+import { scrub } from "../../build-spec/scripts/environment-check.mjs";
+import { PRIVATE_FILE, isObject, isRepo, privateDirs, shiftDirs } from "./config.mjs";
+import { join } from "node:path";
+
+export const FAILING = Object.freeze(["missing", "expired"]);
+const MISSING_WHY = "no token in the Keychain (service ship-shift, account github)";
+// Text for a notification: one line, tokens redacted, no markup.
+const plain = (text, max) => scrub(String(text ?? "")).replace(/[<>]/g, "").slice(0, max);
+
+// --- the token's health
+
+// The check's outcome → {state, why}. hasToken: GH_TOKEN was set (the wrapper read it); status and
+// stderr: `gh api user`'s. A 401 is a token GitHub refuses (expired or revoked); any other failure
+// (no network, GitHub down) says nothing about the token: `unknown`.
+export function tokenState({ hasToken, status, stderr = "" }) {
+  if (!hasToken) return { state: "missing", why: MISSING_WHY };
+  if (status === 0) return { state: "ok", why: "" };
+  const why = plain(String(stderr).trim().split(/\r?\n/).filter(Boolean).at(-1) ?? "", 160);
+  if (/HTTP 401|Bad credentials|401 Unauthorized/i.test(stderr)) return { state: "expired", why };
+  return { state: "unknown", why };
+}
+
+export const tokenFailing = (notified) => FAILING.includes(notified?.token?.state);
+
+const TOKEN_TITLE = "Ship: the shift's token failed";
+const tokenMessage = ({ state, why }) => plain(state === "missing" ? "No token in the Keychain: nothing is dispatched. Run /ship:shift install." : `The token is ${state}${why ? ` (${why})` : ""}: nothing is dispatched until a new one is stored.`, 200);
+
+// What to record and raise after a check. One notification per failure episode: from the first
+// failing check until one succeeds. `unknown` changes nothing. → {send, next}.
+export function tokenPlan(notified, check, now = new Date()) {
+  const prev = isObject(notified) ? notified : {};
+  if (check.state === "unknown") return { send: [], next: prev };
+  const was = prev.token;
+  if (check.state === "ok") return { send: [], next: { ...prev, token: { state: "ok", since: was?.state === "ok" ? was.since : now.toISOString(), why: "" } } };
+  if (FAILING.includes(was?.state)) return { send: [], next: { ...prev, token: { state: check.state, since: was.since, why: check.why } } };
+  return { send: [{ title: TOKEN_TITLE, message: tokenMessage(check) }], next: { ...prev, token: { state: check.state, since: now.toISOString(), why: check.why } } };
+}
+
+// A plan with nothing started while the token fails: queue's dispatch and relaunch, green-plan's
+// start and rerun, copies' prepare and refresh emptied, and `token` naming the failure.
+export function holdForToken(plan, notified) {
+  if (!tokenFailing(notified)) return plan;
+  const held = { ...plan };
+  for (const k of ["dispatch", "relaunch", "start", "rerun", "prepare", "refresh"]) if (Array.isArray(held[k])) held[k] = [];
+  return { ...held, token: notified.token.state };
+}
+
+// --- crucial decisions waiting
+
+// Whether a stuck status's reason is a decision a person makes. build-spec names a crucial question
+// by its category ("crucial (<category>)"), and pr-review's needs-person findings say "crucial", the
+// spec line they contradict, or a sign-off; anything mechanical (a dependency, a red check, a head
+// mismatch, a ticket that couldn't be built, the session check) names none of these.
+const DECISION = /\bcrucial\b|\bdecisions?\b|\bdecide\b|needs-person|needs a person|contradicts the spec|sign-off|\bquestion\b/i;
+export const isDecision = (reason) => typeof reason === "string" && DECISION.test(reason);
+
+// The decisions waiting, from each repo's spec:stuck issues: the latest trusted stuck status of
+// each, when its reason is a decision. → [{key, repo, number, at, why}].
+export function decisionWaits(repos) {
+  const out = [];
+  for (const r of repos ?? []) {
+    if (!isRepo(r?.repo)) continue;
+    for (const issue of r.stuck ?? []) {
+      if (!Number.isInteger(issue?.number)) continue;
+      const last = trustedStatuses(issue).filter((s) => s.status === "stuck").at(-1);
+      if (!last || !isDecision(last.reason)) continue;
+      out.push({ key: `${r.repo.toLowerCase()}#${issue.number}`, repo: r.repo, number: issue.number, at: last.created_at, why: last.reason });
+    }
+  }
+  return out;
+}
+
+const DECISION_TITLE = "Ship: a decision waits for you";
+
+// What to raise for the decisions waiting: each one not notified at that stuck comment's time.
+// The record keeps what still waits in the repos gathered, and every other repo's as it was.
+// → {send, next}.
+export function notifyPlan(notified, repos) {
+  const prev = isObject(notified) ? notified : {};
+  const seen = isObject(prev.decisions) ? prev.decisions : {};
+  const gathered = new Set((repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => r.repo.toLowerCase()));
+  const decisions = Object.fromEntries(Object.entries(seen).filter(([k]) => !gathered.has(k.split("#")[0])));
+  const send = [];
+  for (const w of decisionWaits(repos)) {
+    if (seen[w.key] !== w.at) send.push({ title: DECISION_TITLE, message: plain(`${w.repo}#${w.number}: ${w.why}`, 160) });
+    decisions[w.key] = w.at;
+  }
+  return { send, next: { ...prev, decisions } };
+}
+
+// --- raising it on the Mac
+
+// The AppleScript osascript runs: the title and message arrive as its arguments, so no text is
+// ever part of the script.
+export const NOTIFY_SCRIPT = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
+export const notificationArgv = ({ title, message }) => ["/usr/bin/osascript", "-e", NOTIFY_SCRIPT, String(title), String(message)];
+
+// Raises one notification. → whether osascript showed it (never off a Mac, or with SHIP_NO_NOTIFY).
+export function raise(n, env = process.env) {
+  if (process.platform !== "darwin" || env.SHIP_NO_NOTIFY) return false;
+  const [cmd, ...args] = notificationArgv(n);
+  return spawnSync(cmd, args, { stdio: "ignore", timeout: 15_000 }).status === 0;
+}
+
+// --- notified.json
+
+const notifiedFile = (env) => join(shiftDirs(env).dir, "notified.json");
+
+export function readNotified(env = process.env) {
+  try {
+    const v = JSON.parse(readFileSync(notifiedFile(env), "utf8"));
+    return isObject(v) ? v : {};
+  } catch { return {}; }
+}
+
+export function writeNotified(notified, env = process.env) {
+  privateDirs(shiftDirs(env));
+  const file = notifiedFile(env);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(notified, null, 2) + "\n", { mode: PRIVATE_FILE });
+  renameSync(tmp, file);
+}
+
+// Runs `gh api user` with the pass's GH_TOKEN. Its output goes nowhere but tokenState.
+export function checkToken(env = process.env, { missing = false } = {}) {
+  if (missing || !env.GH_TOKEN) return tokenState({ hasToken: false });
+  const r = spawnSync("gh", ["api", "user", "--jq", ".login"], { env, encoding: "utf8", timeout: 30_000 });
+  return tokenState({ hasToken: true, status: r.error ? 1 : r.status, stderr: r.error ? r.error.message : r.stderr });
+}
+
+// --- the command line
+
+const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
+
+export function main(argv, env = process.env) {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "token": {
+      const check = checkToken(env, { missing: rest.includes("--missing") });
+      const { send, next } = tokenPlan(readNotified(env), check);
+      writeNotified(next, env);
+      for (const n of send) raise(n, env);
+      const token = next.token ?? null;
+      return print({ ok: !tokenFailing(next), state: check.state, why: check.why, ...(token?.since ? { since: token.since } : {}), notified: send.length > 0 });
+    }
+    case "notify": {
+      const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+      const repos = Array.isArray(input?.repos) ? input.repos : [];
+      const { send, next } = notifyPlan(readNotified(env), repos);
+      writeNotified(next, env);
+      for (const n of send) raise(n, env);
+      return print({ sent: send, waiting: decisionWaits(repos).length });
+    }
+    default:
+      throw new Error("usage: notify.mjs token [--missing]|notify < pass.json");
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    main(process.argv.slice(2));
+  } catch (e) {
+    process.stderr.write(`shift: ${e.message}\n`);
+    process.exit(1);
+  }
+}
