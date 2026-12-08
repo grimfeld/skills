@@ -7,6 +7,10 @@
 //     {"decisions": [{n, choice, why, alternatives: [{letter, text, tradeoff}], was} | {line}], "numbered": <n>}
 //   select-feedback.mjs render-decisions < entries.json  that list back to the section's markdown (not JSON),
 //     markers and heading included; render -> parse -> render is stable. Odd or old-format text parses to {line}s.
+//   select-feedback.mjs picks < {"feedback": [...], "body": "<PR body>"}   the owner's `D<n>: <letter|text>` picks:
+//     {"numbered", "picks": [{n, value, choice, letter|null, same, feedback_id, url}],
+//      "unknown": [{n, value, feedback_id, reason}], "section": <rewritten Decisions markdown> | null}
+//     `feedback` is select's list; section is null unless the section is numbered and a pick changed something.
 //
 // input.json, assembled by the caller from GitHub's REST API (or the GitHub MCP tools):
 //   {
@@ -102,7 +106,7 @@ export function selectFeedback(input) {
 const DECISIONS_START = "<!-- build:decisions:start -->";
 const DECISIONS_END = "<!-- build:decisions:end -->";
 const DECISIONS_HEADING = "## Decisions made during the build";
-const NUMBERED = /^- D(\d+): \*\*(.+?)\*\*(?: \(chosen by the owner, was (.+)\))?(?: — (.*))?$/;
+const NUMBERED = /^- D(\d+): \*\*(.+?)\*\*(?: \(chosen by the owner, was (.+?)\))?(?: — (.*))?$/;
 const ALTERNATIVE = /^\s+- ([b-d]): (.+?)(?: — (.*))?$/;
 
 export function parseDecisions(text) {
@@ -142,7 +146,7 @@ export function renderDecisions(entries) {
     if (e && e.n != null) {
       let head = `- D${e.n}: **${e.choice}**`;
       if (e.was) head += ` (chosen by the owner, was ${e.was})`;
-      else if (e.why) head += ` — ${e.why}`;
+      if (e.why) head += ` — ${e.why}`;
       lines.push(head);
       for (const a of e.alternatives ?? []) lines.push(`  - ${a.letter}: ${a.text}${a.tradeoff ? ` — ${a.tradeoff}` : ""}`);
     } else if (e && e.line != null) {
@@ -151,6 +155,54 @@ export function renderDecisions(entries) {
   }
   lines.push(DECISIONS_END);
   return lines.join("\n") + "\n";
+}
+
+// The owner's picks: `D<n>: <letter or text>` lines in their feedback, read only when the Decisions
+// section is numbered (on older PRs such lines are ordinary feedback). `a` keeps the current choice;
+// b, c, d pick that alternative; anything else is the new choice, verbatim. A later line wins.
+const PICK = /^\s*D(\d+)\s*:\s*(.+?)\s*$/i;
+const LETTER = /^([a-d])[.)]?$/i;
+
+export function ownerPicks(feedback, entries) {
+  const decisions = new Map((entries ?? []).filter((e) => e && e.n != null).map((e) => [e.n, e]));
+  if (!decisions.size) return { numbered: false, picks: [], unknown: [] };
+  const picks = new Map();
+  const unknown = [];
+  for (const f of feedback ?? []) {
+    for (const raw of String(f.body ?? "").split(/\r?\n/)) {
+      const m = raw.match(PICK);
+      if (!m) continue;
+      const n = Number(m[1]);
+      const value = m[2];
+      const entry = decisions.get(n);
+      if (!entry) { unknown.push({ n, value, feedback_id: f.id, reason: `no D${n}` }); continue; }
+      const l = value.match(LETTER);
+      const letter = l ? l[1].toLowerCase() : null;
+      let choice = value;
+      if (letter === "a") choice = entry.choice;
+      else if (letter) {
+        const alt = (entry.alternatives ?? []).find((a) => a.letter === letter);
+        if (!alt) { unknown.push({ n, value, feedback_id: f.id, reason: `no alternative ${letter}` }); continue; }
+        choice = alt.text;
+      }
+      picks.delete(n);
+      picks.set(n, { n, value, choice, letter, same: letter === "a", feedback_id: f.id, url: f.url ?? null });
+    }
+  }
+  return { numbered: true, picks: [...picks.values()], unknown };
+}
+
+// The entries with each pick applied (no mutation). A picked alternative's slot takes the old choice,
+// so the letters stay stable; `was` is always the choice just replaced.
+export function applyPicks(entries, picks) {
+  const byN = new Map((picks ?? []).filter((p) => !p.same).map((p) => [p.n, p]));
+  return (entries ?? []).map((e) => {
+    const p = e && e.n != null ? byN.get(e.n) : null;
+    if (!p) return e;
+    const alternatives = (e.alternatives ?? []).map((a) =>
+      p.letter && a.letter === p.letter ? { letter: a.letter, text: e.choice, tradeoff: e.why ?? null } : { ...a });
+    return { n: e.n, choice: p.choice, why: null, alternatives, was: e.choice };
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
@@ -163,14 +215,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!Array.isArray(list)) throw new Error("render-decisions expects a JSON list of entries");
     return renderDecisions(list);
   };
+  const picks = (text) => {
+    const { feedback, body } = JSON.parse(text);
+    const entries = parseDecisions(body);
+    const found = ownerPicks(feedback, entries);
+    const changed = found.numbered && found.picks.some((p) => !p.same);
+    return { ...found, section: changed ? renderDecisions(applyPicks(entries, found.picks)) : null };
+  };
   const run = {
     authors: (text) => authorsToCheck(JSON.parse(text)),
     select: (text) => selectFeedback(JSON.parse(text)),
     decisions,
     "render-decisions": (text) => renderList(JSON.parse(text)),
+    picks,
   }[command];
   if (!run) {
-    console.error("usage: select-feedback.mjs authors|select < input.json | decisions < section.md | render-decisions < entries.json");
+    console.error("usage: select-feedback.mjs authors|select < input.json | decisions < section.md | render-decisions < entries.json | picks < picks.json");
     process.exit(2);
   }
   try {
