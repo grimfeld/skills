@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { escapeDrawtext, gifArgs, mp4Args, gifVerdict, GIF_MAX_BYTES, GIF_ATTEMPTS, DemoVideoError } from "./demo-video.mjs";
+import { escapeDrawtext, gifArgs, mp4Args, gifVerdict, GIF_MAX_BYTES, GIF_ATTEMPTS, MAX_CAPTION, DemoVideoError } from "./demo-video.mjs";
 
 test("escapeDrawtext escapes a caption for drawtext inside a filtergraph", () => {
   assert.equal(escapeDrawtext("Click Save"), "Click Save");
@@ -50,6 +50,24 @@ test("each step is one drawtext caption, shown only between its start and end", 
     assert.match(captions[0], /^drawtext=text=Open the form:.*enable='between\(t,0,2\.5\)'$/);
     assert.match(captions[1], /^drawtext=text=Type 50\\\\\\\\%\\, then Save:.*enable='between\(t,2\.5,6\)'$/);
   }
+});
+
+test("a long caption is cut to MAX_CAPTION characters, ending with …, so it fits the 960-wide retry", () => {
+  // At fontsize 28 a character is about 16 px wide: MAX_CAPTION of them, plus the box's border, fit in 960.
+  assert.ok(MAX_CAPTION * 16 + 24 <= 960, String(MAX_CAPTION));
+  const long = "Click the Save button and watch the toast confirm that the record was stored";
+  const exact = "x".repeat(MAX_CAPTION);
+  const two = [{ caption: long, start: 0, end: 1 }, { caption: exact, start: 1, end: 2 }];
+  for (const args of [gifArgs({ video: "v", steps: two, out: "d.gif" }), mp4Args({ video: "v", steps: two, out: "d.mp4" })]) {
+    const graph = arg(args, args.includes("-vf") ? "-vf" : "-filter_complex");
+    const texts = [...graph.matchAll(/drawtext=text=(.*?):fontsize=/g)].map((m) => m[1]);
+    assert.deepEqual(texts, [`${long.slice(0, MAX_CAPTION - 1).trimEnd()}…`, exact]);
+    assert.ok([...texts[0]].length <= MAX_CAPTION);
+  }
+  // Cut before escaping, so an escape is never split.
+  const cut = `${"a".repeat(MAX_CAPTION - 2)}:`;
+  const graph = arg(gifArgs({ video: "v", steps: [{ caption: `${cut}bcd`, start: 0, end: 1 }], out: "d.gif" }), "-filter_complex");
+  assert.ok(graph.includes(`drawtext=text=${escapeDrawtext(`${cut}…`)}:fontsize=`), graph);
 });
 
 test("mp4Args makes a 60 s, 1280-wide H.264 MP4 that plays in browsers", () => {

@@ -4,9 +4,9 @@
 //   node demo-video.mjs make <video.webm> <steps.json> <outdir>
 //     steps.json is a JSON array, in step order, of {"caption": "<step text>", "start": <s>, "end": <s>},
 //     the seconds into the video each step runs. Writes <outdir>/demo.gif (at most 60 s, 1280 wide,
-//     10 fps, each step's caption shown while it runs) and <outdir>/demo.mp4 (the same, H.264), with
-//     ffmpeg, and prints {"gif": "<path>", "mp4": "<path>"}. A GIF over 10 MB is made once more at
-//     6 fps and 960 wide; still over, it fails.
+//     10 fps, each step's caption, cut to MAX_CAPTION characters, shown while it runs) and
+//     <outdir>/demo.mp4 (the same, H.264), with ffmpeg, and prints {"gif": "<path>", "mp4": "<path>"}.
+//     A GIF over 10 MB is made once more at 6 fps and 960 wide; still over, it fails.
 //
 //   On failure it exits 1 with one line on stderr starting `demo-video: ` (`demo-video: ffmpeg
 //   missing` when there is no ffmpeg on PATH) and leaves no demo.gif or demo.mp4 behind.
@@ -56,11 +56,20 @@ function checkSteps(steps) {
   });
 }
 
-// One drawtext per step, its caption shown from its start to its end second, at the bottom.
+// The longest caption, in characters, that fits the narrower 960-wide GIF at fontsize 28 (about
+// 16 px a character, plus the box's border). A longer one is cut and ends with "…".
+export const MAX_CAPTION = 56;
+const fit = (caption) => {
+  const chars = [...String(caption).replace(/\r?\n/g, " ").trim()];
+  return chars.length <= MAX_CAPTION ? chars.join("") : `${chars.slice(0, MAX_CAPTION - 1).join("").trimEnd()}…`;
+};
+
+// One drawtext per step, its caption (cut to fit, then escaped) shown from its start to its end
+// second, at the bottom.
 function captions(steps) {
   checkSteps(steps);
   return steps
-    .map((s) => `drawtext=text=${escapeDrawtext(s.caption)}:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=12:x=(w-text_w)/2:y=h-text_h-36:enable='between(t,${s.start},${s.end})'`)
+    .map((s) => `drawtext=text=${escapeDrawtext(fit(s.caption))}:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=12:x=(w-text_w)/2:y=h-text_h-36:enable='between(t,${s.start},${s.end})'`)
     .join(",");
 }
 
