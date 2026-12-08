@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, manualTesting, copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -939,43 +939,7 @@ test("cli: comment prints the dispatched comment from JSON", () => {
   assert.equal(readBack(r.stdout).session, "session_1");
 });
 
-// --- manual testing
-
 const specWith = (uiStates, after = "## Implementation decisions\n\n- Something.\n") => `## Problem\n\nA thing.\n\n## UI states\n\n${uiStates}\n\n${after}`;
-
-test("manual testing: a spec without the line reads as not needed", () => {
-  assert.deepEqual(manualTesting(specWith("Empty, loading, error: shown.")), { needed: false, reason: "" });
-  assert.deepEqual(manualTesting(""), { needed: false, reason: "" });
-  assert.deepEqual(manualTesting(undefined), { needed: false, reason: "" });
-});
-
-test("manual testing: needed, with its reason", () => {
-  assert.deepEqual(manualTesting(specWith("A new settings screen.\n\nManual testing: needed (new settings screen)")), { needed: true, reason: "new settings screen" });
-  assert.deepEqual(manualTesting(specWith("Manual testing: Needed")), { needed: true, reason: "" });
-});
-
-test("manual testing: not needed, and anything but needed, reads as not needed", () => {
-  assert.deepEqual(manualTesting(specWith("Manual testing: not needed (no new screens).")), { needed: false, reason: "no new screens" });
-  assert.deepEqual(manualTesting(specWith("Manual testing: maybe")), { needed: false, reason: "" });
-});
-
-test("manual testing: the bold and list forms are read", () => {
-  assert.deepEqual(manualTesting(specWith("**Manual testing: needed** (a new card)")), { needed: true, reason: "a new card" });
-  assert.deepEqual(manualTesting(specWith("- **Manual testing:** needed (drag and drop)")), { needed: true, reason: "drag and drop" });
-  assert.deepEqual(manualTesting(specWith("- Manual testing: not needed (copy only)")), { needed: false, reason: "copy only" });
-});
-
-test("manual testing: only the line under UI states counts", () => {
-  const body = "## Acceptance criteria\n\n- Manual testing: needed (outside)\n\n" + specWith("No UI", "## Implementation decisions\n\nManual testing: needed (also outside)\n");
-  assert.deepEqual(manualTesting(body), { needed: false, reason: "" });
-  assert.deepEqual(manualTesting("## UI states\r\n\r\nManual testing: needed (crlf)\r\n"), { needed: true, reason: "crlf" });
-});
-
-test("manual testing: the CLI reads the spec body on stdin and prints the JSON", () => {
-  const out = spawnSync("node", [script, "manual-testing"], { encoding: "utf8", input: specWith("Manual testing: needed (new screen)") });
-  assert.equal(out.status, 0, out.stderr);
-  assert.deepEqual(JSON.parse(out.stdout), { needed: true, reason: "new screen" });
-});
 
 // --- prepared copies (spec #318): which ready PRs get one, the plan per pass, and `try`
 
