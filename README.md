@@ -139,6 +139,7 @@ Sizes each `spec:ready` spec against prior PRs in the same areas. The rule is on
 - for a PR built from a design, its fidelity grid: reference beside app in every look, theme and viewport, with the views the review flagged shown full size
 - designs whose specs have all merged are closed
 - stuck specs, and what each needs from you
+- environment failures: a builder whose environment check failed stops before building anything and puts the spec back to `spec:ready` with an `environment` status. Each gets its own card with the host (`cloud` when the comment doesn't say), the reason and the last output line; it is never marked stuck or crashed, and the next night builds it again once the environment is fixed
 - a warning, once, when any builder ran ship from a clone: "ship not installed in builder sessions: add it to your claude.ai plugins". The PRs keep their cards
 - specs still building, when builders are still running: their own section, no cost yet, never in the `/ship:land` line; run the morning again later and it updates the same page
 - builder sessions stopped at the 5-hour limit, with their specs: open the session after the reset and send `Try again` (re-running the routine starts over). Each morning also records the night's size, cost and limit stops in `.scratch/night-shift/nights.jsonl`, for the evening's Load line
@@ -162,7 +163,7 @@ The night shift for small things, while you're at your machine: a bug fix or a s
 
 Each pass:
 1. Checks the night shift isn't building and tonight's evening run hasn't dispatched; otherwise it dispatches nothing and says why.
-2. Reports each day build that became ready: one terminal message (PR link, review verdict, risks, decisions to check, cost at API prices, and `/ship:land #<pr>` to run once you've tried it) and a push notification, "#<pr> ready: <spec title>". Nothing is labelled `ship`: you approve and land as usual.
+2. Reports each day build that became ready: one terminal message (PR link, review verdict, risks, decisions to check, cost at API prices, and `/ship:land #<pr>` to run once you've tried it) and a push notification, "#<pr> ready: <spec title>". Nothing is labelled `ship`: you approve and land as usual. A day build that ended in an environment failure (its builder's environment check failed, so nothing was built and the spec is back to `spec:ready`) is reported once with its host and reason, and dropped from the pass's builds; it doesn't count as a build in flight.
 3. Lists the small `spec:ready` specs nobody has dispatched yet, each with its estimate, and asks you yes or no for each; larger ones are listed on one line as left for tonight. A no isn't asked again until tomorrow (kept in `.scratch/day-shift/declined.json`). A yes on a spec not sliced yet runs `/ship:slice` first; parts that come out too big wait for the night.
 4. Dispatches the approved specs on the night shift's builder routines, with the same `build-spec … unattended`, overlapping ones chained in one builder, at most `Day shift builders` at once; the rest wait for a free builder.
 

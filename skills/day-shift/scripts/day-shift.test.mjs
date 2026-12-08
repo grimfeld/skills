@@ -194,6 +194,21 @@ test("classify: only spec:ready specs; a fresh dispatch counts as dispatched, an
   assert.deepEqual(out.small.map((s) => s.number), [12]);
 });
 
+test("classify: a dispatch that ended in an environment failure isn't in flight", () => {
+  const body = sliced("~50–80 reviewable lines, 1 behaviour");
+  const environment = (created_at, author_association = "OWNER") => ({
+    body: '<!-- night-shift {"status":"environment","host":"cloud","pr":null,"reason":"node: node --version failed","output":"x","decisions":0,"rounds":0} -->\nnight-shift: environment failure',
+    created_at, author_association,
+  });
+  const out = classify([
+    spec(13, ["spec:ready"], body, [dispatch("day", "2026-11-24T11:30:00Z"), environment("2026-11-24T11:34:00Z")]),
+    spec(14, ["spec:ready"], body, [environment("2026-11-24T09:00:00Z"), dispatch("day", "2026-11-24T11:30:00Z")]),
+    spec(15, ["spec:ready"], body, [dispatch("day", "2026-11-24T11:30:00Z"), environment("2026-11-24T11:34:00Z", "NONE")]),
+  ], DEFAULTS, { now });
+  assert.deepEqual(out.small.map((s) => s.number), [13]); // ended: proposed again
+  assert.deepEqual(out.dispatched.map((s) => s.number), [14, 15]); // a newer dispatch, or a forged status, keeps it in flight
+});
+
 test("classify: a declined spec is set aside, not proposed", () => {
   const body = sliced("~50–80 reviewable lines, 1 behaviour");
   const out = classify([spec(20, ["spec:ready"], body), spec(21, ["spec:ready"], body)], DEFAULTS, { now, declined: [21] });
