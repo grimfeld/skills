@@ -1465,3 +1465,54 @@ test("answerWriteError: the database's refusals in words; an unknown or transien
   assert.equal(answerWriteError({ code: "unavailable", message: "x" }), "No clear answer from the dashboard's database (unavailable: x): it may have saved. Reload the page before answering again.");
   assert.match(answerWriteError(undefined), /\(unavailable\)/);
 });
+
+// ---- Decide: the shift tried twice (#306, ticket #375). Two or more recoveries for a stuck spec, and
+// no structured question for it, ask the owner to retry, give guidance, or close.
+const recovery = (extra = {}) => ({ repo: "acme/app", spec: 7, at: hoursAgo(3), cause: "e2e timed out", action: "redispatched", outcome: "stuck", ...extra });
+const withShift = ({ decisions = [], recoveries = [] }) => ({ ...SNAPSHOT(), decisions, recoveries });
+const TRIED = [recovery({ at: hoursAgo(5), cause: "crashed" }), recovery({ at: hoursAgo(1), cause: "e2e timed out on the archive page" })];
+
+test("decisionFor: two recoveries and no question → tried twice, with the newest recovery's cause and Retry / Give guidance / Close", () => {
+  assert.deepEqual(decisionFor("acme/app", 7, withShift({ recoveries: [...TRIED].reverse() })), {
+    kind: "tried", key: "answers/acme~app~7",
+    question: "The shift tried twice: e2e timed out on the archive page. Decide: retry, give guidance, or close", category: null,
+    options: [{ key: "retry", text: "Retry", recommended: false }, { key: "close", text: "Close", recommended: false }],
+    other: "Give guidance", otherAt: 1, pr: null,
+  });
+});
+
+test("decisionFor: the pairing — a question, tried twice, and neither, side by side", () => {
+  const snap = withShift({
+    decisions: [decision({ spec: 7 })],
+    recoveries: [...TRIED, ...TRIED.map((r) => ({ ...r, spec: 8 }))],
+  });
+  assert.equal(decisionFor("acme/app", 7, snap).kind, "question", "a structured question wins over the recoveries");
+  assert.equal(decisionFor("acme/app", 8, snap).kind, "tried");
+  assert.equal(decisionFor("acme/app", 9, snap), null);
+});
+
+test("decisionFor: one recovery isn't tried twice; another repo's recoveries don't count; the repo matches ignoring case", () => {
+  assert.equal(decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0]] })), null);
+  assert.equal(decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0], { ...TRIED[1], repo: "acme/web" }] })), null);
+  assert.equal(decisionFor("acme/app", 7, withShift({ recoveries: TRIED.map((r) => ({ ...r, repo: "acme/web" })) })), null);
+  const d = decisionFor("Acme/App", 7, withShift({ recoveries: TRIED.map((r) => ({ ...r, repo: "ACME/app" })) }));
+  assert.equal(d.kind, "tried");
+  assert.equal(d.key, "answers/Acme~App~7");
+  assert.equal(decisionFor("acme/app", 7, { ...withShift({ recoveries: TRIED }), passAt: "never" }), null, "an invalid snapshot pairs nothing");
+  const dotted = decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0], { ...TRIED[1], cause: " crashed again. " }] }));
+  assert.equal(dotted.question, "The shift tried twice: crashed again. Decide: retry, give guidance, or close", "the cause's own full stop isn't doubled");
+});
+
+test("Decide tried twice: the cause is the what line, the row keeps its own PR, and an answer reads back as the choice", () => {
+  const prs = [{ ...branchPr(40, "spec/7-archive", "main"), labels: [] }];
+  const comments = { 7: [nightShift({ status: "stuck", pr: 40, reason: "recoveries ran out", decisions: 0 }, 5)] };
+  const [row] = yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, withShift({ recoveries: TRIED }));
+  assert.equal(row.what, "The shift tried twice: e2e timed out on the archive page. Decide: retry, give guidance, or close");
+  assert.equal(row.reason, "recoveries ran out");
+  assert.equal(row.ask.kind, "tried");
+  assert.deepEqual(row.pr, { number: 40, url: "https://github.com/acme/app/pull/40" });
+  assert.equal(answeredText({ option: "retry" }, row.ask), "Retry");
+  assert.equal(answeredText({ option: "close" }, row.ask), "Close");
+  assert.equal(answeredText({ text: "skip the flaky test" }, row.ask), "skip the flaky test");
+  assert.ok(validAnswer(answerDoc({ option: "retry" }, NOW, "u_1").doc));
+});

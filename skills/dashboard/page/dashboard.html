@@ -963,7 +963,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     });
   }
 
-  // Answer, on a Decide row with the shift's question (board.mjs's decisionFor): the page's one database
+  // Answer, on a Decide row with the shift's question or a tried-twice spec (board.mjs's decisionFor): the page's one database
   // write, a set of the answer document (answerDoc) at the row's answerKey, never anything on GitHub.
   // writeAnswer refuses any other path or shape (build.test.mjs checks it is the only write); the shift
   // reads the document, copies it into the spec and deletes it.
@@ -1635,7 +1635,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // The short facts in a row's context line, after the item.
   const MOVE_FACTS = {
     // A shift question's category ("crucial: scope").
-    decide: (row) => (row.ask ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
+    decide: (row) => (row.ask?.category ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
     review: (row) => {
       const r = row.review;
       if (!r) return [el("span", { text: "not reviewed yet" })];
@@ -1658,7 +1658,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // Each group's button. cardOf: the rail's card for the same item (its bucket goes with an Approve).
   const MOVE_ACTIONS = {
     // Open PR, or the spec when no PR is known.
-    // With the shift's question: Answer and a small Open spec (answerButtons).
+    // With the shift's question, or when it tried twice: Answer and a small Open spec or PR (answerButtons).
     decide: (row) => (row.ask ? answerButtons(row) : [row.pr ? moveLink(`move-open:${row.project}#${row.number}`, row.pr.url, "Open PR", `PR #${row.pr.number}`)
       : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`)]),
     // Approve, exactly the rail card's: same action, same state, its error under the button.
@@ -1680,7 +1680,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   // ---- Answering a shift question on a Decide row: the question (clamped to 3 lines, "more" opens it),
-  // its options with the recommended one marked, and Other with free text; once answered, what was
+  // its options with the recommended one marked, and Other with free text (last, or at the ask's
+  // otherAt: a tried-twice row's Give guidance sits between Retry and Close); once answered, what was
   // answered instead. Every render rebuilds the row, so the choice, the typed text and "more" live here,
   // by answerKey, and the inputs carry data-keys (renderAll puts focus and the caret back).
   const OTHER = "\u0000other"; // the form's Other choice: no option key can be it (a key is snapshot text)
@@ -1694,7 +1695,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   };
 
   function answerBody(row) {
-    const { key, options, other } = row.ask;
+    const { key, options, other, otherAt = options.length } = row.ask;
     const answer = answerOf(key);
     if (answer) {
       return [el("p", { class: "move-answered" }, el("strong", { text: "Answered, waiting for the shift" })),
@@ -1718,13 +1719,15 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const pickOther = () => { if (!otherRadio.checked) { otherRadio.checked = true; choose(key, { choice: OTHER }); } };
     text.addEventListener("focus", pickOther);
     text.addEventListener("input", () => { pickOther(); formOf(key).text = text.value; });
-    rows.push(el("label", { class: "move-option other" }, otherRadio, el("span", { class: "move-option-text", text: `${other}:` }), text));
+    rows.splice(otherAt, 0, el("label", { class: "move-option other" }, otherRadio, el("span", { class: "move-option-text", text: `${other}:` }), text));
     return [el("fieldset", { class: "move-options", "aria-labelledby": `what-${id}` }, ...rows)];
   }
 
   function answerButtons(row) {
-    const { key } = row.ask;
-    const openSpec = moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`);
+    const { key, kind } = row.ask;
+    // A tried-twice row opens its PR when one is known (the cause is on it); a question's, the spec.
+    const openSpec = kind === "tried" && row.pr ? moveLink(`move-open:${row.project}#${row.number}`, row.pr.url, "Open PR", `PR #${row.pr.number}`)
+      : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`);
     openSpec?.classList.add("small");
     if (answerOf(key)) return [openSpec];
     const act = actions.get(`answer:${key}`);

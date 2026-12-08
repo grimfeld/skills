@@ -700,16 +700,32 @@ export const answerKey = (project, spec) => `${ANSWERS}/${project.split("/").joi
 // The snapshot's question for a project's spec: its decisions entry whose repo is the project (ignoring
 // case) and whose spec is the number, from a snapshot validSnapshot accepts. → { kind: "question", key
 // (answerKey), question, category, options (the first SHOWN_OPTIONS, in order), other (the free-text
-// choice's label), pr ({ number, url } in the project, or null) }, or null.
-// A later kind ("tried twice": Retry / Give guidance / Close) fills the same fields.
+// choice's label), pr ({ number, url } in the project, or null) }, or triedTwice's ask, or null.
 export function decisionFor(project, spec, snapshot) {
   const snap = snapshot ? validSnapshot(snapshot) : null;
-  const d = snap?.decisions.find((x) => x.repo.toLowerCase() === project.toLowerCase() && x.spec === spec);
-  if (!d) return null;
+  if (!snap) return null;
+  const same = (x) => x.repo.toLowerCase() === project.toLowerCase() && x.spec === spec;
+  const d = snap.decisions.find(same);
+  if (!d) return triedTwice(project, spec, snap.recoveries.filter(same));
   return {
     kind: "question", key: answerKey(project, spec), question: d.question, category: d.category,
     options: d.options.slice(0, SHOWN_OPTIONS).map(({ key, text, recommended }) => ({ key, text, recommended })),
     other: "Other", pr: d.pr == null ? null : prLink(project, d.pr),
+  };
+}
+
+// The shift tried twice: its recoveries ran out on a spec (#292 allows at most 2 per build), and it has
+// no question for it. recoveries: the spec's. → the same fields as a question's, kind "tried": the
+// newest recovery's cause in the question, the options Retry and Close, the free-text Give guidance
+// between them (otherAt: its place among the options; a question's free text goes last), no category,
+// no PR (the row keeps its own). The answer's option is "retry" or "close", or its text the guidance.
+export const TRIED_OPTIONS = [{ key: "retry", text: "Retry", recommended: false }, { key: "close", text: "Close", recommended: false }];
+function triedTwice(project, spec, recoveries) {
+  if (recoveries.length < 2) return null;
+  const cause = recoveries.reduce((a, b) => (Date.parse(b.at) > Date.parse(a.at) ? b : a)).cause.trim().replace(/\.+$/, "");
+  return {
+    kind: "tried", key: answerKey(project, spec), question: `The shift tried twice: ${cause}. Decide: retry, give guidance, or close`,
+    category: null, options: TRIED_OPTIONS.map((o) => ({ ...o })), other: "Give guidance", otherAt: 1, pr: null,
   };
 }
 
