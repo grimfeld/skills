@@ -28,6 +28,7 @@ import { macBuildStates, SHIFT_ENDING_STATUSES, trustedStatuses } from "../../da
 import { pidAlive, readRecords, runnerPid, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { INTERVAL, isRepo, isUsageLimit, loggedStarts, readConfig, readLog, resetFrom, sameRepo, shiftDirs } from "./shift.mjs";
+import { recoveryLines } from "./recover.mjs";
 
 // A build whose output hasn't grown for this long, and that isn't waiting on CI, is stalled.
 export const STALL_MS = 45 * 60_000;
@@ -78,7 +79,8 @@ function dispatchOf(statuses, logged) {
 // logged: shift.log's latest start for it (loggedStarts); pr: its open PR, with `checks`;
 // mac: gatherMac's entry for its record (null: no such record on this Mac); session: the cloud
 // session's {state: running|idle|ended|limit, updatedAt, reset?} when the pass has a route to it
-// (none today: see the skill); limits: shift.log's usage-limit events; now: the pass's time.
+// (none today: see the skill); limits: shift.log's usage-limit events; recoveredAt: its latest
+// recovery in shift.log (recover.mjs: a stop before it was recovered); now: the pass's time.
 //   ready / stuck / environment: a later status comment reported it (no-feedback reads ready),
 //     or a label set since says so (spec:in-review, spec:stuck);
 //   limit:   stopped at the account's usage limit (a Mac build's output ends on it; a cloud build
@@ -90,7 +92,7 @@ function dispatchOf(statuses, logged) {
 // `checked` false: nothing showed the build alive (a cloud session the pass can't see, a Mac
 // record not on this Mac): running is then a guess, and #328 never recovers on it.
 // → null when the issue has no build (no dispatch, a night-shift `not-started`, an uncertain start).
-export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, mac, session = null, limits = [], now = new Date() }) {
+export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, mac, session = null, limits = [], recoveredAt = null, now = new Date() }) {
   const statuses = trustedStatuses(issue);
   const d = dispatchOf(statuses, logged);
   if (!d) return null;
@@ -129,7 +131,8 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
     if (session.state !== "running") return { ...out, state: "crashed", why: `its session ${oneLine(session.state) || "ended"} without a report` };
     return quiet(session.updatedAt, "session activity");
   }
-  const stop = (limits ?? []).filter((e) => e?.event === "usage-limit" && Date.parse(e.at) > Date.parse(d.since)).at(-1);
+  const after = Math.max(Date.parse(d.since), Date.parse(recoveredAt ?? "") || -Infinity);
+  const stop = (limits ?? []).filter((e) => e?.event === "usage-limit" && Date.parse(e.at) > after).at(-1);
   if (stop) return { ...out, state: "limit", reset: stop.reset ?? null, why: `the account hit its usage limit at ${stop.at} (shift.log)` };
   if (labels.includes("spec:ready") && now.getTime() - Date.parse(d.since) > START_GRACE_MS) {
     return { ...out, state: "stalled", why: `still spec:ready ${minutesSince(d.since, now)} min after its dispatch: its session may not have started` };
@@ -149,6 +152,8 @@ const logEvents = (lines) => (lines ?? []).flatMap((l) => {
 export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, sessions = {} } = {}) {
   const logged = loggedStarts(lines);
   const limits = logEvents(lines).filter((e) => e.event === "usage-limit");
+  const recovered = new Map();
+  for (const e of logEvents(lines)) if (e.event === "recovery" && isRepo(e.repo) && Number.isInteger(e.number)) recovered.set(issueKey(e.repo, e.number), e.at);
   const out = [];
   for (const r of input?.repos ?? []) {
     if (!isRepo(r?.repo)) continue;
@@ -161,6 +166,7 @@ export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, 
       const d = dispatchOf(statuses, logged.get(issueKey(r.repo, issue.number)));
       const b = classifyBuild({
         repo: r.repo, issue, kind, logged: logged.get(issueKey(r.repo, issue.number)) ?? null, pr: buildPr(kind, issue.number, r.prs), now, limits,
+        recoveredAt: recovered.get(issueKey(r.repo, issue.number)) ?? null,
         mac: d?.record ? records[d.record] ?? null : null,
         session: d?.session ? sessions?.[d.session] ?? null : null,
       });
@@ -235,8 +241,6 @@ const waitLine = (w) => (w.pr ? `    PR #${w.number} (#${w.spec}): ready for you
 
 // #330's seam: a failing token goes first. Until it lands, nothing.
 const tokenLines = () => [];
-// #328's seam: a repo's recoveries in the last 24 hours, with causes. Until it lands, nothing.
-const recoveryLines = () => [];
 
 function passLine({ installed, lastPass, now, interval }) {
   const next = nextPass(lastPass, now, interval);
@@ -251,8 +255,9 @@ function passLine({ installed, lastPass, now, interval }) {
 // The text of /ship:shift status. repos: one per managed repo, in the config's order:
 // {repo, reachable?, read?, builds (classifyBuilds'), waits (ownerWaits')}. With no repos: the
 // line saying to add one, alone. The job not installed: that first. Then the last and next pass,
-// and per repo the builds in flight (host, since when, state) and what waits for the owner.
-export function renderStatus({ repos = [], installed = true, lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = {} } = {}) {
+// and per repo the builds in flight (host, since when, state), what waits for the owner and its
+// recoveries in the last 24 hours (recoveries: shift.log's events; recover.mjs's recoveryLines).
+export function renderStatus({ repos = [], installed = true, lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = [] } = {}) {
   if (!repos.length) return "No repos yet: run `/ship:shift add <owner/repo>`\n";
   const head = [...tokenLines(token)];
   if (!installed) head.push("The shift isn't installed: run `/ship:shift install` on your Mac.");
@@ -332,8 +337,7 @@ function flag(rest, name) {
   return i === -1 ? undefined : rest[i + 1];
 }
 
-function gathered(input, now) {
-  const lines = readLog(shiftDirs());
+function gathered(input, now, lines = readLog(shiftDirs())) {
   const mac = Object.fromEntries((input?.repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => [r.repo, gatherMac(r.repo, null, { now })]));
   return classifyBuilds(input, { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {} });
 }
@@ -356,13 +360,14 @@ export function main(argv) {
       const input = JSON.parse(readFileSync(file, "utf8") || "{}");
       const config = readConfig();
       const dirs = shiftDirs();
-      const builds = gathered(input, now);
+      const lines = readLog(dirs);
+      const builds = gathered(input, now, lines);
       const repos = config.repos.map((repo) => {
         const g = (input?.repos ?? []).find((r) => typeof r?.repo === "string" && sameRepo(r.repo, repo));
         if (!g) return { repo, read: false };
         return { repo, reachable: g.reachable, builds: builds.filter((b) => sameRepo(b.repo, repo)), waits: ownerWaits(g) };
       });
-      return process.stdout.write(renderStatus({ repos, installed: existsSync(dirs.plist), lastPass: readLastPass(dirs.lastPass), now }));
+      return process.stdout.write(renderStatus({ repos, installed: existsSync(dirs.plist), lastPass: readLastPass(dirs.lastPass), now, recoveries: logEvents(lines) }));
     }
     default:
       throw new Error("usage: supervise.mjs classify < pass.json|status --status <file>");
