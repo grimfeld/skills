@@ -264,3 +264,6 @@ Each entry also gives what rendering that version needs beyond the current rules
 - **8:** `shipping.md`'s Try it gains **Serve** (`__TRY_SERVE__`): the command that starts the app locally and the URL it serves, for ship to open the app when there is no preview. Nothing reads it yet. `ship.yml` changes only its version line.
   - Rendering: version 7's base renders with the current rules (`scripts/render.mjs`); it has no `__TRY_SERVE__`.
   - Ask only for the Serve value (step 1.4's Serve finding), with your proposal. For a project with UI, the upgrade also offers the Playwright Setup and Check lines step 1.10's detection proposes that the installed Build environment doesn't already have, appended to its Setup and Check and written only when accepted. No new labels, ruleset changes, upgrade steps or user to-dos.
+- **9:** `shipping.md` gains a "Shift" section with the line `- **Shift:** running`, written as is (no placeholder). `/ship:shift` skips a repository whose line reads `paused`; the owner edits it by hand, and an upgrade keeps that edit like any other. `ship.yml` changes only its version line.
+  - Rendering: version 8's base renders with the current rules (`scripts/render.mjs`); it has no Shift section.
+  - Ask for nothing: an upgrade from version 8 writes the line as `running`. No new labels, ruleset changes, upgrade steps or user to-dos.
