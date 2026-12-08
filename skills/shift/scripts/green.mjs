@@ -18,11 +18,12 @@
 //     job starts before a usage limit's reset). Prints {limitReset, start, rerun, running, waiting, none}:
 //     `rerun` lists the workflow runs the pass re-runs itself.
 //
-//   green-start --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>
+//   green-start --repo <owner/repo> --pr <n> --branch <head branch> --head <sha> --action merge|fix [--default <sha>]
 //     Starts one job: the PR's branch in its worktree (~/.ship/worktrees/<owner>-<repo>/green-pr-<n>)
 //     when still at <sha>, then `claude -p "/ship:shift green <owner/repo>#<n>" --permission-mode
 //     dontAsk --allowedTools <GREEN_TOOLS>` there, detached, recorded in
-//     ~/.ship/shift/green/<owner>-<repo>-<n>.json with its output in .log. Prints {started: true,
+//     ~/.ship/shift/green/<owner>-<repo>-<n>.json (its action, head, default tip, and every start
+//     of the last two days) with its output in .log. Prints {started: true,
 //     pid, path, log} or {started: false, why: "moved", sha}.
 //
 //   green-marker < {fields} / green-comment < {fields, defaultBranch} / green-section < [comments]
@@ -135,8 +136,24 @@ function behindOf(pr) {
 // How many fix rounds the shift ran on a PR on the UTC day of `now`, pushed or stopped: a round that
 // stopped cost a session too. From greenNotes, so only comments by someone with write access count.
 export function fixRoundsToday(comments, now = new Date().toISOString()) {
-  const day = new Date(now).toISOString().slice(0, 10);
-  return greenNotes(comments).filter((n) => n.green === "fix" && /^\d{4}-\d\d-\d\dT/.test(n.at) && new Date(n.at).toISOString().slice(0, 10) === day).length;
+  return greenNotes(comments).filter((n) => n.green === "fix" && sameUtcDay(n.at, now)).length;
+}
+
+const sameUtcDay = (at, now) => /^\d{4}-\d\d-\d\dT/.test(String(at ?? "")) && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10);
+
+// How many fix jobs the shift started on a PR on the UTC day of `now`, from its job record's
+// `starts`: a job killed or stopped at a usage limit before it commented still cost a round.
+export const fixStartsToday = (job, now = new Date().toISOString()) =>
+  (Array.isArray(job?.starts) ? job.starts : []).filter((x) => isObject(x) && x.action === "fix" && sameUtcDay(x.started_at, now)).length;
+
+// Whether the PR's last job ended (its pid gone) without the comment it owes: it was started for
+// `action` at the PR's head (and, for a merge, at this default tip), and no shift comment for that
+// action at that head was posted after it started. Starting it again would fail the same way.
+function endedSilently(job, pr, action, defaultSha, alive) {
+  if (!isObject(job) || alive(job.pid) || job.action !== action || job.head !== pr.sha) return false;
+  if (action === "merge" && job.default && defaultSha && job.default !== defaultSha) return false;
+  const since = Date.parse(job.started_at);
+  return !greenNotes(pr.shift).some((n) => n.green === action && n.head === job.head && !(Date.parse(n.at) < since));
 }
 
 // The PR's check runs that the shift looks at: each check's latest run, as the pass reads them
@@ -157,7 +174,7 @@ function prChecks(pr) {
 // A PR the owner approved (`ship`) or sent back (`changes-requested`) is never anything but none.
 // Merging the default branch in comes before a re-run or a fix: the merge's push runs every check
 // again on the new head, and a check fixed on a stale head may be red again once merged.
-export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null, now = new Date().toISOString() } = {}) {
+export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null, now = new Date().toISOString(), fixStarts = 0 } = {}) {
   if (!isObject(pr) || pr.state !== "open") return none("closed", "the PR is merged or closed");
   const labels = labelNames(pr);
   if (labels.includes("ship")) return none("approved", "it carries `ship`: the owner approved this head");
@@ -179,12 +196,13 @@ export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null,
     if (conflicting) return { action: "merge", why: "conflicting", reason: "it conflicts with the default branch" };
     return { action: "merge", why: "behind", reason: Number.isInteger(pr.behindBy) ? `${pr.behindBy} commit${pr.behindBy === 1 ? "" : "s"} behind the default branch` : "behind the default branch" };
   }
-  return checksChoice(pr, notes, now) ?? none("up-to-date", "it contains the default branch, doesn't conflict, and no check failed");
+  return checksChoice(pr, notes, now, fixStarts) ?? none("up-to-date", "it contains the default branch, doesn't conflict, and no check failed");
 }
 
 // Red and flaky checks on an up-to-date PR: a failed check is re-run once per head, a check still
-// red after that gets a fix round, at most FIX_ROUNDS_PER_DAY per PR per UTC day. null: no check failed.
-function checksChoice(pr, notes, now) {
+// red after that gets a fix round, at most FIX_ROUNDS_PER_DAY per PR per UTC day (the more of its
+// comments and its job starts: fixStarts). null: no check failed.
+function checksChoice(pr, notes, now, fixStarts) {
   const checks = prChecks(pr);
   if (checks.some((c) => c.status !== "completed")) return none("checks-running", "its checks are still running: the next pass looks again");
   const failed = checks.filter((c) => FAILED.has(c.conclusion));
@@ -204,7 +222,7 @@ function checksChoice(pr, notes, now) {
   if (!red.length) return none("not-code", `${names(actions)} ended ${[...new Set(actions.map((c) => c.conclusion))].join(", ")} again after a re-run: not a code failure, so the owner's to look at`);
   const stop = atHead.filter((n) => n.green === "fix" && n.status === "stopped").at(-1);
   if (stop) return none("fix-stopped", `a fix round stopped at this head already (${stop.reason}): the shift tries again once the branch moves`);
-  if (fixRoundsToday(pr.shift, now) >= FIX_ROUNDS_PER_DAY) return none("fix-cap", `the shift ran ${FIX_ROUNDS_PER_DAY} fix rounds on this PR today (UTC): it tries again tomorrow`);
+  if (Math.max(fixRoundsToday(pr.shift, now), fixStarts) >= FIX_ROUNDS_PER_DAY) return none("fix-cap", `the shift ran ${FIX_ROUNDS_PER_DAY} fix rounds on this PR today (UTC): it tries again tomorrow`);
   return { action: "fix", why: "red", reason: `${names(red)} failed again after a re-run: a fix round`, checks: red.map(out) };
 }
 
@@ -258,12 +276,15 @@ export function greenSection(comments) {
 export const greenPath = (repo, pr, env = process.env) => join(shipDirs(repo, env).worktrees, `green-pr-${Number(pr)}`);
 
 // One pass's green plan. input: pass.json, each repo with `defaultBranch`, `defaultSha` and `green` (its open PRs
-// as greenChoice reads them); jobs: the job records ({repo, pr, head, pid, path}); alive(pid);
+// as greenChoice reads them); jobs: the job records ({repo, pr, action, head, default, pid, started_at,
+// log, starts}); alive(pid);
 // limitReset: a usage limit's reset still ahead, or null; now: input.now, else the time. One job per
 // repo at a time, lowest PR first: a job is a headless claude session, and two on one repo would race
 // on its clone. A re-run is no job: the pass asks GitHub for it, so it holds no slot and needs no
-// usage, but a paused repo waits.
-// → {start: [{repo, pr, branch, head, why, path, checks (a fix's)}], rerun: [{repo, pr, head, runs, checks}],
+// usage, but a paused repo waits. A PR's fix jobs started today count toward its daily cap, and a
+// PR whose last job ended without its comment isn't started again for the same action at the same
+// head (none, `job-failed`, naming the job's log).
+// → {start: [{repo, pr, action, branch, head, default, why, path, checks (a fix's)}], rerun: [{repo, pr, head, runs, checks}],
 //    running: [<job>], waiting: [{repo, pr, why: busy|usage-limit|paused}], none: [{repo, pr, why, reason}]}
 export function greenPlan(input, { jobs = [], alive = pidAlive, limitReset: reset = null, env = process.env } = {}) {
   const out = { start: [], rerun: [], running: [], waiting: [], none: [] };
@@ -275,17 +296,22 @@ export function greenPlan(input, { jobs = [], alive = pidAlive, limitReset: rese
     const paused = shiftPaused(r.shipping);
     for (const pr of [...(r.green ?? [])].filter(isObject).sort((a, b) => a.number - b.number)) {
       const n = Number(pr.number);
-      const c = greenChoice(r.repo, pr, { defaultBranch: r.defaultBranch ?? null, defaultSha: r.defaultSha ?? null, now });
+      const job = jobs.find((j) => isRepo(j?.repo) && sameRepo(j.repo, r.repo) && j.pr === n);
+      const c = greenChoice(r.repo, pr, { defaultBranch: r.defaultBranch ?? null, defaultSha: r.defaultSha ?? null, now, fixStarts: fixStartsToday(job, now) });
       if (c.action === "none") { out.none.push({ repo: r.repo, pr: n, why: c.why, reason: c.reason }); continue; }
       if (c.action === "rerun") {
         if (paused) out.waiting.push({ repo: r.repo, pr: n, why: "paused" });
         else out.rerun.push({ repo: r.repo, pr: n, head: pr.sha, runs: c.runs, checks: c.checks.map((x) => checkName(x.name)) });
         continue;
       }
+      if (endedSilently(job, pr, c.action, r.defaultSha ?? null, alive)) {
+        out.none.push({ repo: r.repo, pr: n, why: "job-failed", reason: `the shift's last ${c.action} job at this head ended without its comment (its log: ${job.log ?? "none"}): it tries again once the branch moves` });
+        continue;
+      }
       const why = reset ? "usage-limit" : paused ? "paused" : busy ? "busy" : null;
       if (why) { out.waiting.push({ repo: r.repo, pr: n, why }); continue; }
       busy = true;
-      out.start.push({ repo: r.repo, pr: n, branch: pr.head, head: pr.sha, why: c.why, path: greenPath(r.repo, n, env), ...(c.action === "fix" ? { checks: c.checks.map((x) => checkName(x.name)) } : {}) });
+      out.start.push({ repo: r.repo, pr: n, action: c.action, branch: pr.head, head: pr.sha, default: r.defaultSha ?? null, why: c.why, path: greenPath(r.repo, n, env), ...(c.action === "fix" ? { checks: c.checks.map((x) => checkName(x.name)) } : {}) });
     }
   }
   return out;
@@ -302,8 +328,8 @@ export function greenArgv(repo, pr) {
   return ["-p", `/ship:shift green ${repo}#${checkPr(pr)}`, "--permission-mode", "dontAsk", "--allowedTools", GREEN_TOOLS.join(",")];
 }
 
-// The job records: ~/.ship/shift/green/<owner>-<repo>-<pr>.json, one per PR, and the job's output
-// beside it (.log).
+// The job records: ~/.ship/shift/green/<owner>-<repo>-<pr>.json, one per PR (its latest job, with
+// `starts`: every job started on it in the last two days), and the job's output beside it (.log).
 const greenDir = (env) => join(shiftDirs(env).dir, "green");
 const greenFile = (repo, pr, env) => join(greenDir(env), `${checkRepo(repo).replace("/", "-")}-${Number(pr)}`);
 
@@ -326,13 +352,15 @@ export function readGreenJobs(env = process.env) {
 // comments). Every git call runs with hooks and fsmonitor off (COPY_GIT_CONFIG): the worktree holds
 // the PR's code. → {started: true, pid, path, log} or {started: false, why: "moved", sha}.
 // $SHIP_CLAUDE stands in for claude, $SHIP_COPY_REMOTE for the repo's URL (tests).
-export function startGreen({ repo, pr, branch, head }, env = process.env) {
+export function startGreen({ repo, pr, action, branch, head, default: defaultSha = null }, env = process.env) {
   // git gets the Mac runner's variables: a private repo's fetch needs the credentials.
   const git = makeGit({ env: builderEnv(env), pre: COPY_GIT_CONFIG, clean: scrub });
   checkRepo(repo);
   checkPr(pr);
   if (typeof branch !== "string" || !SAFE_BRANCH.test(branch)) throw new Error(`not a shell-safe branch name: ${JSON.stringify(branch)}`);
   if (!SHA40.test(String(head))) throw new Error(`head must be a full commit SHA: ${JSON.stringify(head)}`);
+  if (action !== "merge" && action !== "fix") throw new Error(`action must be merge or fix: ${JSON.stringify(action)}`);
+  if (defaultSha !== null && !SHA40.test(String(defaultSha))) throw new Error(`default must be a full commit SHA: ${JSON.stringify(defaultSha)}`);
   const path = greenPath(repo, pr, env);
   const { clone } = shipDirs(repo, env);
   const ref = `refs/ship/green/${Number(pr)}`;
@@ -358,7 +386,12 @@ export function startGreen({ repo, pr, branch, head }, env = process.env) {
   child.on("error", () => { /* recorded with no pid: the next pass reads it as ended */ });
   child.unref();
   closeSync(fd);
-  const record = { repo, pr: Number(pr), branch, head, path, pid: child.pid ?? null, started_at: new Date().toISOString(), log };
+  const started_at = new Date().toISOString();
+  // Every start of the last two days, carried over from the PR's previous record: the daily cap counts them.
+  const since = Date.now() - 2 * 86400_000;
+  const before = readGreenJobs(env).find((j) => sameRepo(j.repo, repo) && j.pr === Number(pr));
+  const starts = (Array.isArray(before?.starts) ? before.starts : []).filter((x) => isObject(x) && Date.parse(x.started_at) >= since);
+  const record = { repo, pr: Number(pr), action, branch, head, default: defaultSha, path, pid: child.pid ?? null, started_at, log, starts: [...starts, { action, head, started_at }] };
   const tmp = `${file}.json.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { mode: PRIVATE_FILE });
   renameSync(tmp, `${file}.json`);
@@ -388,8 +421,8 @@ export function main(argv, { limitReset = () => null } = {}) {
       return print({ limitReset: reset, ...plan });
     }
     case "green-start": {
-      if (!rest.includes("--pr")) throw new Error("green-start takes --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>");
-      return print(startGreen({ repo: checkRepo(flag(rest, "--repo")), pr: checkPr(flag(rest, "--pr")), branch: flag(rest, "--branch"), head: flag(rest, "--head") }));
+      if (!rest.includes("--pr") || !rest.includes("--action")) throw new Error("green-start takes --repo <owner/repo> --pr <n> --branch <head branch> --head <sha> --action merge|fix [--default <sha>]");
+      return print(startGreen({ repo: checkRepo(flag(rest, "--repo")), pr: checkPr(flag(rest, "--pr")), action: flag(rest, "--action"), branch: flag(rest, "--branch"), head: flag(rest, "--head"), default: flag(rest, "--default") ?? null }));
     }
     case "green-marker":
       return process.stdout.write(greenMarker(JSON.parse(readFileSync(0, "utf8") || "null")) + "\n");
@@ -400,7 +433,7 @@ export function main(argv, { limitReset = () => null } = {}) {
       return process.stdout.write(section ?? "");
     }
     default:
-      throw new Error("usage: shift.mjs green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section");
+      throw new Error("usage: shift.mjs green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section");
   }
 }
 

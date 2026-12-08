@@ -119,7 +119,7 @@ const greenInput = (prs, extra = {}) => ({ repos: [{ repo: "acme/app", defaultSh
 
 test("green plan: one job per repo at a time, lowest PR first; the rest wait for the next pass", () => {
   const plan = greenPlan(greenInput([readyOf(9, { behindBy: 1 }), readyOf(7, { behindBy: 1 }), readyOf(8)]), { jobs: [], alive: () => false, env: { SHIP_HOME: "/h" } });
-  assert.deepEqual(plan.start, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", head: SHA("a"), why: "behind", path: "/h/worktrees/acme-app/green-pr-7" }]);
+  assert.deepEqual(plan.start, [{ repo: "acme/app", pr: 7, action: "merge", branch: "spec/7-thing", head: SHA("a"), default: SHA("d"), why: "behind", path: "/h/worktrees/acme-app/green-pr-7" }]);
   assert.deepEqual(plan.waiting.map((w) => [w.pr, w.why]), [[9, "busy"]]);
   assert.deepEqual(plan.none.map((w) => [w.pr, w.why]), [[8, "up-to-date"]]);
 });
@@ -181,7 +181,7 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   const fake = join(bin, "claude");
   writeFileSync(fake, `#!/bin/sh\npwd > "${bin}/cwd"\nprintf '%s\\n' "$@" > "${bin}/args"\n`, { mode: 0o755 });
   const full = { ...process.env, ...env, SHIP_COPY_REMOTE: src, SHIP_CLAUDE: fake };
-  const out = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha], { encoding: "utf8", env: full });
+  const out = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha, "--action", "merge", "--default", SHA("d")], { encoding: "utf8", env: full });
   assert.equal(out.status, 0, out.stderr);
   const started = JSON.parse(out.stdout);
   assert.equal(started.started, true);
@@ -205,17 +205,24 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   writeFileSync(join(started.path, "planted.txt"), "x");
   mkdirSync(join(started.path, "build"));
   writeFileSync(join(started.path, "build", "out"), "x");
-  const again = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha], { encoding: "utf8", env: full });
+  const again = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha, "--action", "merge", "--default", SHA("d")], { encoding: "utf8", env: full });
   assert.equal(again.status, 0, again.stderr);
   assert.equal(JSON.parse(again.stdout).started, true);
   assert.equal(readFileSync(join(started.path, "b.txt"), "utf8"), "b");
   assert.equal(existsSync(join(started.path, "planted.txt")), false);
   assert.equal(existsSync(join(started.path, "build")), false);
   assert.equal(existsSync(join(bin, "hooked")), false);
-  const moved = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", SHA("e")], { encoding: "utf8", env: full });
+  // The record keeps the job's action and the default tip, and every start of the last two days,
+  // so a job that died before commenting still counts toward the daily cap.
+  const [rec] = readGreenJobs(env);
+  assert.deepEqual([rec.action, rec.default, rec.starts.map((x) => [x.action, x.head])], ["merge", SHA("d"), [["merge", sha], ["merge", sha]]]);
+  const noAction = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha], { encoding: "utf8", env: full });
+  assert.equal(noAction.status, 1);
+  assert.match(noAction.stderr, /--action/);
+  const moved = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", SHA("e"), "--action", "merge"], { encoding: "utf8", env: full });
   assert.equal(moved.status, 0, moved.stderr);
   assert.deepEqual(JSON.parse(moved.stdout).started, false);
-  const bad = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-$(x)", "--head", sha], { encoding: "utf8", env: full });
+  const bad = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-$(x)", "--head", sha, "--action", "merge"], { encoding: "utf8", env: full });
   assert.equal(bad.status, 1);
 });
 
@@ -354,4 +361,42 @@ test("cli: green-choice reads now from its input for the daily cap", () => {
   const at = (now) => JSON.parse(spawnSync("node", [script, "green-choice"], { encoding: "utf8", input: input(now) }).stdout);
   assert.equal(at("2026-12-08T20:00:00Z").why, "fix-cap");
   assert.equal(at("2026-12-09T00:00:01Z").action, "fix");
+});
+
+// --- a job that ended without its comment (F2)
+
+const deadJob = (extra = {}) => jobOf(8, { action: "fix", pid: 4243, started_at: "2026-12-08T12:00:00Z", log: "/h/shift/green/acme-app-8.log", starts: [{ action: "fix", head: SHA("a"), started_at: "2026-12-08T12:00:00Z" }], ...extra });
+
+test("green plan: a job that ended without its comment isn't started again for the same action at the same head; its log is named", () => {
+  const failing = [ckRun("check", { conclusion: "failure" })];
+  const input = { now: RED_NOW, repos: [{ repo: "acme/app", defaultSha: SHA("d"), green: [redOf(8, failing, { shift: [reran(["check"])] })] }] };
+  const plan = greenPlan(input, { jobs: [deadJob()], alive: () => false, env: { SHIP_HOME: "/h" } });
+  assert.deepEqual(plan.start, []);
+  assert.deepEqual(plan.none.map((n) => [n.pr, n.why]), [[8, "job-failed"]]);
+  assert.match(plan.none[0].reason, /\/h\/shift\/green\/acme-app-8\.log/);
+  // Its comment, posted after it started, means it ended as it should: the choice decides.
+  const stop = shiftNote({ green: "fix", status: "stopped", reason: "unfixable", head: SHA("a"), checks: ["check"] }, { created_at: "2026-12-08T12:30:00Z" });
+  const commented = { ...input, repos: [{ ...input.repos[0], green: [redOf(8, failing, { shift: [reran(["check"]), stop] })] }] };
+  assert.equal(greenPlan(commented, { jobs: [deadJob()], alive: () => false, env: { SHIP_HOME: "/h" } }).none[0].why, "fix-stopped");
+  // Another head, another action, or (for a merge) another default tip: chosen again.
+  assert.deepEqual(greenPlan(input, { jobs: [deadJob({ head: SHA("9"), starts: [] })], alive: () => false, env: { SHIP_HOME: "/h" } }).start.map((s) => s.pr), [8]);
+  const behind = { ...input, repos: [{ ...input.repos[0], green: [readyOf(8, { behindBy: 1 })] }] };
+  assert.deepEqual(greenPlan(behind, { jobs: [deadJob({ starts: [] })], alive: () => false, env: { SHIP_HOME: "/h" } }).start.map((s) => s.action), ["merge"]);
+  const merge = deadJob({ action: "merge", default: SHA("d"), starts: [] });
+  assert.equal(greenPlan(behind, { jobs: [merge], alive: () => false, env: { SHIP_HOME: "/h" } }).none[0].why, "job-failed");
+  const moved = { ...behind, repos: [{ ...behind.repos[0], defaultSha: SHA("e") }] };
+  assert.deepEqual(greenPlan(moved, { jobs: [merge], alive: () => false, env: { SHIP_HOME: "/h" } }).start.map((s) => s.action), ["merge"]);
+  // A live job is running, not failed.
+  assert.deepEqual(greenPlan(input, { jobs: [deadJob()], alive: () => true }).running.map((j) => j.pr), [8]);
+});
+
+test("green plan: fix jobs started today count toward the daily cap, even with no comment", () => {
+  const failing = [ckRun("check", { conclusion: "failure" })];
+  const input = { now: RED_NOW, repos: [{ repo: "acme/app", defaultSha: SHA("d"), green: [redOf(8, failing, { shift: [reran(["check"])] })] }] };
+  const starts = [{ action: "fix", head: SHA("7"), started_at: "2026-12-08T01:00:00Z" }, { action: "fix", head: SHA("9"), started_at: "2026-12-08T05:00:00Z" }];
+  const capped = greenPlan(input, { jobs: [deadJob({ head: SHA("9"), starts })], alive: () => false, env: { SHIP_HOME: "/h" } });
+  assert.deepEqual(capped.none.map((n) => [n.pr, n.why]), [[8, "fix-cap"]]);
+  // Yesterday's starts, and merge starts, don't count.
+  const other = [{ action: "fix", head: SHA("7"), started_at: "2026-12-07T23:00:00Z" }, { action: "merge", head: SHA("9"), started_at: "2026-12-08T05:00:00Z" }];
+  assert.deepEqual(greenPlan(input, { jobs: [deadJob({ head: SHA("9"), starts: other })], alive: () => false, env: { SHIP_HOME: "/h" } }).start.map((s) => s.pr), [8]);
 });
