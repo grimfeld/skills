@@ -540,6 +540,34 @@ export function groupMoves(rows) {
     .filter((g) => g.rows.length);
 }
 
+// ---- Approve selected: with two or more Review rows Approve can run on (action "approve": reviewed
+// at their current head), each gets a checkbox, and the selected ones are approved one at a time
+// through the page's single-PR Approve. Keys are the PR's action key (pr:<project>#<n>).
+const prKey = (row) => `pr:${row.project}#${row.number}`;
+// rows: Your move's rows (the page passes only those its Approve is on for). → the keys that get a checkbox.
+export function selectableReviews(rows) {
+  const keys = (rows ?? []).filter((r) => r.group === "review" && r.action === "approve").map(prKey);
+  return keys.length >= 2 ? keys : [];
+}
+// selected: a Set of keys. → the rows to approve, in the order shown: selected and still selectable
+// (a PR approved, pushed or unreviewed since it was checked has no checkbox, so it isn't run).
+export function approveQueue(selected, rows) {
+  const open = new Set(selectableReviews(rows));
+  return (rows ?? []).filter((r) => open.has(prKey(r)) && selected.has(prKey(r)));
+}
+// results: one per PR run, { key, number, status, text } from its action state after its Approve
+// ("done": approved or already; "error": refused or failed; anything else: it was already running).
+// → { ok, text (the count), errors ("#n: why", shown under Approve selected), keep (the keys left selected: the ones not approved) }.
+export function approveSummary(results) {
+  const failed = results.filter((r) => r.status !== "done");
+  return {
+    ok: !failed.length,
+    text: `Approved ${results.length - failed.length} of ${results.length}`,
+    errors: failed.map((r) => `#${r.number}: ${r.status === "error" ? r.text : "still approving: try again once it's done"}`),
+    keep: failed.map((r) => r.key),
+  };
+}
+
 // Open spec:building specs, for the empty column's "N building".
 export const buildingCount = (issues) =>
   (issues ?? []).filter((i) => String(i.state).toUpperCase() === "OPEN" && names(i.labels).includes("spec:building")).length;

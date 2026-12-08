@@ -1759,3 +1759,51 @@ test("parseReview: the 'N decisions made' line render_pr writes above the verdic
   const body = "<!-- pr-review:start -->\n## Review\n\n**3 decisions made**, see Decisions\n\n**Approve.** nothing blocking\n<!-- pr-review:end -->";
   assert.deepEqual([parseReview(body).verdict, parseReview(body).tone, parseReview(body).line], ["Approve", "good", "Approve. nothing blocking"]);
 });
+
+// ---- Approve selected (#309): checkboxes on Review rows, approved one at a time.
+import { selectableReviews, approveQueue, approveSummary } from "./board.mjs";
+
+const move = (number, action, { group = "review", project = "acme/app" } = {}) => ({ group, project, number, action });
+
+test("selectableReviews: two or more Review rows Approve can run on each get a checkbox, keyed like the PR's action", () => {
+  const rows = [move(1, "approve"), move(2, "review-first"), move(3, "approve", { project: "acme/api" }), move(4, "approve", { group: "decide" })];
+  assert.deepEqual(selectableReviews(rows), ["pr:acme/app#1", "pr:acme/api#3"]);
+});
+
+test("selectableReviews: one approvable Review row, or none, gets no checkbox", () => {
+  assert.deepEqual(selectableReviews([move(1, "approve"), move(2, "review-first"), move(3, "unapprove")]), []);
+  assert.deepEqual(selectableReviews([]), []);
+  assert.deepEqual(selectableReviews(undefined), []);
+});
+
+test("approveQueue: the selected rows still selectable, in the order shown; one gone or no longer approvable is left out", () => {
+  const rows = [move(5, "approve"), move(6, "approve"), move(7, "review-first"), move(8, "approve")];
+  const selected = new Set(["pr:acme/app#8", "pr:acme/app#5", "pr:acme/app#7", "pr:acme/app#9"]);
+  assert.deepEqual(approveQueue(selected, rows).map((r) => r.number), [5, 8]);
+  assert.deepEqual(approveQueue(new Set(), rows), []);
+  // One approvable row left: nothing is selectable, so nothing runs.
+  assert.deepEqual(approveQueue(new Set(["pr:acme/app#5"]), [move(5, "approve"), move(7, "review-first")]), []);
+});
+
+test("approveSummary: every PR approved (or already) says how many; the selection empties", () => {
+  const s = approveSummary([
+    { key: "pr:acme/app#5", number: 5, status: "done", text: "Approved" },
+    { key: "pr:acme/app#8", number: 8, status: "done", text: "Already approved" },
+  ]);
+  assert.deepEqual(s, { ok: true, text: "Approved 2 of 2", errors: [], keep: [] });
+});
+
+test("approveSummary: a failed or refused Approve is listed with its error, and only those stay selected", () => {
+  const s = approveSummary([
+    { key: "pr:acme/app#5", number: 5, status: "done", text: "Approved" },
+    { key: "pr:acme/app#6", number: 6, status: "error", text: "#6 changed since the page loaded: refreshing" },
+    { key: "pr:acme/api#8", number: 8, status: "error", text: "GitHub refused: no" },
+  ]);
+  assert.deepEqual(s, { ok: false, text: "Approved 1 of 3", errors: ["#6: #6 changed since the page loaded: refreshing", "#8: GitHub refused: no"],
+    keep: ["pr:acme/app#6", "pr:acme/api#8"] });
+});
+
+test("approveSummary: a PR with no outcome (its Approve was already running) counts as not approved and stays selected", () => {
+  const s = approveSummary([{ key: "pr:acme/app#5", number: 5, status: "running", text: undefined }]);
+  assert.deepEqual(s, { ok: false, text: "Approved 0 of 1", errors: ["#5: still approving: try again once it's done"], keep: ["pr:acme/app#5"] });
+});

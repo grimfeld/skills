@@ -170,6 +170,10 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
   border: 1px solid var(--line); border-left: 4px solid var(--tone); min-width: 0;
 }
 .move-text { display: grid; gap: 4px; min-width: 0; }
+/* Approve selected: a checkbox before each Review row it can run on, its button above the rows. */
+.move.has-pick { grid-template-columns: auto minmax(0, 1fr) auto; }
+.move-pick { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); align-self: start; margin-top: 3px; }
+.bulk-approve { display: grid; gap: 6px; justify-items: start; }
 .move-what {
   margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
@@ -291,6 +295,11 @@ details[open] > summary.stage-head::after { transform: rotate(45deg); }
 @media (max-width: 720px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .move { grid-template-columns: minmax(0, 1fr); }
+  .move.has-pick { grid-template-columns: auto minmax(0, 1fr); }
+  .move.has-pick .move-act { grid-column: 2; }
+  .move-pick { width: 22px; height: 22px; }
+  .bulk-approve { justify-items: stretch; }
+  .bulk-approve .btn { width: 100%; }
   .move-act { justify-items: stretch; max-width: none; }
   .move-act .btn { width: 100%; }
   .move-option { min-height: 44px; }
@@ -901,13 +910,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // Approve and Un-approve: one issue_write with the PR's whole label list, ship added or removed.
   // The PR is read fresh just before: the labels written are that read's (so none added since the
   // last refetch is dropped), and it must still offer the row's or item's action (board.mjs's labelWrite).
-  // If the read fails, or the PR changed, nothing is written.
+  // If the read fails, or the PR changed, nothing is written. → the run, for Approve selected to await.
   function labelAction(card) {
     const approve = card.action === "approve";
     const verb = approve ? "approve" : "un-approve";
     const { owner, repo } = splitRepo(card.project);
     const meta = { label: `#${card.number}`, running: LABEL_ACTION[card.action].running, stage: prStages.get(`pr:${card.project}#${card.number}`) ?? null };
-    runAction(`pr:${card.project}#${card.number}`, card.action, card.project, meta, async () => {
+    return runAction(`pr:${card.project}#${card.number}`, card.action, card.project, meta, async () => {
       let fresh;
       try {
         fresh = (await readOnce("pull_request_read", { method: "get", owner, repo, pullNumber: card.number }, { cache: false })).payload;
@@ -1688,7 +1697,67 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // Turn into specs names the design in its what line, so its context line gives only the number.
   const TITLE_IN_WHAT = new Set(["turn"]);
 
-  function renderMove(row) {
+  // ---- Approve selected: a checkbox on each Review row Approve can run on (board.mjs's selectableReviews,
+  // two or more, among rows whose Approve isn't off by its gate) and one button on the Review group. It
+  // runs each selected PR's labelAction in turn, the single-PR Approve: its fresh read and labelWrite still
+  // refuse a PR pushed or unreviewed since, and Approve's label write is the only write. Each outcome shows under
+  // its row's Approve; the count and every failure under Approve selected. The PRs not approved stay checked.
+  const approveSelection = new Set(); // pr:<project>#<n> keys
+  let bulkApprove = null; // { status: "running" | "done" | "error", text, errors, at (when it ended) }
+  const pickable = (rows) => new Set(selectableReviews(rows.filter((r) => gateOf(r.project, "issue_write").ok)));
+
+  async function approveSelected(rows) {
+    if (bulkApprove?.status === "running") return;
+    const queue = approveQueue(approveSelection, rows);
+    if (!queue.length) return;
+    const results = [];
+    for (const row of queue) {
+      bulkApprove = { status: "running", text: `Approving ${results.length + 1} of ${queue.length}…`, errors: [] };
+      scheduleRender();
+      const key = `pr:${row.project}#${row.number}`;
+      // Its Approve already running (clicked on its row): not run twice; its outcome stays on its row.
+      const busy = actions.get(key)?.status === "running";
+      if (!busy) await labelAction(row);
+      const act = actions.get(key);
+      results.push({ key, number: row.number, status: busy ? "running" : act?.status, text: act?.text });
+    }
+    const sum = approveSummary(results);
+    for (const r of results) if (!sum.keep.includes(r.key)) approveSelection.delete(r.key);
+    bulkApprove = { status: sum.ok ? "done" : "error", text: sum.text, errors: sum.errors, at: Date.now() };
+    announce(sum.ok ? sum.text : `${sum.text}. ${sum.errors.join(". ")}`);
+    scheduleRender();
+  }
+
+  // The Review group's Approve selected, its progress, and its outcome under it; off with nothing selected.
+  function bulkBar(rows, picks) {
+    const running = bulkApprove?.status === "running";
+    const chosen = [...approveSelection].filter((k) => picks.has(k)).length;
+    const [button, off] = actionButton({ key: "move-bulk:review", text: running ? bulkApprove.text : `Approve selected${chosen ? ` (${chosen})` : ""}`,
+      hint: "Approves each checked PR in turn; /ship:land lands them", primary: true, busy: running,
+      off: running || chosen ? null : ["Check the PRs to approve."], onClick: () => approveSelected(rows) });
+    const outcome = bulkApprove && !running
+      ? [el("p", { class: bulkApprove.status === "done" ? "act-done" : "act-error", text: bulkApprove.text }),
+        ...bulkApprove.errors.map((t) => el("p", { class: "act-error", text: t }))] : [];
+    return el("div", { class: "bulk-approve" }, button, off, ...outcome);
+  }
+
+  // A Review row's checkbox, kept across repaints by its PR's key.
+  function pickBox(row) {
+    const key = `pr:${row.project}#${row.number}`;
+    const box = el("input", { type: "checkbox", class: "move-pick", "data-key": `move-pick:${row.project}#${row.number}`, "aria-label": `Select #${row.number} for Approve selected` });
+    box.checked = approveSelection.has(key);
+    box.addEventListener("change", () => {
+      if (box.checked) approveSelection.add(key); else approveSelection.delete(key);
+      // A new choice clears the last run's outcome.
+      if (bulkApprove?.status !== "running") bulkApprove = null;
+      scheduleRender();
+    });
+    return box;
+  }
+
+  // picks: the keys that get a checkbox (pickable's), or none.
+  function renderMove(row, picks = new Set()) {
+    const pick = picks.has(`pr:${row.project}#${row.number}`) ? pickBox(row) : null;
     const item = el("a", { href: row.url, target: "_blank", rel: "noopener", title: `#${row.number} ${row.title}`, "data-key": `move-item:${row.project}#${row.number}` },
       el("span", { class: "mono", text: `#${row.number}` }), ...(TITLE_IN_WHAT.has(row.group) ? [] : [" ", row.title]));
     const parts = [el("span", { class: "mono", text: row.project }), item, ...(MOVE_FACTS[row.group]?.(row) ?? []),
@@ -1696,7 +1765,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const ctx = el("p", { class: "move-ctx" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])));
     const act = (MOVE_ACTIONS[row.group]?.(row) ?? []).filter(Boolean);
     const what = row.ask ? questionLine(row) : [el("p", { class: "move-what", title: row.what, text: row.what })];
-    return el("article", { class: `move${row.ask ? " has-ask" : ""}`, "data-project": row.project, "data-move": `${row.project}#${row.number}` },
+    return el("article", { class: `move${row.ask ? " has-ask" : ""}${pick ? " has-pick" : ""}`, "data-project": row.project, "data-move": `${row.project}#${row.number}` },
+      pick,
       el("div", { class: "move-text" }, ...what, ctx, ...(MOVE_DETAILS[row.group]?.(row) ?? []), ...(row.ask ? answerBody(row) : [])),
       act.length ? el("div", { class: "move-act" }, ...act) : null);
   }
@@ -1707,11 +1777,18 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // groups: groupMoves' answer. loading: some project hasn't answered yet (skeleton rows follow what has).
   // building: open spec:building specs across the loaded projects, and snapshot: the shift's (or null),
   // for the empty column.
+  // The Review group, with two or more PRs Approve can run on, has a checkbox on each and Approve selected.
+  // Its last outcome stays (approved PRs leave Review): a success for a minute, failures until the next choice.
   function renderMoves(groups, { loading, building, snapshot }) {
-    const out = groups.map((g) => el("section", { class: `group t-${g.tone}`, "data-group": g.id, "aria-labelledby": `group-${g.id}` },
-      el("h3", { id: `group-${g.id}` }, el("span", { class: "dot", "aria-hidden": "true" }), g.title,
-        el("span", { class: "group-n mono", text: String(g.rows.length) }), el("span", { class: "group-hint", text: g.hint })),
-      el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r)))));
+    if (bulkApprove?.status === "done" && Date.now() - bulkApprove.at > DONE_FOR) bulkApprove = null;
+    const out = groups.map((g) => {
+      const picks = g.id === "review" ? pickable(g.rows) : new Set();
+      return el("section", { class: `group t-${g.tone}`, "data-group": g.id, "aria-labelledby": `group-${g.id}` },
+        el("h3", { id: `group-${g.id}` }, el("span", { class: "dot", "aria-hidden": "true" }), g.title,
+          el("span", { class: "group-n mono", text: String(g.rows.length) }), el("span", { class: "group-hint", text: g.hint })),
+        picks.size || bulkApprove ? bulkBar(g.rows, picks) : null,
+        el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r, picks))));
+    });
     if (loading) out.push(el("div", { class: "rows", "aria-label": "Loading" }, skeletonMove(), skeletonMove()));
     else if (!groups.length) out.push(el("p", { class: "clear", text: clearText(building, snapshot, Date.now()) }));
     $("moves").setAttribute("aria-busy", String(loading));
