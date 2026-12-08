@@ -179,13 +179,19 @@ Each pass:
 
 ### `/ship:shift`
 
-The one shift that will replace night-shift and day-shift: it runs on your Mac and looks after every repository you give it. This part manages that list of repositories.
+The one shift that will replace night-shift and day-shift: it runs on your Mac and looks after every repository you give it. A `launchd` job runs one headless pass about every 10 minutes; this part installs that job and manages the list of repositories (what a pass dispatches comes next).
 
 ```
 /ship:shift add acme/app       # manage this repository
 /ship:shift remove acme/app    # stop managing it
 /ship:shift list               # the managed repositories, flagged
+/ship:shift install            # the token and the launchd job (on your Mac)
+/ship:shift uninstall          # remove the job; the token stays
 ```
+
+- **Install.** Add your repositories first, then run `/ship:shift install` on your Mac. It walks you through creating the shift's token, checks the token reaches each managed repository (naming any it can't), and installs a `launchd` job (`~/Library/LaunchAgents/ship.shift.plist`) that runs a pass at once and then every 10 minutes, its output in `~/.ship/shift/launchd.log`. The job runs `~/.ship/shift/pass.sh`, which reads the token from the Keychain into `GH_TOKEN` and runs `claude -p "/ship:shift" --permission-mode dontAsk` under your `/login` subscription, never with `--bare` (it would skip hooks and the Keychain login). A pass that finds another still running exits at once (`~/.ship/shift/pass.lock` holds the running pass's pid; a dead pass's lock is taken over).
+- **The token, and why it's limited.** A fine-grained personal access token for the managed repositories only, with Contents, Issues, Pull requests and Checks set to read and write and nothing else. A pass runs unattended every 10 minutes without asking, so it gets what building needs, never your full `gh` login, which can delete repositories and edit workflows. You store it yourself in your terminal with `security add-generic-password -U -s ship-shift -a github -w`, typing it at the prompt: it never passes through the chat. A fine-grained token reaches one owner's repositories; adding a repository later means adding it to the token's repository access too.
+- **Uninstall.** `/ship:shift uninstall` unloads the job and deletes its plist and wrapper; the config, the log and the token stay. To revoke the token, delete it at github.com/settings/personal-access-tokens and run `security delete-generic-password -s ship-shift -a github`.
 
 - **Repos.** `add` refuses a repository whose default branch has no `docs/agents/shipping.md` (run `/ship:setup-ship` there first), saying why; adding one already listed changes nothing. `list` prints one line per repository, flagging one the shift's token can't reach and one whose `shipping.md` says `Shift: paused`; with none, it says to run `/ship:shift add`.
 - **Pausing a repository.** `shipping.md` (version 9) has a Shift section whose line reads `- **Shift:** running`. Change it to `paused` on the default branch and the shift skips that repository, while it stays on the list.
