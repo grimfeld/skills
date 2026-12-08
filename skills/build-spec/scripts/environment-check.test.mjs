@@ -54,6 +54,18 @@ test("scrub redacts token-shaped text", () => {
   assert.match(out, /GH_TOKEN=\[redacted\]/);
 });
 
+test("scrub redacts JSON and key: value secrets, AWS key ids, GitLab and npm tokens", () => {
+  const out = scrub(
+    '{"token": "tok val 1", "api_key":"k2"} password: hunter2 client_secret = s4 ' +
+      "AKIAIOSFODNN7EXAMPLE glpat-xxxxxxxxxxxxxxxxxxxx npm_abcdefghijklmnopqrstuvwxyz0123456789",
+  );
+  for (const leaked of ["tok val 1", "k2", "hunter2", "s4", "AKIAIOSFODNN7EXAMPLE", "glpat-xxxx", "npm_abcdef"]) {
+    assert.ok(!out.includes(leaked), `${leaked} leaked in: ${out}`);
+  }
+  assert.match(out, /password: \[redacted\]/);
+  assert.equal(scrub("npm_config_cache is set"), "npm_config_cache is set");
+});
+
 test("scrub writes -- as - - so the text can't close an HTML comment, even in runs of dashes", () => {
   assert.equal(scrub("a --> b"), "a - -> b");
   assert.ok(!scrub("----->").includes("--"));
@@ -135,7 +147,7 @@ const failed = { result: "failed", failed: { tool: "node", command: "node --vers
 test("environmentComment: the status marker, built by a serializer, then one sentence", () => {
   const text = environmentComment(failed, { host: "mac" });
   const json = JSON.parse(MARKER.exec(text)[1]);
-  assert.deepEqual(json, { status: "environment", host: "mac", pr: null, reason: "node: node --version failed", output: "node: command not found", decisions: 0, rounds: 0 });
+  assert.deepEqual(json, { status: "environment", mode: "build", host: "mac", pr: null, reason: "node: node --version failed", output: "node: command not found", decisions: 0, rounds: 0 });
   const sentence = text.split("\n")[1];
   assert.match(sentence, /^night-shift: environment failure: /);
   assert.ok(sentence.includes("`node --version`"));
@@ -155,6 +167,25 @@ test("environmentComment: pr and adjust when given", () => {
   const json = JSON.parse(MARKER.exec(environmentComment(failed, { host: "cloud", pr: 41, adjust: 41 }))[1]);
   assert.equal(json.pr, 41);
   assert.equal(json.adjust, 41);
+});
+
+test("environmentComment: the mode, build by default, adjust with --adjust; the sentence follows it", () => {
+  const read = (opts) => {
+    const text = environmentComment(failed, opts);
+    return { json: JSON.parse(MARKER.exec(text)[1]), sentence: text.split("\n")[1] };
+  };
+  const build = read({});
+  assert.equal(build.json.mode, "build");
+  assert.match(build.sentence, /back to `spec:ready`/);
+  const resume = read({ mode: "resume", pr: 9 });
+  assert.equal(resume.json.mode, "resume");
+  assert.match(resume.sentence, /stays `spec:stuck`/);
+  const adjust = read({ pr: 41, adjust: 41 });
+  assert.equal(adjust.json.mode, "adjust");
+  assert.match(adjust.sentence, /keeps `changes-requested`/);
+  assert.throws(() => environmentComment(failed, { mode: "rebuild" }), /mode/);
+  assert.throws(() => environmentComment(failed, { mode: "adjust" }), /adjust/);
+  assert.throws(() => environmentComment(failed, { mode: "resume", adjust: 41 }), /adjust/);
 });
 
 test("environmentComment refuses a result that didn't fail", () => {
@@ -193,6 +224,11 @@ test("CLI comment: reads the run result on stdin and prints the comment", () => 
   const json = JSON.parse(MARKER.exec(out.stdout)[1]);
   assert.equal(json.host, "mac");
   assert.equal(json.pr, 7);
+  assert.equal(json.mode, "build");
+  const resumed = cli(["comment", "--mode", "resume", "--pr", "7"], JSON.stringify(failed));
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(JSON.parse(MARKER.exec(resumed.stdout)[1]).mode, "resume");
+  assert.equal(JSON.parse(MARKER.exec(cli(["comment", "--adjust", "7", "--pr", "7"], JSON.stringify(failed)).stdout)[1]).mode, "adjust");
   const badHost = cli(["comment", "--host", "vm"], JSON.stringify(failed));
   assert.notEqual(badHost.status, 0);
 });
