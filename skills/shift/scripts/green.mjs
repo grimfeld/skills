@@ -3,19 +3,21 @@
 // the job that merges the default branch in or runs a fix round, then the confirming review.
 // shift.mjs hands these command lines here; this script never imports shift.mjs.
 //
-//   green-choice < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "now", "pr": {…}}
+//   green-choice [--shift <file>] < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "now", "pr": {…}}
 //     The PR-green choice for one ready PR (spec #317), by greenChoice below: {action:
 //     merge|rerun|fix|none, why, reason}, with the failing `checks` ([{name, id, run}]) for rerun and
 //     fix, and the workflow `runs` for rerun. pr: {number, state, draft, head (branch), sha, headRepo,
 //     base, labels, mergeableState, behindBy, checks: [{id, name, status, conclusion, completed_at,
-//     app, run, attempt (its workflow run's run_attempt)}], shift: [{marker (a shift comment's first line), created_at, author_association}]}.
+//     app, run, attempt (its workflow run's run_attempt)}], shift: [{marker (a shift comment's
+//     first line), created_at, author_association}]}. --shift <file> reads `shift` from the file
+//     instead (JSON lines or an array: the job's marker read, which the job never reads itself).
 //     now (an ISO time, default the clock) sets the UTC day of the fix-round cap. `ship` and
 //     `changes-requested` are always none.
 //
 //   green-plan < pass.json
-//     The pass's green plan, by greenPlan below: pass.json's repos each with `defaultBranch`, `defaultSha` and
-//     `green` (their open PRs, as green-choice takes one). Reads the job records and shift.log (no
-//     job starts before a usage limit's reset). Prints {limitReset, start, rerun, running, waiting, none}:
+//     The pass's green plan, by greenPlan below: pass.json's repos each with `defaultBranch`,
+//     `defaultSha` and `green` (their open PRs, as green-choice takes one). Reads the job records,
+//     and shift.log through shift.mjs (no job starts before a usage limit's reset). Prints {limitReset, start, rerun, running, waiting, none}:
 //     `rerun` lists the workflow runs the pass re-runs itself.
 //
 //   green-start --repo <owner/repo> --pr <n> --branch <head branch> --head <sha> --action merge|fix [--default <sha>]
@@ -23,10 +25,10 @@
 //     when still at <sha>, then `claude -p "/ship:shift green <owner/repo>#<n>" --permission-mode
 //     dontAsk --allowedTools <GREEN_TOOLS>` there, detached, recorded in
 //     ~/.ship/shift/green/<owner>-<repo>-<n>.json (its action, head, default tip, and every start
-//     of the last two days) with its output in .log. Prints {started: true,
-//     pid, path, log} or {started: false, why: "moved", sha}.
+//     of the last two days) with its output in .log. Prints {started: true, pid, path, log} or
+//     {started: false, why: "moved", sha}.
 //
-//   green-marker < {fields} / green-comment < {fields, defaultBranch} / green-section < [comments]
+//   green-marker < {fields} / green-comment < {fields, defaultBranch} / green-section < comments
 //     The shift's PR comment marker (<!-- ship:shift {…} -->), the comment posted after a push and
 //     its confirming review, and the PR body's shift section (ship:shift markers, one line per
 //     push), by greenMarker, greenComment and greenSection below. green-section prints nothing
@@ -167,8 +169,9 @@ function prChecks(pr) {
 // The PR-green choice for one PR of `repo`. pr: {number, state, draft, head (branch), sha,
 // headRepo, base (its base branch), labels, mergeableState (GitHub's mergeable_state), behindBy
 // (the compare API's behind_by, default...head, or null), checks (its check runs, as prChecks reads
-// them, a failed one with its workflow run's `attempt`), shift (its shift comments, as greenNotes reads)}; defaultBranch and defaultSha: the default
-// branch's name and tip; now: the time, for the daily fix-round cap.
+// them, a failed one with its workflow run's `attempt`), shift (its shift comments, as greenNotes
+// reads)}; defaultBranch and defaultSha: the default branch's name and tip; now: the time, and
+// fixStarts: the fix jobs started today, for the daily fix-round cap.
 // → {action: "merge"|"rerun"|"fix"|"none", why, reason}, and for rerun and fix the failing
 // `checks` ([{name, id, run}]), for rerun the workflow `runs` to re-run.
 // A PR the owner approved (`ship`) or sent back (`changes-requested`) is never anything but none.
@@ -403,6 +406,17 @@ export function startGreen({ repo, pr, action, branch, head, default: defaultSha
 
 // --- the command line
 
+// The shift's marked comments as the job's read hands them over: a JSON array, or JSON lines (gh's
+// --jq output, one object per line, written to a file the job never reads).
+export function readNotes(text) {
+  const t = String(text ?? "").trim();
+  if (!t) return [];
+  if (t.startsWith("[")) return JSON.parse(t);
+  return t.split("\n").filter((l) => l.trim()).map((l, i) => {
+    try { return JSON.parse(l); } catch { throw new Error(`shift comments: line ${i + 1} isn't JSON`); }
+  });
+}
+
 const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
 function flag(rest, name) {
   const i = rest.indexOf(name);
@@ -415,6 +429,10 @@ export function main(argv, { limitReset = () => null } = {}) {
   switch (cmd) {
     case "green-choice": {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+      if (rest.includes("--shift")) {
+        if (!flag(rest, "--shift")) throw new Error("--shift takes a file");
+        if (isObject(input.pr)) input.pr.shift = readNotes(readFileSync(flag(rest, "--shift"), "utf8"));
+      }
       return print(greenChoice(checkRepo(input.repo), input.pr ?? null, { defaultBranch: input.defaultBranch ?? null, defaultSha: input.defaultSha ?? null, now: validNow(input.now) }));
     }
     case "green-plan": {
@@ -432,11 +450,11 @@ export function main(argv, { limitReset = () => null } = {}) {
     case "green-comment":
       return process.stdout.write(greenComment(JSON.parse(readFileSync(0, "utf8") || "null")));
     case "green-section": {
-      const section = greenSection(JSON.parse(readFileSync(0, "utf8") || "[]"));
+      const section = greenSection(readNotes(readFileSync(0, "utf8")));
       return process.stdout.write(section ?? "");
     }
     default:
-      throw new Error("usage: shift.mjs green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section");
+      throw new Error("usage: shift.mjs green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section");
   }
 }
 
