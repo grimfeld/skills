@@ -59,7 +59,8 @@ test("copies: the spec is the number in a spec/<n>- head branch", () => {
 
 const planFor = (prs, { copies = [], records = {}, atOnce = 1, alive = () => false, managed = ["acme/app"], shipping } = {}) =>
   copyPlan({ repos: [{ repo: "acme/app", shipping: shipping ?? shippingWith({ atOnce }), prs }] }, { managed, copies, records, alive, env: { SHIP_HOME: "/h" } });
-const copyOf = (pr, extra = {}) => ({ repo: "acme/app", pr, branch: `spec/${pr}-thing`, headSha: `sha${pr}`, path: `/h/worktrees/acme-app/try-pr-${pr}`, state: "ready", pid: null, ...extra });
+const H = { SHIP_HOME: "/h" };
+const copyOf = (pr, extra = {}) => ({ repo: "acme/app", pr, branch: `spec/${pr}-thing`, headSha: `sha${pr}`, path: copyPath("acme/app", pr, H), state: "ready", pid: null, ...extra });
 const nums = (list) => list.map((c) => c.pr);
 
 test("copy plan: a flagged PR with no copy is prepared in a free Mac slot, at the Mac runner's worktrees", () => {
@@ -188,12 +189,12 @@ test("try: the target is <owner/repo>#<pr>", () => {
   for (const bad of ["acme/app", "acme#7", "acme/app#x", "acme/app#7;ls", undefined]) assert.throws(() => parseTryTarget(bad), /owner\/repo>#<pr>/);
 });
 
-const answer = (pr, copy, extra = {}) => tryAnswer({ repo: "acme/app", pr: 7, gathered: pr, copy, shipping: shippingWith(), managed: true, alive: () => false, ...extra });
+const answer = (pr, copy, extra = {}) => tryAnswer({ repo: "acme/app", pr: 7, gathered: pr, copy, shipping: shippingWith(), managed: true, alive: () => false, env: H, ...extra });
 
 test("try: a ready copy gives its folder and the Run a branch command to start there", () => {
   const a = answer(prOf(7), copyOf(7));
   assert.equal(a.ready, true);
-  assert.equal(a.path, "/h/worktrees/acme-app/try-pr-7");
+  assert.equal(a.path, copyPath("acme/app", 7, H));
   assert.equal(a.command, "npm run dev");
   assert.equal(a.stale, false);
   assert.equal(answer(prOf(7, { sha: "new7" }), copyOf(7)).stale, true);
@@ -203,6 +204,16 @@ test("try: a ready copy gives its folder and the Run a branch command to start t
   const odd = answer(prOf(7), copyOf(7), { shipping: shippingWith({ run: "git worktree add ../w FETCH_HEAD && sh -c 'a && b'" }) });
   assert.equal(odd.command, null);
   assert.match(odd.message, /isn't understood/);
+});
+
+test("try: the folder is the copy's own path, never one its record names; a record naming another folder reads as not prepared", () => {
+  const moved = answer(prOf(7), copyOf(7, { path: "/tmp/elsewhere; rm -rf ~" }));
+  assert.equal(moved.ready, false);
+  assert.equal(moved.why, "not-prepared");
+  assert.doesNotMatch(moved.message, /elsewhere/);
+  const a = answer(prOf(7), copyOf(7));
+  assert.equal(a.path, copyPath("acme/app", 7, H));
+  assert.match(a.message, new RegExp(copyPath("acme/app", 7, H).replace(/[/.-]/g, "\\$&")));
 });
 
 test("try: with no copy it says so and why: unflagged, previewed, not ready, closed, not prepared yet, preparing, failed, unmanaged", () => {

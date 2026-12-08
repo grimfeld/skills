@@ -298,9 +298,11 @@ export function parseTryTarget(arg) {
 
 // The answer to `/ship:shift try <repo>#<pr>`. gathered: the PR as gatherPr returns it (null: no
 // such PR); copy: its record or null; shipping: the default branch's shipping.md; managed: whether
-// the shift looks after the repo. → {ready: true, path, command (the Run a branch command to start
+// the shift looks after the repo. The path given is the copy's own (copyPath), never the record's:
+// the record sits where the copy's build can write it, and the path goes into a `cd` in the owner's
+// session, so a record naming any other folder reads as not prepared. → {ready: true, path, command (the Run a branch command to start
 // in the copy, or null for none), stale, message} or {ready: false, why, message}.
-export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, alive = pidAlive }) {
+export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, alive = pidAlive, env = process.env }) {
   const no = (why, message) => ({ ready: false, why, message: `${repo}#${pr}: no prepared copy: ${message}` });
   if (!managed) return no("unmanaged", `the shift doesn't look after ${repo} (\`/ship:shift add ${repo}\`)`);
   if (!gathered) return no("closed", "it isn't an open PR");
@@ -309,18 +311,20 @@ export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, 
     const tail = { unknown: ": try again in a moment", unflagged: ": its PR is tried from the Try it section instead", previewed: ": try that instead", "not-ready": ": a copy is prepared once it is ready" }[e.why] ?? "";
     return no(e.why, `${e.reason}${tail}.`);
   }
-  if (!copy) return no("not-prepared", "not prepared yet: a pass prepares it in a free Mac slot, after the builds. Try again in a few minutes.");
+  const path = copyPath(repo, pr, env);
+  const log = `${copyStem(repo, pr, env)}.log`;
+  if (!copy || copy.path !== path) return no("not-prepared", "not prepared yet: a pass prepares it in a free Mac slot, after the builds. Try again in a few minutes.");
   if (copy.state === "preparing") {
-    if (alive(copy.pid)) return no("preparing", `it is being prepared (since ${copy.started_at ?? "a moment ago"}; output in ${copy.log ?? "its log"}).`);
+    if (alive(copy.pid)) return no("preparing", `it is being prepared (since ${copy.started_at ?? "a moment ago"}; output in ${log}).`);
     return no("not-prepared", "its preparer stopped before finishing: the next pass prepares it again.");
   }
-  if (copy.state === "failed") return no("failed", `preparing it failed: ${copy.error ?? "unknown error"} (output in ${copy.log ?? "its log"}). It is prepared again when the branch moves.`);
+  if (copy.state === "failed") return no("failed", `preparing it failed: ${copy.error ?? "unknown error"} (output in ${log}). It is prepared again when the branch moves.`);
   const steps = runBranchSteps(runBranch(shipping), gathered.head);
   const stale = copy.headSha !== gathered.sha;
   const odd = steps?.notUnderstood ? ` Its Run a branch command isn't understood (${steps.notUnderstood}): start the app by hand in that folder.` : "";
   return {
-    ready: true, path: copy.path, command: steps?.start ?? null, stale,
-    message: `${repo}#${pr}: prepared copy at ${copy.path}${stale ? " (the branch has moved since: a pass refreshes it)" : ""}.${odd}`,
+    ready: true, path, command: steps?.start ?? null, stale,
+    message: `${repo}#${pr}: prepared copy at ${path}${stale ? " (the branch has moved since: a pass refreshes it)" : ""}.${odd}`,
   };
 }
 
