@@ -187,6 +187,30 @@ test("recover: a cloud build quiet for hours is nudged once, then reported; neve
   assert.deepEqual(p.report.map((r) => r.action), ["report"]);
 });
 
+test("recover: a follow-up that didn't reach its session is recorded as a report, and the next pass reports instead of messaging again", () => {
+  const entry = { repo: "acme/app", number: 7, kind: "spec", host: "cloud", session: "cse_1", pr: 40, state: "stalled", action: "nudge", cause: "stalled", attempt: 1, fallback: "report", why: "quiet" };
+  const comment = recoveryComment(entry, { did: "report" });
+  const fields = parseRecovery(comment.split("\n")[0]);
+  assert.equal(fields.recovery, "report");
+  assert.equal(fields.attempt, 0);
+  assert.match(comment, /left for the owner/);
+  assert.match(comment, /doesn't count/);
+  assert.equal(recoveryEvent(entry, { did: "report" }).attempt, 0);
+  const i = issue(7, ["spec:building"], [cloudDispatch(300), { body: comment, created_at: ago(10), author_association: "OWNER" }]);
+  const again = choose(build({ state: "stalled" }), i);
+  assert.equal(again.action, "report");
+  // A Try again that didn't reach it: reported too, not tried every pass.
+  const limited = issue(7, ["spec:building"], [cloudDispatch(300), note({ recovery: "report", cause: "limit", attempt: 0 }, ago(10))]);
+  assert.equal(choose(build({ state: "limit", limitFrom: "log", reset: ago(30) }), limited).action, "report");
+  // A report counts toward nothing.
+  const st = recoveryState(i);
+  assert.equal(st.count, 0);
+  assert.deepEqual(st.attempts, []);
+  // A new status (the owner moved it on) ends it.
+  const later = issue(7, ["spec:building"], [...i.comments, cloudDispatch(5)]);
+  assert.equal(choose(build({ state: "stalled" }), later).action, "nudge");
+});
+
 test("recover: a stalled build gets one nudge, then is reported; never a second session", () => {
   const i = issue(7, ["spec:ready"], [cloudDispatch(60)]);
   const first = choose(build({ state: "stalled" }), i);

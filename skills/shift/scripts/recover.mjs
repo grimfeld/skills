@@ -46,12 +46,15 @@ export const MAX_RECOVERIES = 2;
 export const MAX_LIMIT_RECOVERIES = 3;
 // What a recovery did. resume: a dispatch of the builder prompt with `resume` on its PR; rebuild
 // and redispatch: back to spec:ready, for the queue's fresh dispatch; try-again and nudge: a
-// message into the cloud session; gave-up: the cap was reached, and it stays spec:stuck.
-export const RECOVERY_ACTIONS = Object.freeze(["resume", "rebuild", "redispatch", "try-again", "nudge", "gave-up"]);
+// message into the cloud session; gave-up: the cap was reached, and it stays spec:stuck; report:
+// a message that didn't reach its session, left for the owner, so the next pass doesn't send it again.
+export const RECOVERY_ACTIONS = Object.freeze(["resume", "rebuild", "redispatch", "try-again", "nudge", "gave-up", "report"]);
 export const RECOVERY_CAUSES = Object.freeze(["crashed", "limit", "stalled", "red-check", "head-mismatch", "ticket", "dependency"]);
 const MECHANICAL = new Set(["red-check", "head-mismatch", "ticket"]);
 // Actions whose effect shows only in a later status: until one comes, the build waits.
-const AWAITS_STATUS = new Set(["rebuild", "redispatch", "nudge", "gave-up"]);
+const AWAITS_STATUS = new Set(["rebuild", "redispatch", "nudge", "gave-up", "report"]);
+// Whether a recovery counts toward MAX_RECOVERIES: a usage-limit one, giving up and a report don't.
+export const countsToward = (r) => r?.cause !== "limit" && r?.recovery !== "gave-up" && r?.recovery !== "report";
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const SESSION = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -133,11 +136,11 @@ export function recoveryState(issue) {
     ...notes.filter((n) => n.recovery === "gave-up").map((n) => n.at),
   ].map(Date.parse);
   const start = resets.length ? Math.max(...resets) : -Infinity;
-  const attempts = notes.filter((n) => n.recovery !== "gave-up" && Date.parse(n.at) > start);
+  const attempts = notes.filter((n) => n.recovery !== "gave-up" && n.recovery !== "report" && Date.parse(n.at) > start);
   const lastStatus = Date.parse(statuses.at(-1)?.created_at ?? "") || -Infinity;
   const pendingNote = notes.filter((n) => AWAITS_STATUS.has(n.recovery)).at(-1);
   const pending = pendingNote && Date.parse(pendingNote.at) > lastStatus ? pendingNote : null;
-  return { attempts, count: attempts.filter((a) => a.cause !== "limit").length, pending, latestStuck };
+  return { attempts, count: attempts.filter(countsToward).length, pending, latestStuck };
 }
 
 // --- the choice
@@ -164,6 +167,7 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
   const outOfQuota = limitReset && Date.parse(limitReset) > now.getTime();
   const canResume = b.kind !== "bug" && b.pr; // fix-me has no resume; a resume needs the build's PR
   const giveUp = (cause, why) => out("gave-up", cause, { relabel: "spec:stuck", why });
+  if (state.pending?.recovery === "report") return out("report", state.pending.cause, { why: `its ${state.pending.cause === "limit" ? "Try again" : "nudge"} didn't reach its session at ${state.pending.at}: left for the owner` });
 
   if (b.state === "limit") {
     if (b.reset && Date.parse(b.reset) > now.getTime()) return out("wait", "limit", { why: `the usage limit resets at ${b.reset}` });
@@ -266,11 +270,14 @@ const DID = { resume: "resumed it on its PR", rebuild: "put it back to spec:read
 // reach the session) and what it saw and did. entry: a `recover` entry; did: what was done.
 export function recoveryComment(entry, { did = entry?.action, session, record } = {}) {
   if (!RECOVERY_ACTIONS.includes(did)) throw new Error(`did must be one of ${RECOVERY_ACTIONS.join(", ")}: ${JSON.stringify(did)}`);
-  const counts = entry.cause !== "limit" && did !== "gave-up";
+  const counts = countsToward({ cause: entry.cause, recovery: did });
   const attempt = counts ? entry.attempt : 0;
   const saw = `${entry.state}${entry.why ? `: ${entry.why}` : ""}`;
   const marker = recoveryMarker({ recovery: did, cause: entry.cause, attempt, pr: entry.pr, host: entry.host, session: session ?? entry.session, record: record ?? entry.record, on: entry.on, saw });
-  const count = did === "gave-up" ? `It made ${entry.attempts?.filter((a) => a.cause !== "limit").length ?? MAX_RECOVERIES} recoveries; the Stuck section lists them.` : counts ? `Recovery ${attempt} of ${MAX_RECOVERIES} for this build.` : "A usage-limit stop: it doesn't count toward the build's recoveries.";
+  const count = did === "gave-up" ? `It made ${entry.attempts?.filter(countsToward).length ?? MAX_RECOVERIES} recoveries; the Stuck section lists them.`
+    : counts ? `Recovery ${attempt} of ${MAX_RECOVERIES} for this build.`
+    : did === "report" ? "Its message didn't reach the session: it doesn't count, and the next pass reports it rather than sending it again."
+    : "A usage-limit stop: it doesn't count toward the build's recoveries.";
   return `${marker}\nshift: recovered #${entry.number} (${entry.cause}).\n- Saw: ${oneLine(saw)}\n- Did: ${DID[did]}${session ? `, session ${session}` : record ? `, Mac record ${record}` : ""}.\n- ${count}\n`;
 }
 
@@ -293,14 +300,14 @@ export function recoveryStatus(entry, { did = entry?.action } = {}) {
 // The shift.log line for a recovery (appendLog adds `at`): status reads the last 24 hours, and
 // classification ignores usage-limit stops before it.
 export function recoveryEvent(entry, { did = entry?.action } = {}) {
-  return { event: "recovery", repo: entry.repo, number: entry.number, did, cause: entry.cause, attempt: entry.cause === "limit" || did === "gave-up" ? 0 : entry.attempt, why: oneLine(entry.why ?? "") };
+  return { event: "recovery", repo: entry.repo, number: entry.number, did, cause: entry.cause, attempt: countsToward({ cause: entry.cause, recovery: did }) ? entry.attempt : 0, why: oneLine(entry.why ?? "") };
 }
 
 
 // The PR body's section for a build given up, inside its Stuck section: every attempt and its
 // cause, then the failure that ended it.
 export function recoveriesSection(attempts, last) {
-  const line = (a) => `- ${String(a.at ?? "").slice(0, 16).replace("T", " ")} ${RECOVERY_VERBS[a.recovery] ?? a.recovery} (${a.cause}${a.saw ? `: ${oneLine(a.saw)}` : ""})${a.cause === "limit" ? ", not counted" : ""}`;
+  const line = (a) => `- ${String(a.at ?? "").slice(0, 16).replace("T", " ")} ${RECOVERY_VERBS[a.recovery] ?? a.recovery} (${a.cause}${a.saw ? `: ${oneLine(a.saw)}` : ""})${countsToward(a) ? "" : ", not counted"}`;
   return ["### Shift recoveries", "", ...(attempts ?? []).map(line), `- then ${last?.cause ?? "it failed"} again${last?.saw ? ` (${oneLine(last.saw)})` : ""}: the shift gave up after ${MAX_RECOVERIES} recoveries. It's yours now.`, ""].join("\n");
 }
 

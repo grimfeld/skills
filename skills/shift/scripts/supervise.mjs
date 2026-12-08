@@ -172,7 +172,8 @@ export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, 
   const logged = loggedStarts(lines);
   const limits = logEvents(lines).filter((e) => e.event === "usage-limit");
   const recovered = new Map();
-  for (const e of logEvents(lines)) if (e.event === "recovery" && isRepo(e.repo) && Number.isInteger(e.number)) recovered.set(issueKey(e.repo, e.number), e.at);
+  // A recovery that acted (a report sent nothing) restarts the build's clock.
+  for (const e of logEvents(lines)) if (e.event === "recovery" && e.did !== "report" && isRepo(e.repo) && Number.isInteger(e.number)) recovered.set(issueKey(e.repo, e.number), e.at);
   const out = [];
   for (const r of input?.repos ?? []) {
     if (!isRepo(r?.repo)) continue;
@@ -259,7 +260,7 @@ const buildLine = (b, now) => `    #${b.number}${b.kind === "bug" ? " (bug)" : "
 const waitLine = (w) => (w.pr ? `    PR #${w.number} (#${w.spec}): ready for your review` : `    #${w.number}: ${w.what}${w.why ? ` (${w.why})` : ""}`);
 
 // What each recovery did, in a line: status's recoveries here, the Stuck section's in recover.mjs.
-export const RECOVERY_VERBS = Object.freeze({ resume: "resumed", rebuild: "rebuilt", redispatch: "re-dispatched", "try-again": "sent Try again", nudge: "nudged", "gave-up": "gave up" });
+export const RECOVERY_VERBS = Object.freeze({ resume: "resumed", rebuild: "rebuilt", redispatch: "re-dispatched", "try-again": "sent Try again", nudge: "nudged", "gave-up": "gave up", report: "reported (its message didn't reach the session)" });
 
 // status's lines for a repo: its recoveries in shift.log in the 24 hours before now, with causes.
 export function recoveryLines(repo, events, now = new Date()) {
