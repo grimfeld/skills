@@ -9,6 +9,9 @@
 //       and prints {"marker": <path>}. --default defaults to origin/HEAD of the current checkout.
 //       The session id is CLAUDE_CODE_SESSION_ID (what the hooks get as session_id). Without one it writes
 //       nothing, prints {"marker": null, "reason": …} and still exits 0: the hooks are off for this run.
+//   builder-marker.mjs handback --specs "<n> …"
+//       Adds the specs to the marker's "handed_back" list: build-spec without the Agent tool ends them at step 3
+//       with a hand-back and posts no status comment, so the Stop hook (builder-stop.mjs) doesn't wait for one.
 //   builder-marker.mjs clear
 //       Removes this session's marker, if any.
 //   builder-marker.mjs path
@@ -56,6 +59,17 @@ export function writeMarker({ session, specs = [], mode = "build", pr = null, de
   return path;
 }
 
+// Records specs handed back at build-spec's step 3; returns the marker's path, or null when there is no marker.
+export function handBack(session, specs, env = process.env) {
+  const marker = readMarker(session, env);
+  if (!marker) return null;
+  const handed = Array.isArray(marker.handed_back) ? marker.handed_back : [];
+  marker.handed_back = [...handed, ...specs.filter((n) => !handed.includes(n))];
+  const path = markerPath(session, env);
+  writeFileSync(path, JSON.stringify(marker, null, 2) + "\n");
+  return path;
+}
+
 export function clearMarker(session, env = process.env) {
   const path = markerPath(session, env);
   if (path) rmSync(path, { force: true });
@@ -97,6 +111,10 @@ function main(argv) {
     console.log(JSON.stringify({ marker: path }));
     return 0;
   }
+  if (command === "handback") {
+    console.log(JSON.stringify({ marker: handBack(session, parseSpecs(option(argv, "--specs"))) }));
+    return 0;
+  }
   if (command === "clear") {
     clearMarker(session);
     return 0;
@@ -106,7 +124,7 @@ function main(argv) {
     if (path) console.log(path);
     return 0;
   }
-  console.error("usage: builder-marker.mjs write --specs \"<n> …\" [--mode build|resume|adjust] [--pr <n>] [--default <branch>] | clear | path");
+  console.error("usage: builder-marker.mjs write --specs \"<n> …\" [--mode build|resume|adjust] [--pr <n>] [--default <branch>] | handback --specs \"<n> …\" | clear | path");
   return 2;
 }
 

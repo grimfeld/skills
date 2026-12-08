@@ -12,6 +12,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-stop.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }
