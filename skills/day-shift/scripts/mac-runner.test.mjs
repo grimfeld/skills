@@ -195,6 +195,11 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
     childEnv: { ...process.env, CLAUDE_CODE_SESSION_ID: "parent", CLAUDECODE: "1", AWS_SECRET_ACCESS_KEY: "secret" },
   });
   assert.equal(result.ran, 4);
+  // The stand-in caffeinate logs its release when the SIGTERM reaches it, which under load can be
+  // after the runner returns: wait for that line (up to 10 s) before reading the events.
+  for (const until = Date.now() + 10_000; !fake.read().some((e) => e.e === "awake-released") && Date.now() < until;) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
   const events = fake.read();
   const starts = events.filter((e) => e.e === "start");
   assert.deepEqual(starts.map((e) => e.id), ["#303 #305", "#310", "#311", "#99"], "queue order");
