@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync } from 
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { repoSlug, commitShipMedia } from "./ship-media.mjs";
+import { repoSlug, commitShipMedia, clear, ShipMediaError } from "./ship-media.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "ship-media.mjs");
 const ID = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
@@ -201,4 +201,73 @@ test("the commit carries git's identity, or ship's when git has none", () => {
   const r = spawnSync(process.execPath, [script, "publish", "2", manifest(dir, "b.json", [["b.png", "b"]]), "--repo", "o/r"], { cwd: clone, encoding: "utf8", env: bare });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(must(remote, "log", "-1", "--format=%an <%ae>|%cn <%ce>", "ship-media"), "ship <ship@users.noreply.github.com>|ship <ship@users.noreply.github.com>");
+});
+
+const clearCli = (cwd, ...args) => spawnSync(process.execPath, [script, "clear", ...args], { cwd, encoding: "utf8", env });
+
+test("clear removes the PR's folder in one commit and keeps another PR's", () => {
+  const { dir, remote, clone } = fixture();
+  assert.equal(publish(clone, "7", manifest(dir, "a.json", [["a1.png", "one"]]), "--repo", "o/r").status, 0);
+  assert.equal(publish(clone, "8", manifest(dir, "b.json", [["b1.png", "other"]]), "--repo", "o/r").status, 0);
+  const r = clearCli(clone, "7");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { cleared: true });
+  assert.deepEqual(tree(remote, "ship-media"), ["pr-8/01.png", "pr-8/screens.json"]);
+  assert.equal(must(remote, "rev-list", "--count", "ship-media"), "3");
+  assert.equal(must(remote, "log", "-1", "--format=%s", "ship-media"), "ship-media: clear #7 [skip ci]");
+});
+
+test("clear without a ship-media branch makes no branch and exits 0", () => {
+  const { remote, clone } = fixture();
+  const r = clearCli(clone, "7");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { cleared: false });
+  assert.equal(git(remote, "rev-parse", "--verify", "ship-media").ok, false);
+});
+
+test("clear when the folder is absent makes no new commit", () => {
+  const { dir, remote, clone } = fixture();
+  assert.equal(publish(clone, "8", manifest(dir, "b.json", [["b1.png", "other"]]), "--repo", "o/r").status, 0);
+  const before = must(remote, "rev-parse", "ship-media");
+  const r = clearCli(clone, "7");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { cleared: false });
+  assert.equal(must(remote, "rev-parse", "ship-media"), before);
+  assert.equal(clearCli(clone, "x").status, 1);
+  assert.equal(clear({ cwd: clone, pr: 7 }), false);
+});
+
+test("a branch that moves on every attempt gives up after 3 change() calls", () => {
+  const { dir, remote, clone } = fixture();
+  const other = join(dir, "other");
+  must(dir, "clone", "-q", remote, other);
+  let calls = 0;
+  const saved = { ...process.env };
+  Object.assign(process.env, ID);
+  try {
+    assert.throws(
+      () => commitShipMedia({
+        cwd: clone,
+        message: "ship-media: test [skip ci]",
+        change(index) {
+          calls++;
+          const n = calls;
+          commitShipMedia({ cwd: other, message: "theirs [skip ci]", change: (i) => i.add(`pr-${n}/01.png`, "theirs") });
+          index.add("pr-99/01.png", "mine");
+        },
+      }),
+      (e) => e instanceof ShipMediaError && /rejected 3 times/.test(e.message),
+    );
+  } finally {
+    process.env = saved;
+  }
+  assert.equal(calls, 3);
+});
+
+test("publish to a remote that can't be read exits 1 with one ship-media: can't read line", () => {
+  const { dir, clone } = fixture();
+  must(clone, "remote", "add", "bad", join(dir, "nonexistent.git"));
+  const r = publish(clone, "1", manifest(dir, "m.json", [["s.png", "step"]]), "--repo", "o/r", "--remote", "bad");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^ship-media: can't read /);
 });
