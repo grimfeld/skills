@@ -782,6 +782,22 @@ test("stuck comment: untrusted reasons are scrubbed and can't close the comment 
   assert.match(json.install[0].command, /\[redacted\]/);
 });
 
+test("stuck comment: the environment comments' tool and command fields win over the reason's words (F7)", () => {
+  const withFields = (host, created_at, json) => ({
+    body: `<!-- night-shift ${JSON.stringify({ status: "environment", host, pr: null, output: "nope", decisions: 0, rounds: 0, ...json }).replace(/--/g, "-\\u002d")} -->\nnight-shift: environment failure`,
+    created_at, author_association: "OWNER",
+  });
+  const s = spec(97, ["spec:ready"], "", [
+    withFields("cloud", "2026-12-07T22:05:00Z", { reason: "a reworded reason", tool: "cargo", command: "cargo --version" }),
+    withFields("mac", "2026-12-08T22:05:00Z", { reason: "xcrun: xcrun --find swift failed" }),
+  ]);
+  const json = JSON.parse(stuckComment(s).match(/<!-- night-shift (\{.*?\}) -->/)[1]);
+  assert.deepEqual(json.install, [
+    { host: "cloud", tool: "cargo", command: "cargo --version", output: "nope" },
+    { host: "mac", tool: "xcrun", command: "xcrun --find swift", output: "nope" },
+  ]);
+});
+
 test("stuck comment: refuses a spec that isn't stuck", () => {
   assert.throws(() => stuckComment(spec(90, ["spec:ready"])), /not stuck/);
 });

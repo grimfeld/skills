@@ -214,8 +214,8 @@ export function sizeSaysSmall(body) {
 }
 
 // The night-shift status comments by someone with write access, oldest first:
-// [{status, shift, host, record, created_at, reason, output, install}], install being whether
-// the comment carries an `install` list (stuckComment's Stuck comment does).
+// [{status, shift, host, record, created_at, reason, tool, command, output, install}], install
+// being whether the comment carries an `install` list (stuckComment's Stuck comment does).
 function statuses(issue) {
   const out = [];
   for (const c of issue?.comments ?? []) {
@@ -228,7 +228,9 @@ function statuses(issue) {
     out.push({
       status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at,
       // An environment status's reason and output: untrusted text (a command and its log line), to scrub before showing.
+      // tool and command: its failing check, as fields; "" in comments written before environment-check.mjs wrote them.
       reason: typeof json.reason === "string" ? json.reason : "", output: typeof json.output === "string" ? json.output : "",
+      tool: typeof json.tool === "string" ? json.tool : "", command: typeof json.command === "string" ? json.command : "",
       install: Array.isArray(json.install),
     });
   }
@@ -335,10 +337,12 @@ export function stuckComment(issue) {
   if (!reason) throw new Error(`#${issue?.number} is not stuck on the environment`);
   const byCommand = new Map();
   for (const s of environmentRun(issue)) {
-    const m = s.reason.match(/^([^:]*):\s*(.*)\s+failed$/s);
-    const command = quotedCommand(m ? m[2] : s.reason) || "(unknown command)";
+    // The comment's tool and command fields; an older comment has only its reason, "<tool>: <command> failed".
+    const m = s.command ? null : s.reason.match(/^([^:]*):\s*(.*)\s+failed$/s);
+    const command = quotedCommand(s.command || (m ? m[2] : s.reason)) || "(unknown command)";
+    const tool = quoted(s.command ? s.tool : m ? m[1] : "") || "unknown";
     byCommand.delete(command);
-    byCommand.set(command, { host: s.host, tool: quoted(m ? m[1] : "unknown") || "unknown", command, output: quoted(s.output) || "(no output)" });
+    byCommand.set(command, { host: s.host, tool, command, output: quoted(s.output) || "(no output)" });
   }
   const install = [...byCommand.values()];
   const json = { status: "stuck", host: "mac", pr: null, reason: `environment: ${reason}`, install };

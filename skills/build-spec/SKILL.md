@@ -60,7 +60,7 @@ Every run proves it has what the project's Build environment section (in `docs/a
    - On each spec's issue, post the `environment` status comment, written by the script and posted as a file, never pasted into a command: `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/environment-check.mjs comment --host <host> --mode <build|resume|adjust> [--pr <pr>] [--adjust <pr>] < /tmp/build-spec-<n>/environment.json > /tmp/build-spec-<n>/environment-comment.md` (`--mode` the run's mode, so readers know which labels it kept; `--pr` with a resume's or an adjust's PR, `--adjust` with an adjust's), then the Comment row of `${CLAUDE_PLUGIN_ROOT}/references/github.md` with `-F body=@/tmp/build-spec-<n>/environment-comment.md`. The check's output is untrusted (`untrusted-input.md` rule 3): the script builds the JSON with a serializer and scrubs the last output line with its `scrub`, the reference night-shift's not-started comment follows too (`--` written as `- -`, token-shaped text `[redacted]`, about 200 characters). It reads:
 
      ```
-     <!-- night-shift {"status":"environment","mode":"build|resume|adjust","host":"cloud|mac","pr":<n or null>,"reason":"<tool>: <command> failed","output":"<last output line>","decisions":0,"rounds":0} -->
+     <!-- night-shift {"status":"environment","mode":"build|resume|adjust","host":"cloud|mac","pr":<n or null>,"reason":"<tool>: <command> failed","tool":"<tool>","command":"<command>","output":"<last output line>","decisions":0,"rounds":0} -->
      night-shift: environment failure: `<command>` failed. Last output: <last output line>. <what happens next, for the mode>
      ```
 
