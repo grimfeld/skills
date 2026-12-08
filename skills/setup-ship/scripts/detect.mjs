@@ -14,6 +14,9 @@
 //   a lockfile                       -> its package manager's install (package.json alone: npm install)
 //   cypress in package.json          -> `npx cypress install`; check `npx cypress verify`
 //   playwright in package.json       -> `npx playwright install --with-deps`; check `npx playwright --version`
+//   else a project with UI           -> Playwright pinned to PLAYWRIGHT_VERSION, to capture its screens:
+//                                       `npx --yes playwright@<version> install --with-deps`; check `npx --yes playwright@<version> --version`.
+//                                       A UI_PACKAGES package in package.json, or a Tauri app with a package.json
 //   a devcontainer, else a Dockerfile -> Image: the devcontainer's image, or the (final stage's) base image, when it is an image name
 //   a Tauri config or dependency     -> Mac only: the package.json script running `tauri build`, else `cargo tauri build`
 //   a desktop GUI crate (no Tauri)   -> Mac only: `cargo build --release`
@@ -43,6 +46,12 @@ const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
 const JS_MANAGERS = new Set(["npm", "yarn", "pnpm", "bun"]);
 const RUN = { npm: "npm run", yarn: "yarn", pnpm: "pnpm run", bun: "bun run" };
 
+// Web UI frameworks and bundlers: a package.json naming one is a project with UI.
+const UI_PACKAGES = ["react", "react-dom", "vue", "svelte", "@sveltejs/kit", "next", "nuxt", "@angular/core", "solid-js", "preact", "astro", "@remix-run/react", "vite", "lit"];
+// The Playwright proposed for a project with UI that doesn't depend on it. Pinned because the Setup
+// command runs as root, non-interactively, at every cloud session start: an unpinned `npx playwright`
+// would run whatever is newest on npm. A project that depends on Playwright keeps its lockfile's version.
+const PLAYWRIGHT_VERSION = "1.63.0";
 const DESKTOP_CRATES = ["eframe", "egui", "iced", "gtk", "gtk4", "slint", "druid", "winit", "wry", "dioxus-desktop", "fltk", "relm4"];
 const TAURI_CONFIGS = ["tauri.conf.json", "tauri.conf.json5", "Tauri.toml"].flatMap((f) => [f, `src-tauri/${f}`]);
 
@@ -104,10 +113,10 @@ function devcontainerImage(dir) {
 export function detect(dir) {
   const setup = [], check = [], macOnly = [], reasons = [];
   let image = null;
-  const add = (from, s, c) => {
+  const add = (from, s, c, why = "") => {
     for (const cmd of s) if (!setup.includes(cmd)) setup.push(cmd);
     for (const cmd of c) if (!check.includes(cmd)) check.push(cmd);
-    reasons.push(`${from}: Setup ${s.map((x) => `\`${x}\``).join(", ") || "none"}; Check ${c.map((x) => `\`${x}\``).join(", ") || "none"}`);
+    reasons.push(`${from}: Setup ${s.map((x) => `\`${x}\``).join(", ") || "none"}; Check ${c.map((x) => `\`${x}\``).join(", ") || "none"}${why}`);
   };
 
   // Rust.
@@ -138,8 +147,19 @@ export function detect(dir) {
   // Browser test runners.
   const deps = pkg ? { ...pkg.dependencies, ...pkg.devDependencies } : {};
   if ("cypress" in deps) add("cypress in package.json", ["npx cypress install"], ["npx cypress verify"]);
+  const playwright = ["npx playwright install --with-deps"], playwrightCheck = ["npx playwright --version"];
+  const tauriConfig = TAURI_CONFIGS.find((p) => read(dir, p) !== null);
+  const tauri = tauriConfig ?? (crates.has("tauri") ? "tauri in Cargo.toml" : "@tauri-apps/cli" in deps ? "@tauri-apps/cli in package.json" : null);
   if ("playwright" in deps || "@playwright/test" in deps) {
-    add("playwright in package.json", ["npx playwright install --with-deps"], ["npx playwright --version"]);
+    add("playwright in package.json", playwright, playwrightCheck);
+  } else if (pkg) {
+    // A project with UI: Playwright, to capture its screens. Needs a package.json, since npx comes with Node.
+    const ui = UI_PACKAGES.find((name) => name in deps);
+    const from = ui ? `\`${ui}\` in package.json` : tauri;
+    if (from) {
+      add(`${from} (a project with UI)`, [`npx --yes playwright@${PLAYWRIGHT_VERSION} install --with-deps`],
+        [`npx --yes playwright@${PLAYWRIGHT_VERSION} --version`], " (Playwright, pinned, to capture its screens)");
+    }
   }
 
   // Image: a devcontainer says what the project develops in; else the Dockerfile's base.
@@ -153,8 +173,6 @@ export function detect(dir) {
   }
 
   // Mac only: desktop builds.
-  const tauriConfig = TAURI_CONFIGS.find((p) => read(dir, p) !== null);
-  const tauri = tauriConfig ?? (crates.has("tauri") ? "tauri in Cargo.toml" : "@tauri-apps/cli" in deps ? "@tauri-apps/cli in package.json" : null);
   if (tauri) {
     const script = Object.entries(pkg?.scripts ?? {}).find(([, cmd]) => /\btauri\s+build\b/.test(String(cmd)));
     const cmd = script ? `${RUN[jsManager ?? "npm"]} ${script[0]}` : "cargo tauri build";

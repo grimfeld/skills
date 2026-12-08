@@ -62,6 +62,39 @@ test("playwright in package.json proposes its browsers' install", () => {
   }
 });
 
+const PLAYWRIGHT = { setup: ["npm ci", "npx playwright install --with-deps"], check: ["node --version", "npx playwright --version"] };
+// A project with UI that doesn't depend on Playwright gets the pinned commands.
+const PINNED = { setup: ["npm ci", "npx --yes playwright@1.63.0 install --with-deps"], check: ["node --version", "npx --yes playwright@1.63.0 --version"] };
+
+test("a project with UI proposes Playwright, to capture its screens", () => {
+  for (const name of ["react", "vue", "svelte", "next", "@angular/core", "vite", "lit"]) {
+    const { reasons, ...proposal } = propose({ "package.json": pkg({ [name]: "^1" }), "package-lock.json": "{}" });
+    assert.deepEqual(proposal, { ...NONE, ...PINNED }, name);
+    assert.ok(reasons.some((r) => r.startsWith(`\`${name}\` in package.json (a project with UI)`) && r.includes("capture its screens")), reasons.join("\n"));
+  }
+});
+
+test("a project with UI that already has Playwright gets one Playwright proposal", () => {
+  const { reasons, ...proposal } = propose({ "package.json": pkg({ react: "^18" }, { "@playwright/test": "^1" }), "package-lock.json": "{}" });
+  assert.deepEqual(proposal, { ...NONE, ...PLAYWRIGHT });
+  assert.equal(reasons.filter((r) => r.includes("playwright install")).length, 1, reasons.join("\n"));
+});
+
+test("a package.json without UI gets no Playwright proposal", () => {
+  assert.deepEqual(detect({ "package.json": pkg({ express: "^4" }), "package-lock.json": "{}" }),
+    { ...NONE, setup: ["npm ci"], check: ["node --version"] });
+});
+
+test("a Tauri app with a package.json is a project with UI", () => {
+  const { reasons, ...proposal } = propose({
+    "package.json": pkg({}, { "@tauri-apps/cli": "^2" }),
+    "package-lock.json": "{}",
+    "src-tauri/tauri.conf.json": "{}",
+  });
+  assert.deepEqual(proposal, { ...NONE, ...PINNED, macOnly: ["cargo tauri build"] });
+  assert.ok(reasons.some((r) => r.includes("(a project with UI)")), reasons.join("\n"));
+});
+
 test("package.json without a lockfile proposes npm install", () => {
   assert.deepEqual(detect({ "package.json": pkg() }), { ...NONE, setup: ["npm install"], check: ["node --version"] });
 });
@@ -124,7 +157,7 @@ test("an Image is proposed only for a Dockerfile or a devcontainer", () => {
   assert.equal(detect({ "Cargo.toml": '[package]\nname = "x"\n', "package.json": pkg({}, { cypress: "1" }) }).image, null);
 });
 
-test("a Tauri config proposes the Tauri build as Mac only", () => {
+test("a Tauri config proposes the Tauri build as Mac only, and no Playwright without a package.json", () => {
   assert.deepEqual(detect({ "src-tauri/tauri.conf.json": "{}", "src-tauri/Cargo.toml": '[dependencies]\ntauri = "2"\n' }),
     { ...NONE, setup: [RUSTUP], check: ["cargo --version"], macOnly: ["cargo tauri build"] });
 });
@@ -136,7 +169,10 @@ test("a Tauri app with a package.json script proposes that script as Mac only", 
     "src-tauri/tauri.conf.json": "{}",
     "src-tauri/Cargo.toml": '[dependencies]\ntauri = { version = "2" }\n',
   }), {
-    ...NONE, setup: [RUSTUP, "npm ci"], check: ["cargo --version", "node --version"], macOnly: ["npm run build:desktop"],
+    ...NONE,
+    setup: [RUSTUP, "npm ci", "npx --yes playwright@1.63.0 install --with-deps"],
+    check: ["cargo --version", "node --version", "npx --yes playwright@1.63.0 --version"],
+    macOnly: ["npm run build:desktop"],
   });
 });
 
