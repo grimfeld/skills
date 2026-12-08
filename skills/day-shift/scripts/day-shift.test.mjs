@@ -718,9 +718,35 @@ test("stuck: comments by people without write access are ignored", () => {
   assert.equal(chooseHost(forgedCloud, builds("cloud")).reason, "its build stopped on an environment failure on the Mac");
 });
 
-test("stuck: a later status ends it (the owner relabelled it after the stuck comment, or it built)", () => {
-  const s = cloudThenMac(86);
+const relabelled = (s) => {
   s.comments.push({ body: stuckComment(s), created_at: "2026-12-09T18:00:00Z", author_association: "OWNER" });
+  return s;
+};
+const stuckOnMac = { host: "mac", rule: "environment", reason: "stuck on the environment; relabelled after installing on the Mac" };
+
+test("stuck: the stuck comment ends the run; relabelled after installing on the Mac, it rebuilds on the Mac (F2)", () => {
+  const s = relabelled(cloudThenMac(86));
+  assert.deepEqual(chooseHost(s, builds("cloud")), stuckOnMac);
+  assert.deepEqual(chooseHost(s, builds("cloud"), { macOnlyInScope: true }), stuckOnMac);
+  assert.throws(() => stuckComment(s), /not stuck/, "not stuck again");
+  // A Mac failure after the relabel is stuck again, alone.
+  s.comments.push(dispatch("night", "2026-12-09T22:00:00Z"), envFailed("mac", "2026-12-09T22:05:00Z", "cargo --version"));
+  assert.equal(chooseHost(s, builds("cloud")).reason, "its build stopped on an environment failure on the Mac");
+});
+
+test("stuck: an environment stuck comment is known by its reason or its install list; other stuck statuses aren't (F2)", () => {
+  const stuckBy = (n, json) => spec(n, ["spec:ready"], "", [{ body: `<!-- night-shift ${JSON.stringify({ status: "stuck", pr: null, ...json })} -->\nstuck`, created_at: "2026-12-09T18:00:00Z", author_association: "OWNER" }]);
+  assert.equal(chooseHost(stuckBy(93, { reason: "environment: its build stopped on an environment failure on the Mac" }), builds("cloud")).rule, "environment");
+  assert.equal(chooseHost(stuckBy(94, { reason: "x", install: [] }), builds("cloud")).rule, "environment");
+  assert.equal(chooseHost(stuckBy(95, { reason: "crashed: exit 1" }), builds("cloud")).rule, "default");
+  const forged = stuckBy(96, { reason: "environment: x" });
+  forged.comments[0].author_association = "NONE";
+  assert.equal(chooseHost(forged, builds("cloud")).rule, "default");
+});
+
+test("stuck: a later status ends it (it built after the relabel, or before any stuck comment)", () => {
+  const s = relabelled(cloudThenMac(86));
+  s.comments.push(status("2026-12-10T03:00:00Z"));
   assert.equal(chooseHost(s, builds("cloud")).rule, "default");
   const built = cloudThenMac(87);
   built.comments.push(status("2026-12-09T03:00:00Z"));
