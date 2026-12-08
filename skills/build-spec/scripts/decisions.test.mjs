@@ -125,3 +125,15 @@ test("CLI render-decisions: input that is not a JSON list fails with a message",
   assert.equal(out.status, 1);
   assert.match(out.stderr, /select-feedback:/);
 });
+
+test("an owner's pick with a why keeps both, with a parenthesis in the why", () => {
+  const line = "- D1: **X** (chosen by the owner, was Y) — why (see #3)";
+  const [e] = parseDecisions(line);
+  assert.equal(e.choice, "X");
+  assert.equal(e.was, "Y");
+  assert.equal(e.why, "why (see #3)");
+  const rendered = renderDecisions([e]);
+  assert.match(rendered, /^- D1: \*\*X\*\* \(chosen by the owner, was Y\) — why \(see #3\)$/m);
+  assert.deepEqual(parseDecisions(rendered), [e]);
+  assert.equal(renderDecisions(parseDecisions(rendered)), rendered);
+});
