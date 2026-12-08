@@ -13,6 +13,15 @@
 //     parseBuildEnvironment below. Prints {declared, builds, macBuildsAtOnce, image,
 //     setup, check, macOnly, localChecks, macOnlyNotLocal, warnings}.
 //
+//   host [--shipping <file>] [--mac-only "<n>,<n>…"] < specs.json
+//     Where each spec builds, by chooseHost below: `mac` when the Build environment's
+//     Builds is `mac`, when the spec's last status comment is `environment` from the
+//     cloud (a comment without `host` is a cloud one), or when it is one of --mac-only
+//     (the specs the orchestrator judged a Mac only check in scope for); `cloud`
+//     otherwise, and with no shipping file or Build environment section. Prints
+//     {builds, declared, warnings, specs: [{number, host, rule, reason}]}, rule being
+//     builds|environment|mac-only|default.
+//
 //   classify [--shipping <file>] [--declined <file>] [--today YYYY-MM-DD] [--now <iso>] < specs.json
 //     Sorts spec:ready specs into small (to propose), tonight (left for tonight),
 //     dispatched (a dispatch comment under an hour old: its builder hasn't
@@ -227,6 +236,31 @@ export function queuedOnMac(issue) {
   const i = all.findLastIndex((s) => s.status === "dispatched");
   return i >= 0 && all[i].host === "mac" && i === all.length - 1 ? { shift: all[i].shift, created_at: all[i].created_at } : null;
 }
+// --- Host choice
+
+// The latest night-shift status comment by someone with write access, skipping dispatch
+// comments (a dispatch says where a build went, not how it ended); null with none.
+export const lastStatus = (issue) => statuses(issue).filter((s) => s.status !== "dispatched").at(-1) ?? null;
+
+// Where a spec builds tonight (or now): environment is parseBuildEnvironment's output,
+// macOnlyInScope the orchestrator's judgement that a Mac only command applies to the
+// spec's Touches. The rules, first match wins:
+//   builds:      the project's Builds line says `mac`;
+//   environment: the spec's last status is `environment` from the cloud (no `host` reads cloud);
+//   mac-only:    a Mac only check is in scope;
+//   default:     the cloud.
+// Returns {host: "cloud"|"mac", rule, reason}. A later rule (#343's stuck rule) may add
+// another result before these; read `rule`, not the reason's words.
+export function chooseHost(issue, environment = ENVIRONMENT_DEFAULTS, { macOnlyInScope = false } = {}) {
+  if (environment?.builds === "mac") return { host: "mac", rule: "builds", reason: "Builds is `mac`" };
+  const last = lastStatus(issue);
+  if (last?.status === "environment" && last.host === "cloud") {
+    return { host: "mac", rule: "environment", reason: "its last cloud build stopped on an environment failure" };
+  }
+  if (macOnlyInScope) return { host: "mac", rule: "mac-only", reason: "a Mac only check is in scope" };
+  return { host: "cloud", rule: "default", reason: environment?.declared ? "Builds is `cloud`" : "no Build environment section" };
+}
+
 // --- Mac builds
 
 // The statuses that end a build's work on an issue (no-feedback: an adjust that found none).
@@ -424,6 +458,15 @@ function main(argv) {
       const declined = opts.declined ? readDeclined(opts.declined, today) : [];
       return print({ thresholds, ...classify(JSON.parse(stdin()), thresholds, { declined, now: opts.now }) });
     }
+    case "host": {
+      const environment = parseBuildEnvironment(opts.shipping ? readFileSync(opts.shipping, "utf8") : "");
+      const macOnly = new Set(String(opts["mac-only"] ?? "").split(/[\s,]+/).filter(Boolean).map(specNumber));
+      const specs = JSON.parse(stdin() || "[]").map((spec) => ({
+        number: spec.number,
+        ...chooseHost(spec, environment, { macOnlyInScope: macOnly.has(Number(spec.number)) }),
+      }));
+      return print({ builds: environment.builds, declared: environment.declared, warnings: environment.warnings, specs });
+    }
     case "exclusion":
       return print(exclusion(JSON.parse(stdin()), opts.side, { since: opts.since ?? localMorning() }));
     case "declined": {
@@ -443,7 +486,7 @@ function main(argv) {
         process.exit(1);
       });
     default:
-      throw new Error("usage: day-shift.mjs thresholds|environment|classify|exclusion|declined|mac-builds|mac-runner …");
+      throw new Error("usage: day-shift.mjs thresholds|environment|host|classify|exclusion|declined|mac-builds|mac-runner …");
   }
 }
 

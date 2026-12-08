@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS, macBuildStates, logTail } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS, macBuildStates, logTail, chooseHost } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -505,4 +505,89 @@ test("mac-builds CLI: reads the repo's records from SHIP_HOME, adds a crashed bu
   assert.equal(out.length, 1);
   assert.equal(out[0].state, "crashed");
   assert.deepEqual(out[0].tail, ["building", "Error: out of disk Bearer [redacted]"]);
+});
+
+// --- Host choice (#308): where each spec builds
+
+const envFailure = (host, created_at, author_association = "OWNER") => ({
+  body: `<!-- night-shift ${JSON.stringify({ status: "environment", ...(host ? { host } : {}), pr: null, reason: "cargo: cargo --version failed", output: "not found", decisions: 0, rounds: 0 })} -->\nnight-shift: environment failure`,
+  created_at,
+  author_association,
+});
+const builds = (where) => parseBuildEnvironment(environment(`**Builds:** \`${where}\``));
+
+test("host: Builds mac sends the spec to the Mac", () => {
+  assert.deepEqual(chooseHost(spec(60, ["spec:ready"]), builds("mac")), { host: "mac", rule: "builds", reason: "Builds is `mac`" });
+});
+
+test("host: Builds cloud with nothing else is the cloud", () => {
+  assert.deepEqual(chooseHost(spec(61, ["spec:ready"]), builds("cloud")), { host: "cloud", rule: "default", reason: "Builds is `cloud`" });
+});
+
+test("host: no Build environment section is the cloud", () => {
+  const env = parseBuildEnvironment(checks("npm test"));
+  assert.deepEqual(chooseHost(spec(62, ["spec:ready"]), env), { host: "cloud", rule: "default", reason: "no Build environment section" });
+  assert.equal(chooseHost(spec(62, ["spec:ready"])).host, "cloud");
+});
+
+test("host: a last status `environment` from the cloud sends it to the Mac", () => {
+  const s = spec(63, ["spec:ready"], "", [dispatch("night", "2026-12-08T22:00:00Z"), envFailure("cloud", "2026-12-08T22:05:00Z")]);
+  assert.deepEqual(chooseHost(s, builds("cloud")), { host: "mac", rule: "environment", reason: "its last cloud build stopped on an environment failure" });
+});
+
+test("host: a status without host reads as the cloud", () => {
+  const s = spec(64, ["spec:ready"], "", [envFailure(null, "2026-12-08T22:05:00Z")]);
+  assert.equal(chooseHost(s, builds("cloud")).rule, "environment");
+});
+
+test("host: an environment failure on the Mac doesn't count as a cloud one", () => {
+  const s = spec(65, ["spec:ready"], "", [envFailure("mac", "2026-12-08T22:05:00Z")]);
+  assert.equal(chooseHost(s, builds("cloud")).host, "cloud");
+});
+
+test("host: only the last status counts; a later dispatch isn't a status", () => {
+  const fixed = spec(66, ["spec:ready"], "", [envFailure("cloud", "2026-12-07T22:05:00Z"), status("2026-12-08T03:00:00Z")]);
+  assert.equal(chooseHost(fixed, builds("cloud")).host, "cloud");
+  const redispatched = spec(67, ["spec:ready"], "", [envFailure("cloud", "2026-12-07T22:05:00Z"), dispatch("night", "2026-12-08T22:00:00Z")]);
+  assert.equal(chooseHost(redispatched, builds("cloud")).rule, "environment");
+});
+
+test("host: an environment comment by someone without write access is ignored", () => {
+  const s = spec(68, ["spec:ready"], "", [envFailure("cloud", "2026-12-08T22:05:00Z", "NONE")]);
+  assert.equal(chooseHost(s, builds("cloud")).host, "cloud");
+});
+
+test("host: a Mac only check in scope sends it to the Mac", () => {
+  assert.deepEqual(chooseHost(spec(69, ["spec:ready"]), builds("cloud"), { macOnlyInScope: true }),
+    { host: "mac", rule: "mac-only", reason: "a Mac only check is in scope" });
+});
+
+test("host: the rules apply in order: Builds, then environment failure, then Mac only", () => {
+  const failed = spec(70, ["spec:ready"], "", [envFailure("cloud", "2026-12-08T22:05:00Z")]);
+  assert.equal(chooseHost(failed, builds("mac"), { macOnlyInScope: true }).rule, "builds");
+  assert.equal(chooseHost(failed, builds("cloud"), { macOnlyInScope: true }).rule, "environment");
+});
+
+test("host CLI: one row per spec, Mac only specs named by --mac-only", () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-"));
+  const shipping = join(dir, "shipping.md");
+  writeFileSync(shipping, environment("**Builds:** `cloud`", "**Mac builds at once:** 1"));
+  const specs = [
+    spec(71, ["spec:ready"]),
+    spec(72, ["spec:ready"], "", [envFailure("cloud", "2026-12-08T22:05:00Z")]),
+    spec(73, ["spec:ready"]),
+  ];
+  const out = run(["host", "--shipping", shipping, "--mac-only", "#73"], JSON.stringify(specs));
+  assert.deepEqual(out, {
+    builds: "cloud",
+    declared: true,
+    warnings: [],
+    specs: [
+      { number: 71, host: "cloud", rule: "default", reason: "Builds is `cloud`" },
+      { number: 72, host: "mac", rule: "environment", reason: "its last cloud build stopped on an environment failure" },
+      { number: 73, host: "mac", rule: "mac-only", reason: "a Mac only check is in scope" },
+    ],
+  });
+  assert.deepEqual(run(["host"], JSON.stringify([spec(74, ["spec:ready"])])).specs,
+    [{ number: 74, host: "cloud", rule: "default", reason: "no Build environment section" }]);
 });

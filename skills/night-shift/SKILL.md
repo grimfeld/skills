@@ -8,7 +8,7 @@ argument-hint: "[morning]"
 # Night shift
 
 **Evening** (no argument): turn every `spec:ready` spec into a cloud build, and every PR the user sent back with feedback (`changes-requested`) into a cloud adjust, so that by morning each is a PR that has been reviewed by `pr-review` and is waiting for the user.
-You run locally, with the user present. The builds themselves run in Claude Code cloud sessions, one per spec or per chain of dependent specs, each running `/ship:build-spec`; for a project whose Build environment says **Builds** `mac`, in headless sessions on the owner's Mac instead (step 4a).
+You run locally, with the user present. The builds themselves run in Claude Code cloud sessions, one per spec or per chain of dependent specs, each running `/ship:build-spec`; for a spec the night plan sends to the Mac (its project's **Builds** is `mac`, its last cloud build failed on the environment, or a Mac only check is in scope: step 3), in headless sessions on the owner's Mac instead (step 4a).
 
 **Morning** (`morning`): gather the results into one page, then take the user's answers to its decisions.
 
@@ -65,11 +65,19 @@ Done when every pair is classified and no conflict is open.
 
 ### 3. The night plan
 
-**The host.** Read where builds run from the default branch's `shipping.md`: `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs environment < shipping.md` prints its Build environment, `builds` (`cloud` or `mac`) and `macBuildsAtOnce`; name any `warnings` it prints. With `mac`, every session tonight goes to the Mac; with `cloud`, or no Build environment section, every session goes to the cloud as before. Mac sessions run on this machine, so with `mac` check it is the Mac: `uname -s` printing anything but `Darwin` means this session can't start them. Then the plan marks the Mac sessions "not dispatched: this session isn't on your Mac", their specs, bugs and adjusts stay as they are (`spec:ready`, `changes-requested`), and the hand-off tells the user to run `/ship:night-shift` on their Mac. Cloud sessions are never put on the Mac, nor Mac ones on the cloud.
+**The host.** Each spec gets a host, `cloud` or `mac`, and a reason:
+
+1. Read the Build environment from the default branch's `shipping.md`: `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs environment < shipping.md` prints `builds`, `macBuildsAtOnce` and `macOnly` (its Mac only commands); name any `warnings` it prints.
+2. For each spec, judge whether a Mac only check is in scope: one of the `macOnly` commands builds or checks a file, folder or area the spec's Touches names (a spec touching the desktop shell, with `cargo tauri build` Mac only). With no `macOnly` commands, none is. When unsure, say not in scope and say so in its reason; the user can change it.
+3. Write tonight's specs as `[{number, comments}]` (the issue's comments with their `author_association`) to `.scratch/night-shift/specs.json` and run `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs host --shipping shipping.md --mac-only "<the specs judged in scope, comma-separated>" < .scratch/night-shift/specs.json`. It prints each spec's `host` and `reason`: `mac` when Builds is `mac`, when the spec's last status comment is an `environment` failure in the cloud (it failed there; it rebuilds on the Mac), or when a Mac only check is in scope; `cloud` otherwise, and with no Build environment section. A spec's host is the one it prints, unless the user changes it (item 5).
+4. A chain goes to one host: `mac` when any spec in it gets `mac`, its reason that spec's ("#<n>: <reason>"). A spec's bugs go with it; the shared bugs session and each adjust go to the host Builds names.
+5. The user may change any spec's host in the plan, before their one yes; the change moves its whole chain, and its reason becomes "set by you".
+
+Mac sessions run on this machine, so with any `mac` session check it is the Mac: `uname -s` printing anything but `Darwin` means this session can't start them. Then the plan marks the Mac sessions "not dispatched: this session isn't on your Mac", their specs, bugs and adjusts stay as they are (`spec:ready`, `changes-requested`), and the hand-off tells the user to run `/ship:night-shift` on their Mac. Each session goes only to its host: cloud sessions are never put on the Mac, nor Mac ones on the cloud.
 
 Show the plan and ask for one yes:
 
-- one row per **session**: the spec or chain, in build order, with each spec's estimate, then its bugs (the shared bugs session lists only bugs); each adjust is its own session, "adjust #<pr> (spec #<spec>)"; each row names its host, `cloud` or `mac`
+- one row per **session**: the spec or chain, in build order, with each spec's estimate, then its bugs (the shared bugs session lists only bugs); each adjust is its own session, "adjust #<pr> (spec #<spec>)"; each row names its host, `cloud` or `mac`, and why (step 3's reason), and the plan says the user can change a session's host before saying yes
 - the builder routine each cloud session goes to; for Mac sessions, one line: "Mac: one runner, <macBuildsAtOnce> at a time, in ship's own clone (`~/.ship`), with this Mac's `claude` and its default model"
 - the model (`claude-opus-5-5` unless `shipping.md` names another)
 - for each pair of ADR or migration specs left unchained, the numbering command it relied on
