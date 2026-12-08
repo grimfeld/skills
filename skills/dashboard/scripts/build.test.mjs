@@ -116,3 +116,19 @@ test("Your move rows make no connector call of their own: Approve is the card's 
   assert.match(page, /function renderLabelAction\(card, prefix = "act"\)/);
   assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its card and its row");
 });
+
+test("Continue and Start are the card's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Phone:/)?.[0];
+  assert.match(section, /finish: \(row, cardOf\) => runSkill\(row, cardOf, "Continue", "Open spec"\)/);
+  assert.match(section, /turn: \(row, cardOf\) => runSkill\(row, cardOf, "Start", "Open design issue"\)/);
+  assert.match(section, /unblock: \(row\) => \[moveLink\(`move-open:/);
+  assert.match(section, /renderSkill\(card, \{ prefix: "move-", label \}\)/);
+  assert.match(page, /function renderSkill\(card, \{ prefix = "", label \} = \{\}\) \{\n\s*const skill = skillFor\(card\);\n\s*if \(!skill \|\| !sessionsOn\(\)\) return \[\];/,
+    "the command is skillFor's, and the button hides without the session tools");
+  assert.match(page, /key: `skill:\$\{card\.project\}#\$\{card\.number\}`,/, "one action key per item, shared by its card and its row");
+  const checks = page.match(/function readChecks\([^]*?\n  \}\n/)?.[0];
+  assert.ok(checks, "readChecks is found");
+  assert.deepEqual([...checks.matchAll(/one\("(\w+)"\)/g)].map((m) => m[1]), ["get_check_runs", "get_status", "get"]);
+  assert.match(checks, /readOnce\("pull_request_read", \{ method, owner, repo, pullNumber: p\.number \}/);
+});

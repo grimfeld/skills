@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: Publish the ship dashboard, one live claude.ai page: a main column "Your move" listing what needs you across every ship project (stuck specs to decide, reviewed PRs to approve), and a rail with each project's specs and PRs sorted into Needs you, Ready for tonight, In flight and Landed. Republishes to the same page when it already exists.
+description: Publish the ship dashboard, one live claude.ai page: a main column "Your move" listing what needs you across every ship project (stuck specs to decide, reviewed PRs to approve, drafts to finish, PRs to unblock, designs to turn into specs), and a rail with each project's specs and PRs sorted into Needs you, Ready for tonight, In flight and Landed. Republishes to the same page when it already exists.
 disable-model-invocation: true
 ---
 

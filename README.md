@@ -201,8 +201,11 @@ The main column, **Your move**, lists only what needs you, across every project,
 |---|---|---|---|
 | **Decide** | `spec:stuck` specs | the stuck reason from the spec's latest `night-shift` status comment ("Stuck: see the PR" without one) | **Open PR** (the spec's PR; **Open spec** when it has none) |
 | **Review** | ready PRs with `pr-reviewed`, without `ship` or `changes-requested` | "Review: N decisions, then approve", N from the status comment on the spec its `spec/<n>-` branch builds, and the review's verdict | **Approve**, as on the PR's card below |
+| **Finish a spec** | `spec:draft` specs | "Finish the spec: N open questions", from the spec's "Open questions" section | **Continue**: starts `/ship:spec-me #n`, as the card's **Resume spec** below (**Open spec** without Claude Code Remote) |
+| **Unblock** | ready PRs from the repo itself with a failing check or a conflict with their base branch | "<check> fails" and its cause ("failure", "timed out"), or "Conflicts with main: merge main into it"; the check first when both | **Open PR** |
+| **Turn into specs** | `design:ready` designs | "Turn into specs: <design>", with a link to the design | **Start**: starts `/ship:design-me #n`, as the card's **Spec design** below (**Open design issue** without Claude Code Remote) |
 
-An empty group is hidden; with none, the column says "Nothing needs you" and how many specs are building. Rows in a group show what has waited longest first. While a project is still loading, skeleton rows follow the rows already there. The rail beside it (below it, on a phone) holds the toolbar, one summary row per project with its counts (a repo that can't be read says so on one line, with **Retry**), then four buckets across all of them, stacked:
+An item shows in one group at most: a reviewed PR that fails or conflicts is under Unblock, not Review, since approving it wouldn't land it. A PR whose checks couldn't be read is in neither. An empty group is hidden; with none, the column says "Nothing needs you" and how many specs are building. Rows in a group show what has waited longest first. While a project is still loading, skeleton rows follow the rows already there. The rail beside it (below it, on a phone) holds the toolbar, one summary row per project with its counts (a repo that can't be read says so on one line, with **Retry**), then four buckets across all of them, stacked:
 
 | Bucket | Holds |
 |---|---|
