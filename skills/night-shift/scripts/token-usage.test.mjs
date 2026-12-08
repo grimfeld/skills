@@ -220,6 +220,23 @@ test("rows | price gives what the hand-written rows give", () => {
   assert.deepEqual(run(["price"], rows), run(["price"], JSON.stringify(byHand)));
 });
 
+test("rows reads an environment failure as a report, not as building", () => {
+  const dir = mkdtempSync(join(tmpdir(), "token-usage-rows-"));
+  const tok = { "claude-opus-5-5": one };
+  writeFileSync(join(dir, "660.json"), JSON.stringify([
+    c(50, "24T20:00:00", ns({ status: "dispatched", routine: "r1", session: "sess-e" })),
+    c(51, "24T20:04:00", ns({ status: "environment", host: "cloud", pr: null, reason: "node: node --version failed", output: "x", decisions: 0, rounds: 0, tokens: tok })),
+  ]));
+  writeFileSync(join(dir, "661.json"), JSON.stringify([
+    c(52, "24T20:00:00", ns({ status: "dispatched", routine: "r1", session: "sess-e" })),
+    c(53, "24T20:04:00", ns({ status: "environment", host: "mac", pr: null, reason: "npm: npm ci failed", output: "x", decisions: 0, rounds: 0 })),
+  ]));
+  assert.deepEqual(run(["rows", "--specs", "660,661", "--from", dir]), [
+    { spec: 660, session: "sess-e", tokens: tok },
+    { spec: 661, session: "sess-e", tokens: null },
+  ]);
+});
+
 test("rows fails clearly without specs", () => {
   assert.throws(() => execFileSync("node", [script, "rows"], { stdio: "pipe" }), /rows needs --specs/);
 });
