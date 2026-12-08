@@ -1,0 +1,17 @@
+{
+  "description": "ship's builder hooks: they act only in a builder session (one with a builder marker, written by build-spec) and do nothing elsewhere.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
