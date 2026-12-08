@@ -15,7 +15,7 @@ const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 // --- config
 
 test("config: a missing or empty file is the defaults: no repos, 1 build 08:00â€“20:00, 4 otherwise", () => {
-  const defaults = { version: 1, repos: [], caps: { day: 1, night: 4 }, hours: { dayStart: "08:00", dayEnd: "20:00" } };
+  const defaults = { version: 1, repos: [], caps: { day: 1, night: 4 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null };
   assert.deepEqual(DEFAULT_CONFIG, defaults);
   assert.deepEqual(parseConfig(undefined), { ...defaults, warnings: [] });
   assert.deepEqual(parseConfig(""), { ...defaults, warnings: [] });
@@ -23,7 +23,7 @@ test("config: a missing or empty file is the defaults: no repos, 1 build 08:00â€
 
 test("config: missing keys take their defaults, set ones are kept", () => {
   assert.deepEqual(parseConfig('{"repos":["acme/app"],"caps":{"night":6}}'), {
-    version: 1, repos: ["acme/app"], caps: { day: 1, night: 6 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, warnings: [],
+    version: 1, repos: ["acme/app"], caps: { day: 1, night: 6 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null, warnings: [],
   });
   assert.deepEqual(parseConfig('{"hours":{"dayStart":"07:30"}}').hours, { dayStart: "07:30", dayEnd: "20:00" });
 });
@@ -135,6 +135,48 @@ function cli(home, ...argv) {
   return spawnSync("node", [script, ...argv], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home } });
 }
 
+test("cli: dashboard stores the Ship dashboard's link, --none clears it, and anything else is refused", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  cli(home, "add", "acme/app");
+  let out = cli(home, "dashboard", "--url", "https://claude.ai/artifact/abc-1");
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { dashboard: "https://claude.ai/artifact/abc-1" });
+  assert.equal(JSON.parse(cli(home, "config").stdout).dashboard, "https://claude.ai/artifact/abc-1");
+  assert.deepEqual(JSON.parse(cli(home, "config").stdout).repos, ["acme/app"]);
+  out = cli(home, "dashboard", "--url", "https://example.com/x");
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /claude\.ai artifact/);
+  assert.deepEqual(JSON.parse(cli(home, "dashboard", "--none").stdout), { dashboard: null });
+});
+
+test("cli: snapshot prints a document the dashboard reads, from an empty pass", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  const out = spawnSync("node", [script, "snapshot"], { encoding: "utf8", input: '{"repos":[]}', env: { ...process.env, SHIP_HOME: home, HOME: home } });
+  assert.equal(out.status, 0, out.stderr);
+  const doc = JSON.parse(out.stdout);
+  assert.deepEqual([doc.builds, doc.decisions, doc.tryCopies, doc.recoveries], [[], [], [], []]);
+  assert.equal(doc.cap.night, 4);
+});
+
+test("cli: snapshot reads a stuck PR's Stuck section itself (SHIP_GH): the decision has the PR and its parsed options", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  mkdirSync(home, { recursive: true });
+  const gh = join(home, "fake-gh");
+  const body = "## Stuck\n**Question:** Drop or migrate?\n**Category:** Irreversible data changes\n**Options:**\n- **A** Migrate (recommended)\n- **B** Drop\n";
+  writeFileSync(gh, `#!/usr/bin/env node\nconst a = process.argv.slice(2);\nif (a.includes("repos/acme/app/pulls/9")) process.stdout.write(${JSON.stringify(body)});\nelse process.exit(1);\n`, { mode: 0o755 });
+  const night = (json, at) => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\nx`, created_at: at, author_association: "OWNER" });
+  const input = JSON.stringify({ repos: [{ repo: "acme/app", issues: [], prs: [{ number: 9, draft: false, head: "spec/4-x", sha: "a".repeat(40) }], stuck: [{ number: 4, title: "T", labels: [{ name: "spec:stuck" }], comments: [
+    night({ status: "stuck", pr: 9, reason: "crucial (data): drop the column?" }, "2026-12-08T10:00:00Z"),
+  ] }] }] });
+  const out = spawnSync("node", [script, "snapshot"], { encoding: "utf8", input, env: { ...process.env, SHIP_HOME: home, HOME: home, SHIP_GH: gh } });
+  assert.equal(out.status, 0, out.stderr);
+  const [d] = JSON.parse(out.stdout).decisions;
+  assert.deepEqual({ ...d, since: undefined }, {
+    repo: "acme/app", spec: 4, pr: 9, question: "Drop or migrate?", category: "Irreversible data changes", since: undefined,
+    options: [{ key: "a", text: "Migrate", recommended: true }, { key: "b", text: "Drop", recommended: false }],
+  });
+});
+
 test("cli: add, list, remove keep the config in SHIP_HOME/shift, private", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   let out = cli(home, "list");
@@ -213,6 +255,8 @@ test("pass: the tools allow every command dispatch runs, and claude only through
     "gh api repos/acme/app/labels -f name=priority:high",
   ]) assert.ok(passAllows(cmd), cmd);
   assert.ok(TOOLS.includes("Read"));
+  // The dashboard's database, for the snapshot each pass writes.
+  assert.ok(TOOLS.includes("ArtifactData"));
   // A pass never runs claude itself: start-cloud spawns `claude --cloud` with a fixed argument list.
   assert.equal(passAllows("claude --cloud x"), false);
   assert.equal(passAllows("claude -p x"), false);
