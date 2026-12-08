@@ -50,12 +50,43 @@
 //     config file is false. /ship:night-shift and /ship:day-shift run it first and refuse to
 //     dispatch for a managed repo.
 //
+//   queue [--now <iso>] < pass.json
+//     One pass's dispatches, by passPlan and queue below. pass.json is what the skill gathered:
+//     {"repos": [{"repo", "shipping": "<shipping.md text>"|null, "macOnly": [<n>…],
+//     "issues": [open spec:ready and spec:building issues: {number, title, labels, created_at,
+//     comments: [{body, created_at, author_association}]}]}]}. Reads the config (caps, hours,
+//     repo order) and shift.log. Prints {now, cap, limitReset, after, inFlight, free,
+//     dispatch: [{repo, number, title, kind: spec|bug, host: cloud|mac, rule, reason}],
+//     skipped: [{repo, number, why: paused|stuck|mac-full, reason}]}. While a usage-limit stop's
+//     reset is ahead (limitReset), dispatch is empty. A build in flight is an issue whose latest
+//     night-shift comment by someone with write access is a dispatch: it counts against the cap.
+//
+//   start-cloud --repo <owner/repo> --spec <n> | --bug <n>
+//     Starts one cloud build: `claude --cloud "<session check + builder prompt>" --output-format
+//     json` from ship's clone of the repo (~/.ship/clones/<owner>-<repo>, cloned if missing).
+//     Prints {started: true, session} and logs the dispatch; or {started: false, usageLimit: true,
+//     reset} and logs the stop (queue then waits for reset); or {started: false, error}.
+//     $SHIP_CLAUDE stands in for claude, $SHIP_CLOUD_CWD for the clone (tests).
+//
+//   comment < {"host": "cloud"|"mac", "reason", "session"|"record": {id, log}}
+//     The dispatched comment to post (Markdown): <!-- night-shift {"status":"dispatched",
+//     "shift":"shift","host":…,"reason":…,"session"|"record":…} --> and a line.
+//
+//   log < {"event": "<name>", …}
+//     Appends the event to ~/.ship/shift/shift.log (0600), with its time, and prints it. Events
+//     the shift reads: dispatched {repo, number, host, session|record} and usage-limit {message}
+//     (its reset read from the message: see resetFrom).
+//
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { chooseHost, parseBuildEnvironment } from "../../day-shift/scripts/day-shift.mjs";
+import { fillBuilderPrompt, normalizeBuilds, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
+import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 
 export const DEFAULT_CONFIG = Object.freeze({
   version: 1,
@@ -64,6 +95,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   hours: Object.freeze({ dayStart: "08:00", dayEnd: "20:00" }),
 });
 
+const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -156,9 +188,354 @@ export function listLines(config, status = {}) {
   }).join("\n") + "\n";
 }
 
+// --- dispatch: the cap for a time of day
+
+const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+
+// The global cap in force at `date`'s local time: caps.day from hours.dayStart (included) to
+// hours.dayEnd (excluded), caps.night otherwise. A day that ends before it starts wraps midnight.
+export function capFor(date, config = DEFAULT_CONFIG) {
+  const t = date.getHours() * 60 + date.getMinutes();
+  const start = minutes(config.hours.dayStart);
+  const end = minutes(config.hours.dayEnd);
+  const day = start <= end ? t >= start && t < end : t >= start || t < end;
+  return day ? config.caps.day : config.caps.night;
+}
+
+// --- dispatch: the dispatched comment
+
+const NIGHT_SHIFT_MARK = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/;
+
+// The comment the shift posts on a spec (or bug) it dispatched:
+//   <!-- night-shift {"status":"dispatched","shift":"shift","host":"cloud","reason":…,"session":…} -->
+// or, for a Mac build, "record":{id, log} (mac-runner's record) in place of "session". host is
+// the one place-it-runs field (#304): `cloud` or `mac`; there is no `via`. The marker is built
+// with JSON.stringify and every `--` escaped, as day-shift's stuck comment does, so no text in
+// it can close the comment.
+export function dispatchedComment({ host, reason = "", session, record }) {
+  if (host !== "cloud" && host !== "mac") throw new Error(`host must be cloud or mac, not ${JSON.stringify(host)}`);
+  const json = { status: "dispatched", shift: "shift", host, reason: String(reason) };
+  if (host === "cloud") {
+    if (typeof session !== "string" || !session) throw new Error("a cloud dispatch needs its session id");
+    json.session = session;
+  } else {
+    if (typeof record?.id !== "string" || !record.id) throw new Error("a Mac dispatch needs its runner record {id, log}");
+    json.record = { id: record.id, log: String(record.log ?? "") };
+  }
+  const marker = JSON.stringify(json).replace(/--/g, "-\\u002d");
+  const why = String(reason).replace(/\s+/g, " ").replace(/<!--/g, "<!- -").replace(/--(?=!?>)/g, "- -").trim();
+  const where = host === "cloud" ? `building in the cloud, session ${session}` : `queued on the Mac (record ${record.id})`;
+  return `<!-- night-shift ${marker} -->\nshift: ${where}${why ? ` (${why})` : ""}.\n`;
+}
+
+// A dispatched comment's fields, or null for any other text. Written by the shift, night-shift
+// or day-shift: a comment without `shift` is a night one, without `host` a cloud one.
+export function parseDispatched(body) {
+  const m = String(body ?? "").match(NIGHT_SHIFT_MARK);
+  if (!m) return null;
+  let json;
+  try { json = JSON.parse(m[1]); } catch { return null; }
+  if (!isObject(json) || json.status !== "dispatched") return null;
+  return {
+    shift: typeof json.shift === "string" ? json.shift : "night",
+    host: json.host === "mac" ? "mac" : "cloud",
+    reason: typeof json.reason === "string" ? json.reason : "",
+    session: typeof json.session === "string" ? json.session : null,
+    record: isObject(json.record) && typeof json.record.id === "string" ? json.record : null,
+  };
+}
+
+// --- dispatch: the queue
+
+const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const labelNames = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
+
+// An issue's night-shift comments by someone with write access (anyone can comment on a public
+// repo), oldest first, as [{json, created_at}].
+function trustedNotes(issue) {
+  const out = [];
+  for (const c of issue?.comments ?? []) {
+    if (!TRUSTED_AUTHORS.has(c?.author_association)) continue;
+    const m = String(c.body ?? "").match(NIGHT_SHIFT_MARK);
+    if (!m) continue;
+    try {
+      const json = JSON.parse(m[1]);
+      if (isObject(json)) out.push({ json, created_at: c.created_at, body: c.body });
+    } catch { /* not a status */ }
+  }
+  return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+}
+
+// The issue's build in flight: its latest trusted night-shift comment is a dispatch (whoever
+// posted it: the shift, night-shift or day-shift), with no status after it. → parseDispatched's
+// fields, or null.
+export function inFlight(issue) {
+  const last = trustedNotes(issue).at(-1);
+  return last?.json.status === "dispatched" ? parseDispatched(last.body) : null;
+}
+
+// Where a spec builds and why: a build:mac or build:cloud label beats everything (the owner's
+// choice, a stuck spec too); otherwise day-shift's chooseHost, whose host null means stuck.
+export function hostFor(issue, environment, macOnlyInScope = false) {
+  const labels = labelNames(issue);
+  for (const host of ["mac", "cloud"]) {
+    if (labels.includes(`build:${host}`)) return { host, rule: "label", reason: `label build:${host}` };
+  }
+  return chooseHost(issue, environment, { macOnlyInScope });
+}
+
+// The repo after `after` in the list starts the rotation, so a cap of 1 doesn't always pick
+// the first repo.
+function rotate(list, after) {
+  const i = after ? list.findIndex((r) => sameRepo(r.repo, after)) : -1;
+  return [...list.slice(i + 1), ...list.slice(0, i + 1)];
+}
+
+// One pass's dispatches. repos: [{repo, shipping (its shipping.md text or null; its
+// `Shift: paused` line pauses the repo, as `paused: true` does),
+// macOnly: [<n>…] (specs a Mac only check is in scope for), issues: [open spec:ready and
+// spec:building issues, {number, title, labels, created_at, ready_at?, comments}]}], in the
+// config's order. Builds in flight (inFlight above) count against `cap` across every repo,
+// paused ones too; the free slots go to spec:ready issues not in flight: priority:high first,
+// then the rest, each round-robin across repos (from the repo after `after`), oldest first within
+// a repo (ready_at when given, else created_at). A Mac build also needs a free Mac slot in its
+// repo: its Build environment's Mac builds at once, less its Mac builds in flight.
+// → {inFlight, free, dispatch: [{repo, number, title, kind: spec|bug, host, rule, reason}],
+//    skipped: [{repo, number, why: paused|stuck|mac-full, reason?}]}
+export function queue(repos, { cap, after = null } = {}) {
+  const skipped = [];
+  let flying = 0;
+  const tiers = [[], []];
+  const macFree = new Map();
+  for (const r of repos ?? []) {
+    checkRepo(r.repo);
+    const environment = parseBuildEnvironment(r.shipping ?? "");
+    let macFlying = 0;
+    const ready = [];
+    for (const issue of r.issues ?? []) {
+      const d = inFlight(issue);
+      if (d) {
+        flying++;
+        if (d.host === "mac") macFlying++;
+      } else if (labelNames(issue).includes("spec:ready")) ready.push(issue);
+    }
+    macFree.set(r.repo, { free: environment.macBuildsAtOnce - macFlying, atOnce: environment.macBuildsAtOnce });
+    if (r.paused === true || shiftPaused(r.shipping)) {
+      skipped.push({ repo: r.repo, number: null, why: "paused" });
+      continue;
+    }
+    const macOnly = new Set((r.macOnly ?? []).map(Number));
+    const age = (i) => Date.parse(i.ready_at ?? i.created_at);
+    const lists = [[], []];
+    for (const issue of ready.sort((a, b) => age(a) - age(b) || a.number - b.number)) {
+      const host = hostFor(issue, environment, macOnly.has(Number(issue.number)));
+      if (!host.host) {
+        skipped.push({ repo: r.repo, number: issue.number, why: "stuck", reason: host.reason });
+        continue;
+      }
+      const labels = labelNames(issue);
+      const kind = labels.includes("bug") && !labels.includes("bug:specced") ? "bug" : "spec";
+      lists[labels.includes("priority:high") ? 0 : 1].push({ repo: r.repo, number: issue.number, title: issue.title ?? "", kind, ...host });
+    }
+    tiers[0].push({ repo: r.repo, items: lists[0] });
+    tiers[1].push({ repo: r.repo, items: lists[1] });
+  }
+
+  let free = Math.max(0, cap - flying);
+  const out = { inFlight: flying, free, dispatch: [], skipped };
+  for (const tier of tiers) {
+    const lists = rotate(tier, after);
+    for (let round = 0; free > 0 && lists.some((l) => l.items.length > round); round++) {
+      for (const l of lists) {
+        const item = l.items[round];
+        if (!item || free === 0) continue;
+        if (item.host === "mac") {
+          const mac = macFree.get(item.repo);
+          if (mac.free <= 0) {
+            skipped.push({ repo: item.repo, number: item.number, why: "mac-full", reason: `${mac.atOnce} Mac build${mac.atOnce === 1 ? "" : "s"} at once` });
+            continue;
+          }
+          mac.free--;
+        }
+        out.dispatch.push(item);
+        free--;
+      }
+    }
+  }
+  return out;
+}
+
+// The pass's plan, from what the skill gathered ({repos: [as queue takes them]}), the config
+// (caps, hours, repo order) and the log: the cap for `now`, the usage-limit reset still ahead
+// (then nothing is dispatched), and queue's dispatches, rotating after the log's last dispatch.
+export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new Date() } = {}) {
+  const cap = capFor(now, config);
+  const reset = limitReset(lines, now);
+  const after = lastDispatchedRepo(lines);
+  const order = (r) => {
+    const i = config.repos.findIndex((c) => sameRepo(c, r.repo));
+    return i < 0 ? config.repos.length : i;
+  };
+  const repos = [...(input?.repos ?? [])].sort((a, b) => order(a) - order(b));
+  const plan = queue(repos, { cap: reset ? 0 : cap, after });
+  return { now: now.toISOString(), cap, limitReset: reset, after, ...plan };
+}
+
+// --- dispatch: the usage limit and the log
+
+// shift.log, one JSON object per line, appended by `shift.mjs log`. Events:
+//   {"at", "event": "dispatched", "repo", "number", "host", "session"|"record"}  one per dispatch;
+//     the latest one's repo starts the next pass's round-robin after it.
+//   {"at", "event": "usage-limit", "reset", "parsed", "message"}  a `claude --cloud` start that
+//     failed on the account's usage limit: nothing is dispatched before `reset`. parsed false: the
+//     message had no readable reset time, so the shift waits an hour (RESET_GUESS_MS) and tries again.
+// Other events are allowed; readers skip what they don't know, and any line that isn't JSON.
+export const RESET_GUESS_MS = 3600_000;
+
+export const isUsageLimit = (text) => /usage limit|hit your limit|limit reached|limit will reset/i.test(String(text ?? ""));
+
+// The reset time a usage-limit message gives, as the next such time after `now`:
+// "…|<epoch seconds>" (claude's machine-readable form), an ISO time, or a clock time
+// ("resets 3pm", "resets at 1:30am", "resets 15:00"), read in the Mac's local time.
+// → {reset: ISO string, parsed}; none readable: an hour from now, parsed false.
+export function resetFrom(message, now = new Date()) {
+  const text = String(message ?? "");
+  const epoch = text.match(/\|\s*(\d{10})\b/);
+  if (epoch) return { reset: new Date(Number(epoch[1]) * 1000).toISOString(), parsed: true };
+  const iso = text.match(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})\b/);
+  if (iso && !Number.isNaN(Date.parse(iso[0]))) return { reset: new Date(iso[0]).toISOString(), parsed: true };
+  const clock = text.match(/\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  if (clock) {
+    let h = Number(clock[1]);
+    const m = Number(clock[2] ?? 0);
+    const ampm = clock[3]?.toLowerCase();
+    if (ampm) h = (h % 12) + (ampm === "pm" ? 12 : 0);
+    if (h < 24 && m < 60 && (ampm || clock[2] !== undefined)) {
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
+      if (at <= now) at.setDate(at.getDate() + 1);
+      return { reset: at.toISOString(), parsed: true };
+    }
+  }
+  return { reset: new Date(now.getTime() + RESET_GUESS_MS).toISOString(), parsed: false };
+}
+
+const events = (lines) => (lines ?? []).flatMap((l) => {
+  try {
+    const e = JSON.parse(l);
+    return isObject(e) ? [e] : [];
+  } catch { return []; }
+});
+
+// The reset time of the log's latest usage-limit stop, while it is still ahead of `now`; else null.
+export function limitReset(lines, now = new Date()) {
+  const last = events(lines).filter((e) => e.event === "usage-limit").at(-1);
+  return last && Date.parse(last.reset) > now.getTime() ? last.reset : null;
+}
+
+// The repo of the log's latest dispatch, or null.
+export const lastDispatchedRepo = (lines) => events(lines).filter((e) => e.event === "dispatched" && typeof e.repo === "string").at(-1)?.repo ?? null;
+
+// The line `log` appends: the event with its time; a usage-limit one with its reset (from its
+// message unless given) and its message scrubbed to one line (claude's output is untrusted).
+export function logEvent(event, now = new Date()) {
+  if (!isObject(event) || typeof event.event !== "string" || !event.event) throw new Error("log takes a JSON object with an `event` name");
+  const out = { at: now.toISOString(), ...event };
+  if (event.message !== undefined) out.message = scrub(String(event.message));
+  if (event.event === "usage-limit" && typeof event.reset !== "string") Object.assign(out, resetFrom(event.message, now));
+  return out;
+}
+
+export function readLog(dirs) {
+  try {
+    return readFileSync(dirs.log, "utf8").split("\n").filter((l) => l.trim());
+  } catch (e) {
+    if (e.code === "ENOENT") return [];
+    throw e;
+  }
+}
+
+export function appendLog(dirs, event, now = new Date()) {
+  const line = logEvent(event, now);
+  privateDirs(dirs);
+  appendFileSync(dirs.log, JSON.stringify(line) + "\n", { mode: PRIVATE_FILE });
+  chmodSync(dirs.log, PRIVATE_FILE);
+  return line;
+}
+
+// --- dispatch: starting a cloud build
+
+const BUILDER_TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
+const SESSION_CHECK_TEMPLATE = join(HERE, "..", "templates", "session-check.md");
+export const START_TIMEOUT_MS = 5 * 60_000;
+
+const buildOf = ({ kind, number }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number] }])[0];
+
+// What a cloud build is started with: the session check (templates/session-check.md: the
+// session itself checks it has the ship plugin and no connectors, and stops stuck if not), then
+// night-shift's builder prompt for the one spec or bug, filled as the Mac runner fills it, host cloud.
+export function cloudPrompt({ repo, kind = "spec", number }, { builder = readFileSync(BUILDER_TEMPLATE, "utf8"), check = readFileSync(SESSION_CHECK_TEMPLATE, "utf8") } = {}) {
+  checkRepo(repo);
+  const build = buildOf({ kind, number });
+  return check.replaceAll("{{ISSUES}}", `#${Number(number)}`) + fillBuilderPrompt(builder, { repo, build, host: "cloud" });
+}
+
+// The session id in `claude --cloud … --output-format json`'s output (its last JSON object that
+// names one: session_id, id or session.id), or null.
+export function startedSession(stdout) {
+  for (const line of String(stdout ?? "").trim().split("\n").reverse()) {
+    try {
+      const j = JSON.parse(line);
+      const id = j?.session_id ?? j?.session?.id ?? j?.id;
+      if (typeof id === "string" && id) return id;
+    } catch { /* not JSON */ }
+  }
+  return null;
+}
+
+// The repo context `claude --cloud` starts from: ship's own clone (the Mac runner's,
+// ~/.ship/clones/<owner>-<repo>), cloned when missing. $SHIP_CLOUD_CWD stands in for it in tests.
+function cloudCwd(repo, env) {
+  if (env.SHIP_CLOUD_CWD) return env.SHIP_CLOUD_CWD;
+  const { clone } = shipDirs(repo, env);
+  if (!existsSync(join(clone, ".git"))) {
+    mkdirSync(dirname(clone), { recursive: true, mode: PRIVATE_DIR });
+    const r = spawnSync("git", ["clone", "--quiet", `https://github.com/${repo}.git`, clone], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git clone ${repo} failed: ${scrub((r.stderr || r.error?.message || "").trim().split("\n").at(-1))}`);
+  }
+  return clone;
+}
+
+// Starts one cloud build: `claude --cloud <cloudPrompt> --output-format json` from the repo's
+// clone ($SHIP_CLAUDE stands in for claude). → {started: true, session}, the dispatch logged;
+// {started: false, usageLimit: true, reset}, the stop logged (queue then dispatches nothing before
+// reset); or {started: false, error}, scrubbed, nothing logged.
+export function startCloud(repo, item, env = process.env, now = () => new Date()) {
+  const prompt = cloudPrompt({ repo, ...item });
+  const r = spawnSync(env.SHIP_CLAUDE || "claude", ["--cloud", prompt, "--output-format", "json"],
+    { cwd: cloudCwd(repo, env), encoding: "utf8", timeout: START_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  const dirs = shiftDirs(env);
+  const session = r.status === 0 ? startedSession(r.stdout) : null;
+  if (session) {
+    appendLog(dirs, { event: "dispatched", repo, number: Number(item.number), host: "cloud", session }, now());
+    return { started: true, session };
+  }
+  const text = `${r.stderr ?? ""}\n${r.stdout ?? ""}`;
+  if (isUsageLimit(text)) {
+    const line = text.split("\n").find((l) => isUsageLimit(l)) ?? text;
+    const e = appendLog(dirs, { event: "usage-limit", message: line }, now());
+    return { started: false, usageLimit: true, reset: e.reset };
+  }
+  const why = r.error?.code === "ETIMEDOUT" ? `claude --cloud didn't return in ${START_TIMEOUT_MS / 60_000} minutes`
+    : r.error ? r.error.message
+    : r.status === 0 ? "no session id in claude's output" : text.trim().split("\n").filter(Boolean).at(-1) ?? `claude exited ${r.status}`;
+  return { started: false, error: scrub(why) };
+}
+
 // --- the pass's command line
 
-// What a pass may run without asking: dontAsk denies everything else. Dispatch (#346) adds its own.
+// What a pass may run without asking: dontAsk denies everything else. Dispatch needs nothing more:
+// it runs node (this script, mac-runner.mjs, day-shift.mjs) and gh api; `claude --cloud` is spawned
+// by `shift.mjs start-cloud` with a fixed argument list, so the pass itself is never allowed claude.
 export const PASS_TOOLS = Object.freeze([
   "Bash(node:*)", "Bash(gh api:*)", "Bash(security find-generic-password:*)", "Bash(mktemp:*)", "Read", "Write",
 ]);
@@ -171,7 +548,6 @@ export function passArgv(extra = []) {
 
 // --- the launchd job
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLIST_TEMPLATE = join(HERE, "..", "templates", "launchd.plist");
 export const LABEL = "ship.shift";
 export const INTERVAL = 600;
@@ -403,8 +779,23 @@ function main(argv) {
       return process.stdout.write(renderPlist(jobFor(shiftDirs())));
     case "paths":
       return print(paths(shiftDirs()));
+    case "queue": {
+      const now = flag(rest, "--now") ? new Date(flag(rest, "--now")) : new Date();
+      if (Number.isNaN(now.getTime())) throw new Error("--now takes an ISO time");
+      return print(passPlan(JSON.parse(readFileSync(0, "utf8") || "{}"), { config: readConfig(), lines: readLog(shiftDirs()), now }));
+    }
+    case "log":
+      return print(appendLog(shiftDirs(), JSON.parse(readFileSync(0, "utf8") || "null")));
+    case "comment":
+      return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
+    case "start-cloud": {
+      const spec = flag(rest, "--spec");
+      const bug = flag(rest, "--bug");
+      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("start-cloud takes --repo <owner/repo> and --spec <n> or --bug <n>");
+      return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
+    }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|plist|paths");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|plist|paths|queue [--now <iso>]|log|comment|start-cloud --repo <owner/repo> --spec <n>|--bug <n>");
   }
 }
 

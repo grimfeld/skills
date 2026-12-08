@@ -272,6 +272,15 @@ test("exclusion: a dispatch comment without a shift counts as night", () => {
   assert.equal(exclusion(specs, "night").blocked, false);
 });
 
+test("exclusion: a build the always-on shift dispatched (\"shift\":\"shift\") blocks both shifts", () => {
+  const building = [spec(44, ["spec:building"], "", [dispatch("shift", "2026-11-23T22:00:00Z")])];
+  assert.deepEqual(exclusion(building, "night"), { blocked: true, reason: "the shift is building", specs: [44], mac: [], records: [] });
+  assert.equal(exclusion(building, "day", { since }).blocked, true);
+  const queued = [spec(45, ["spec:ready"], "", [macDispatch("shift", "2026-11-23T22:00:00Z", "r45")])];
+  assert.deepEqual(exclusion(queued, "night"), { blocked: true, reason: "the shift is building", specs: [45], mac: [45], records: ["r45"] });
+  assert.deepEqual(dayBuilds(building, "2026-11-23"), []);
+});
+
 test("exclusion: the latest dispatch decides", () => {
   const specs = [spec(43, ["spec:building"], "", [dispatch("night", "2026-11-22T22:00:00Z"), dispatch("day", "2026-11-23T09:00:00Z")])];
   assert.equal(exclusion(specs, "night").blocked, true);

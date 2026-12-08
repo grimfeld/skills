@@ -155,6 +155,8 @@ test("records: one per build, queued before anything starts, in a ship-owned dir
   assert.equal(first.log, join(dirs.builds, `${first.id}.log`));
   assert.equal(readFileSync(join(dirs.builds, `${first.id}.json`), "utf8").endsWith("\n"), true);
   assert.throws(() => queueBuilds("acme/app", "evening", [{ specs: [1] }], { env: { SHIP_HOME: home } }), /shift/);
+  // The always-on shift (/ship:shift) queues its Mac builds as "shift".
+  assert.equal(JSON.parse(readFileSync(queueBuilds("acme/app", "shift", [{ specs: [9] }], { env: { SHIP_HOME: home }, now })[0], "utf8")).shift, "shift");
 });
 
 const mode = (p) => statSync(p).mode & 0o777;

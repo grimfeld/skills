@@ -54,7 +54,7 @@ Blocked only by night Mac dispatches (every spec in `specs` is in `mac`): those 
 - **On the Mac** (`uname -s` prints `Darwin`): run `mac-builds --repo <owner/name> --records <its `records`, comma-separated>` (a record is stamped before its dispatch comment is posted, so a `--since` from the dispatch would miss it) with those specs' issues written to `.scratch/day-shift/mac-issues.json`, as step 2's Mac builds say. A `crashed` one doesn't block: label it `spec:stuck` and post its stuck comment as the morning does (`/ship:night-shift`'s Morning, Crashed and Mac builds bullets, read from `${CLAUDE_PLUGIN_ROOT}/skills/night-shift/SKILL.md`, with the files under `.scratch/day-shift/`), then write `specs.json` again and run `exclusion` again. `running`, `queued` or `reported` ones still block.
 - **Not on the Mac:** name them, "queued on the Mac by the night shift (#…): run `/ship:night-shift morning` on your Mac to read their records", and stay blocked.
 
-Blocked: print "Night shift is building (#…); not dispatching" (or "Tonight's evening run has dispatched (#…); not dispatching") with the next wake time. Report your own builds (step 2) and skip steps 3–5.
+Blocked: print "Night shift is building (#…); not dispatching" (or "The shift is building (#…); not dispatching" for the `reason` "the shift is building": a build `/ship:shift` dispatched, `"shift":"shift"`; or "Tonight's evening run has dispatched (#…); not dispatching") with the next wake time. Report your own builds (step 2) and skip steps 3–5.
 
 ### 2. Its builds
 

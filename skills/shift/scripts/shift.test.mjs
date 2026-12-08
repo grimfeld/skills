@@ -1,12 +1,12 @@
 // node --test skills/shift/scripts/shift.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged, capFor, dispatchedComment, parseDispatched, queue, isUsageLimit, resetFrom, limitReset, logEvent, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -187,6 +187,28 @@ test("pass: claude runs the skill headless in dontAsk mode, never with --bare", 
   assert.deepEqual(argv.slice(0, 4), ["-p", "/ship:shift", "--permission-mode", "dontAsk"]);
   assert.ok(!argv.includes("--bare"));
   assert.ok(!argv.some((a) => /--bare/.test(a)));
+});
+
+// Whether a Bash command matches one of the pass's Bash(<prefix>:*) rules.
+const passAllows = (cmd) => PASS_TOOLS.some((t) => {
+  const m = t.match(/^Bash\((.*):\*\)$/);
+  return m && (cmd === m[1] || cmd.startsWith(`${m[1]} `));
+});
+
+test("pass: the tools allow every command dispatch runs, and claude only through shift.mjs start-cloud", () => {
+  for (const cmd of [
+    "node /p/skills/shift/scripts/shift.mjs queue",
+    "node /p/skills/shift/scripts/shift.mjs start-cloud --repo acme/app --spec 12",
+    "node /p/skills/day-shift/scripts/mac-runner.mjs start --repo acme/app --shift shift --no-run",
+    "node /p/skills/day-shift/scripts/day-shift.mjs stuck-comment --spec 12",
+    "gh api repos/acme/app/issues?labels=spec:ready",
+    "gh api repos/acme/app/labels -f name=priority:high",
+    "mktemp -d",
+  ]) assert.ok(passAllows(cmd), cmd);
+  for (const tool of ["Read", "Write"]) assert.ok(PASS_TOOLS.includes(tool), tool);
+  // A pass never runs claude itself: start-cloud spawns `claude --cloud` with a fixed argument list.
+  assert.equal(passAllows("claude --cloud x"), false);
+  assert.equal(passAllows("claude -p x"), false);
 });
 
 test("pass: an extra argument can't add --bare", () => {
@@ -408,4 +430,329 @@ test("cli: managed prints whether the config lists the repo, in any letter case;
   out = cli(home, "managed", "nope");
   assert.equal(out.status, 1);
   assert.match(out.stderr, /^shift: not a repo \(owner\/name\): nope/);
+});
+
+// --- dispatch: the cap for a time of day
+
+const at = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return new Date(2026, 11, 8, h, m); };
+
+test("cap: the day cap from dayStart (included) to dayEnd (excluded), the night cap otherwise", () => {
+  const c = parseConfig("");
+  assert.equal(capFor(at("07:59"), c), 4);
+  assert.equal(capFor(at("08:00"), c), 1);
+  assert.equal(capFor(at("19:59"), c), 1);
+  assert.equal(capFor(at("20:00"), c), 4);
+  assert.equal(capFor(at("02:00"), c), 4);
+});
+
+test("cap: the config's caps and hours, a day that wraps midnight too", () => {
+  const c = parseConfig('{"caps":{"day":2,"night":6},"hours":{"dayStart":"22:00","dayEnd":"06:00"}}');
+  assert.equal(capFor(at("23:00"), c), 2);
+  assert.equal(capFor(at("05:59"), c), 2);
+  assert.equal(capFor(at("06:00"), c), 6);
+  assert.equal(capFor(at("12:00"), c), 6);
+});
+
+// --- dispatch: the dispatched comment
+
+const marker = (body) => JSON.parse(body.match(/<!-- night-shift (\{.*?\}) -->/)[1]);
+
+test("dispatched: a cloud build's comment records shift, host, reason and session, then a line", () => {
+  const body = dispatchedComment({ host: "cloud", reason: "no Build environment section", session: "session_01abc" });
+  assert.deepEqual(marker(body), { status: "dispatched", shift: "shift", host: "cloud", reason: "no Build environment section", session: "session_01abc" });
+  assert.equal(body.split("\n")[1], "shift: building in the cloud, session session_01abc (no Build environment section).");
+  assert.equal(Object.hasOwn(marker(body), "via"), false);
+});
+
+test("dispatched: a Mac build's comment records its runner record in place of a session", () => {
+  const record = { id: "20261208T220000Z-0-12", log: "~/.ship/builds/acme-app/20261208T220000Z-0-12.log" };
+  const body = dispatchedComment({ host: "mac", reason: "label build:mac", record });
+  assert.deepEqual(marker(body), { status: "dispatched", shift: "shift", host: "mac", reason: "label build:mac", record });
+  assert.match(body, /queued on the Mac \(record 20261208T220000Z-0-12\)/);
+});
+
+test("dispatched: a reason can't close the comment; the marker still parses to the same text", () => {
+  const reason = "odd --> reason <!-- x";
+  const body = dispatchedComment({ host: "cloud", reason, session: "s1" });
+  assert.equal(body.indexOf("-->"), body.indexOf(" -->\n") + 1);
+  assert.equal(body.split("\n").length, 3);
+  assert.equal(parseDispatched(body).reason, reason);
+});
+
+test("dispatched: refuses a cloud build with no session, a Mac one with no record, another host", () => {
+  assert.throws(() => dispatchedComment({ host: "cloud", reason: "x" }), /session/);
+  assert.throws(() => dispatchedComment({ host: "mac", reason: "x" }), /record/);
+  assert.throws(() => dispatchedComment({ host: "routine", reason: "x", session: "s" }), /host/);
+});
+
+test("dispatched: parses the shift's comment, and an older one without host as a cloud one", () => {
+  assert.deepEqual(parseDispatched(dispatchedComment({ host: "mac", reason: "Builds is `mac`", record: { id: "r1", log: "~/l" } })),
+    { shift: "shift", host: "mac", reason: "Builds is `mac`", session: null, record: { id: "r1", log: "~/l" } });
+  assert.deepEqual(parseDispatched('<!-- night-shift {"status":"dispatched","shift":"night","routine":"trig_1","session":"session_9"} -->\nnight-shift: building tonight.'),
+    { shift: "night", host: "cloud", reason: "", session: "session_9", record: null });
+  assert.deepEqual(parseDispatched('<!-- night-shift {"status":"dispatched"} -->'),
+    { shift: "night", host: "cloud", reason: "", session: null, record: null });
+  assert.equal(parseDispatched('<!-- night-shift {"status":"ready","pr":4} -->'), null);
+  assert.equal(parseDispatched("no marker"), null);
+});
+
+// --- dispatch: the queue
+
+const note = (json, created_at, author_association = "OWNER") => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\ntext`, created_at, author_association });
+const issue = (number, { labels = ["spec:ready"], created_at = `2026-12-0${number % 9 + 1}T00:00:00Z`, comments = [] } = {}) =>
+  ({ number, title: `t${number}`, labels: labels.map((name) => ({ name })), created_at, comments });
+const building = (number, host = "cloud") =>
+  issue(number, { labels: ["spec:building"], comments: [note({ status: "dispatched", shift: "shift", host, session: "s" }, "2026-12-08T10:00:00Z")] });
+const repoOf = (repo, issues, extra = {}) => ({ repo, paused: false, shipping: null, issues, ...extra });
+const picked = (q) => q.dispatch.map((d) => `${d.repo.split("/")[1]}#${d.number}`);
+const MAC_SHIPPING = "## Build environment\n\n- **Builds:** mac\n- **Mac builds at once:** 1\n";
+
+test("queue: fills only the free slots: the cap less the builds in flight across every repo", () => {
+  const q = queue([
+    repoOf("acme/a", [building(1), issue(2), issue(3)]),
+    repoOf("acme/b", [building(4), issue(5)]),
+  ], { cap: 3 });
+  assert.equal(q.inFlight, 2);
+  assert.equal(q.free, 1);
+  assert.equal(q.dispatch.length, 1);
+  assert.equal(queue([repoOf("acme/a", [building(1), issue(2)])], { cap: 1 }).dispatch.length, 0);
+  assert.equal(queue([repoOf("acme/a", [building(1), building(6), issue(2)])], { cap: 1 }).free, 0);
+});
+
+test("queue: round-robin across repos, oldest spec:ready first within a repo", () => {
+  const repos = [
+    repoOf("acme/a", [issue(10, { created_at: "2026-12-05T00:00:00Z" }), issue(11, { created_at: "2026-12-01T00:00:00Z" })]),
+    repoOf("acme/b", [issue(20, { created_at: "2026-12-07T00:00:00Z" })]),
+  ];
+  assert.deepEqual(picked(queue(repos, { cap: 4 })), ["a#11", "b#20", "a#10"]);
+  // The rotation starts after the repo the last pass dispatched from, so a cap of 1 doesn't starve b.
+  assert.deepEqual(picked(queue(repos, { cap: 1, after: "acme/a" })), ["b#20"]);
+  assert.deepEqual(picked(queue(repos, { cap: 4, after: "ACME/B" })), ["a#11", "b#20", "a#10"]);
+});
+
+test("queue: a ready_at time, when given, orders a repo's specs instead of created_at", () => {
+  const repos = [repoOf("acme/a", [
+    { ...issue(10, { created_at: "2026-12-01T00:00:00Z" }), ready_at: "2026-12-08T00:00:00Z" },
+    issue(11, { created_at: "2026-12-05T00:00:00Z" }),
+  ])];
+  assert.deepEqual(picked(queue(repos, { cap: 4 })), ["a#11", "a#10"]);
+});
+
+test("queue: priority:high first, across repos, then the rest", () => {
+  const repos = [
+    repoOf("acme/a", [issue(10, { created_at: "2026-12-01T00:00:00Z" }), issue(11, { labels: ["spec:ready", "priority:high"], created_at: "2026-12-06T00:00:00Z" })]),
+    repoOf("acme/b", [issue(20, { created_at: "2026-12-02T00:00:00Z" }), issue(21, { labels: ["spec:ready", "priority:high"], created_at: "2026-12-07T00:00:00Z" })]),
+  ];
+  assert.deepEqual(picked(queue(repos, { cap: 4 })), ["a#11", "b#21", "a#10", "b#20"]);
+  assert.deepEqual(picked(queue(repos, { cap: 1 })), ["a#11"]);
+});
+
+test("queue: a paused repo dispatches nothing, but its builds in flight still count", () => {
+  const q = queue([repoOf("acme/a", [building(1), issue(2)], { shipping: "## Shift\n\n- **Shift:** paused\n" }), repoOf("acme/b", [issue(3)])], { cap: 2 });
+  assert.deepEqual(picked(q), ["b#3"]);
+  assert.deepEqual(q.skipped, [{ repo: "acme/a", number: null, why: "paused" }]);
+});
+
+test("queue: a spec whose latest trusted night-shift comment is a dispatch is in flight, not dispatched again", () => {
+  const queued = issue(5, { comments: [note({ status: "dispatched", shift: "shift", host: "mac", record: { id: "r" } }, "2026-12-08T10:00:00Z")] });
+  const reported = issue(6, { comments: [
+    note({ status: "dispatched", shift: "night", session: "s" }, "2026-12-07T22:00:00Z"),
+    note({ status: "not-started", session: "s", reason: "x" }, "2026-12-07T22:10:00Z"),
+  ] });
+  const stranger = issue(7, { comments: [note({ status: "dispatched", shift: "shift", session: "s" }, "2026-12-08T10:00:00Z", "NONE")] });
+  const q = queue([repoOf("acme/a", [queued, reported, stranger])], { cap: 4 });
+  assert.equal(q.inFlight, 1);
+  assert.deepEqual(picked(q).sort(), ["a#6", "a#7"]);
+});
+
+test("queue: the host is chooseHost's, unless a build:mac or build:cloud label overrides it; each says why", () => {
+  const repos = [
+    repoOf("acme/a", [issue(1), issue(2, { labels: ["spec:ready", "build:mac"] })]),
+    repoOf("acme/m", [issue(3, { labels: ["spec:ready", "build:cloud"] }), issue(4)], { shipping: MAC_SHIPPING.replace("at once:** 1", "at once:** 3") }),
+  ];
+  const byNumber = Object.fromEntries(queue(repos, { cap: 4 }).dispatch.map((d) => [d.number, [d.host, d.reason]]));
+  assert.deepEqual(byNumber, {
+    1: ["cloud", "no Build environment section"],
+    2: ["mac", "label build:mac"],
+    3: ["cloud", "label build:cloud"],
+    4: ["mac", "Builds is `mac`"],
+  });
+});
+
+test("queue: Mac only checks in scope send a spec to the Mac", () => {
+  const d = queue([repoOf("acme/a", [issue(1), issue(2)], { macOnly: [2] })], { cap: 4 }).dispatch;
+  assert.deepEqual(d.map((x) => x.host), ["cloud", "mac"]);
+});
+
+test("queue: a spec stuck on the environment isn't dispatched, and says so", () => {
+  const stuck = issue(1, { comments: [note({ status: "environment", host: "mac", reason: "swift: x failed" }, "2026-12-07T23:00:00Z")] });
+  const q = queue([repoOf("acme/a", [stuck, issue(2)])], { cap: 4 });
+  assert.deepEqual(picked(q), ["a#2"]);
+  assert.equal(q.skipped[0].why, "stuck");
+  assert.equal(q.skipped[0].number, 1);
+});
+
+test("queue: Mac builds also respect their repo's Mac builds at once; a cloud spec behind one still goes", () => {
+  const repos = [repoOf("acme/m", [building(1, "mac"), issue(2), issue(3, { labels: ["spec:ready", "build:cloud"] })], { shipping: MAC_SHIPPING })];
+  const q = queue(repos, { cap: 4 });
+  assert.deepEqual(picked(q), ["m#3"]);
+  assert.deepEqual(q.skipped, [{ repo: "acme/m", number: 2, why: "mac-full", reason: "1 Mac build at once" }]);
+  const two = queue([repoOf("acme/m", [issue(2), issue(4)], { shipping: MAC_SHIPPING })], { cap: 4 });
+  assert.deepEqual(picked(two), ["m#2"]);
+});
+
+test("queue: only spec:ready issues are dispatched; a bug is a bug, a bug:specced one a spec", () => {
+  const d = queue([repoOf("acme/a", [
+    issue(1, { labels: ["spec:in-review"] }),
+    issue(2, { labels: ["spec:ready", "bug"] }),
+    issue(3, { labels: ["spec:ready", "bug", "bug:specced"] }),
+  ])], { cap: 4 }).dispatch;
+  assert.deepEqual(d.map((x) => [x.number, x.kind]), [[2, "bug"], [3, "spec"]]);
+});
+
+// --- dispatch: the usage limit and the log
+
+const NOW = new Date(2026, 11, 8, 14, 10); // 14:10 local
+
+test("usage limit: recognised in claude's messages; other failures aren't", () => {
+  assert.equal(isUsageLimit("Claude AI usage limit reached|1765238400"), true);
+  assert.equal(isUsageLimit("You've hit your limit · resets 3pm (Europe/Paris)"), true);
+  assert.equal(isUsageLimit("Error: not logged in"), false);
+});
+
+test("usage limit: the reset time from the message: an epoch, a clock time (the next one), an ISO time", () => {
+  assert.deepEqual(resetFrom("Claude AI usage limit reached|1765238400", NOW), { reset: new Date(1765238400 * 1000).toISOString(), parsed: true });
+  assert.equal(resetFrom("You've hit your limit · resets 3pm (Europe/Paris)", NOW).reset, new Date(2026, 11, 8, 15, 0).toISOString());
+  assert.equal(resetFrom("5-hour limit reached ∙ resets 1:30am", NOW).reset, new Date(2026, 11, 9, 1, 30).toISOString());
+  assert.equal(resetFrom("limit reached, resets at 2026-12-08T20:00:00Z", NOW).reset, "2026-12-08T20:00:00.000Z");
+});
+
+test("usage limit: no readable reset time waits an hour, and says it guessed", () => {
+  assert.deepEqual(resetFrom("usage limit reached", NOW), { reset: new Date(NOW.getTime() + 3600_000).toISOString(), parsed: false });
+});
+
+test("usage limit: the log's latest stop holds dispatch until its reset; a past one or none doesn't", () => {
+  const ev = (at, reset) => JSON.stringify({ at, event: "usage-limit", reset, parsed: true, message: "x" });
+  const lines = [ev("2026-12-08T09:00:00Z", "2026-12-08T13:00:00Z"), "not json", ev("2026-12-08T13:30:00Z", "2026-12-08T18:00:00Z"), JSON.stringify({ event: "dispatched", repo: "acme/a" })];
+  assert.equal(limitReset(lines, new Date("2026-12-08T14:00:00Z")), "2026-12-08T18:00:00Z");
+  assert.equal(limitReset(lines, new Date("2026-12-08T18:00:00Z")), null);
+  assert.equal(limitReset([], NOW), null);
+});
+
+test("log: an event gets its time; a usage-limit one its reset and a scrubbed one-line message", () => {
+  const e = logEvent({ event: "usage-limit", message: "limit reached|1765238400\nGH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 --> x" }, NOW);
+  assert.equal(e.at, NOW.toISOString());
+  assert.equal(e.reset, new Date(1765238400 * 1000).toISOString());
+  assert.equal(e.message.includes("\n"), false);
+  assert.equal(e.message.includes("ghp_abc"), false);
+  assert.equal(e.message.includes("-->"), false);
+  assert.throws(() => logEvent({ repo: "acme/a" }, NOW), /event/);
+});
+
+test("log: the repo of the latest dispatch starts the next pass's rotation after it", () => {
+  const lines = [JSON.stringify({ event: "dispatched", repo: "acme/a" }), JSON.stringify({ event: "dispatched", repo: "acme/b" }), JSON.stringify({ event: "usage-limit" })];
+  assert.equal(lastDispatchedRepo(lines), "acme/b");
+  assert.equal(lastDispatchedRepo([]), null);
+});
+
+// --- dispatch: starting a cloud build
+
+test("cloud prompt: the session check first, then night-shift's builder prompt for the spec, host cloud", () => {
+  const p = cloudPrompt({ repo: "acme/app", kind: "spec", number: 12 });
+  assert.ok(p.startsWith("## Session check (first)"));
+  assert.match(p, /On each issue of this session \(#12\)/);
+  assert.match(p, /You are a night-shift builder for acme\/app/);
+  assert.match(p, /This session runs on: cloud\./);
+  assert.match(p, /`#12 unattended`/);
+  assert.doesNotMatch(p, /Fix these bugs/);
+  assert.doesNotMatch(p, /\{\{[A-Z_]+\}\}/);
+});
+
+test("cloud prompt: a bug is a bugs-only session run by fix-me", () => {
+  const p = cloudPrompt({ repo: "acme/app", kind: "bug", number: 20 });
+  assert.match(p, /#20: \/ship:fix-me #20 unattended/);
+  assert.doesNotMatch(p, /Build these specs/);
+  assert.throws(() => cloudPrompt({ repo: "acme/app; rm", kind: "spec", number: 1 }), /repo/);
+});
+
+test("cloud start: the session id from claude's JSON output", () => {
+  assert.equal(startedSession('{"session_id":"session_01x","type":"result"}'), "session_01x");
+  assert.equal(startedSession('noise\n{"id":"session_02"}\n'), "session_02");
+  assert.equal(startedSession('{"session":{"id":"session_03"}}'), "session_03");
+  assert.equal(startedSession("not json"), null);
+});
+
+function fakeClaude(script) {
+  const dir = mkdtempSync(join(tmpdir(), "shift-claude-"));
+  const bin = join(dir, "claude");
+  writeFileSync(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\n${script}\n`, { mode: 0o755 });
+  return { bin, args: () => readFileSync(join(dir, "args"), "utf8") };
+}
+
+const startEnv = (home, claude) => ({ ...process.env, SHIP_HOME: home, SHIP_CLAUDE: claude, SHIP_CLOUD_CWD: home });
+const startCli = (home, claude, ...argv) => spawnSync("node", [script, "start-cloud", ...argv], { encoding: "utf8", env: startEnv(home, claude) });
+
+test("cli: start-cloud runs claude --cloud with the prompt, prints the session, logs the dispatch", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
+  mkdirSync(home);
+  const fake = fakeClaude(`echo '{"session_id":"session_77"}'`);
+  const r = startCli(home, fake.bin, "--repo", "acme/app", "--spec", "12");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { started: true, session: "session_77" });
+  assert.match(fake.args(), /^--cloud ## Session check/);
+  assert.match(fake.args(), /--output-format json\n$/);
+  const log = readFileSync(join(home, "shift", "shift.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual({ ...log.at(-1), at: undefined }, { at: undefined, event: "dispatched", repo: "acme/app", number: 12, host: "cloud", session: "session_77" });
+  assert.equal(statSync(join(home, "shift", "shift.log")).mode & 0o777, 0o600);
+});
+
+test("cli: start-cloud on a usage limit logs the stop with its reset, and dispatches nothing until then", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
+  mkdirSync(home);
+  const fake = fakeClaude(`echo "Claude AI usage limit reached|4102444800" >&2; exit 1`);
+  const r = startCli(home, fake.bin, "--repo", "acme/app", "--bug", "20");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { started: false, usageLimit: true, reset: "2100-01-01T00:00:00.000Z" });
+  const q = spawnSync("node", [script, "queue"], { encoding: "utf8", env: startEnv(home, fake.bin), input: JSON.stringify({ repos: [repoOf("acme/app", [issue(1)])] }) });
+  assert.equal(q.status, 0, q.stderr);
+  const out = JSON.parse(q.stdout);
+  assert.equal(out.limitReset, "2100-01-01T00:00:00.000Z");
+  assert.deepEqual(out.dispatch, []);
+});
+
+test("cli: start-cloud with another failure says why, scrubbed, and logs nothing", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
+  mkdirSync(home);
+  const fake = fakeClaude(`echo "boom GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123" >&2; exit 2`);
+  const r = startCli(home, fake.bin, "--repo", "acme/app", "--spec", "12");
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.started, false);
+  assert.match(out.error, /boom/);
+  assert.doesNotMatch(out.error, /ghp_/);
+  assert.equal(existsSync(join(home, "shift", "shift.log")), false);
+  assert.match(startCli(home, fake.bin, "--repo", "acme/app").stderr, /--spec <n> or --bug <n>/);
+});
+
+test("cli: queue applies the cap for --now, rotates after the log's last dispatch, and log appends an event", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-queue-")), "ship");
+  const env = { ...process.env, SHIP_HOME: home };
+  const logged = spawnSync("node", [script, "log"], { encoding: "utf8", env, input: JSON.stringify({ event: "dispatched", repo: "acme/a", number: 1, host: "cloud", session: "s" }) });
+  assert.equal(logged.status, 0, logged.stderr);
+  assert.equal(JSON.parse(logged.stdout).event, "dispatched");
+  const input = JSON.stringify({ repos: [repoOf("acme/a", [issue(2)]), repoOf("acme/b", [issue(3)])] });
+  const noon = spawnSync("node", [script, "queue", "--now", new Date(2026, 11, 8, 12, 0).toISOString()], { encoding: "utf8", env, input });
+  const out = JSON.parse(noon.stdout);
+  assert.equal(out.cap, 1);
+  assert.equal(out.after, "acme/a");
+  assert.deepEqual(picked(out), ["b#3"]);
+  const night = JSON.parse(spawnSync("node", [script, "queue", "--now", new Date(2026, 11, 8, 23, 0).toISOString()], { encoding: "utf8", env, input }).stdout);
+  assert.equal(night.cap, 4);
+  assert.equal(night.dispatch.length, 2);
+  assert.match(spawnSync("node", [script, "log"], { encoding: "utf8", env, input: "{}" }).stderr, /shift: log takes/);
+});
+
+test("cli: comment prints the dispatched comment from JSON", () => {
+  const r = spawnSync("node", [script, "comment"], { encoding: "utf8", input: JSON.stringify({ host: "cloud", reason: "label build:cloud", session: "session_1" }) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(parseDispatched(r.stdout).session, "session_1");
 });
