@@ -37,6 +37,8 @@ const fail = (msg) => { throw new DemoVideoError(msg); };
 
 // The levels ffmpeg reads a drawtext text= value at, each escaping the characters it takes as special.
 const escapeLevel = (special) => (s) => s.replace(special, "\\$&");
+// A caption as one trimmed line: line breaks become spaces.
+const oneLine = (s) => String(s).replace(/\r?\n/g, " ").trim();
 const expansion = escapeLevel(/[\\%]/g);
 const optionValue = escapeLevel(/[\\':]/g);
 const filtergraph = escapeLevel(/[\\'[\],;]/g);
@@ -47,7 +49,7 @@ const DRAWTEXT_LEVELS = [expansion, optionValue, filtergraph];
 // drawtext's own expansion (\ %), the filter's option value (\ ' :), the filtergraph (\ ' [ ] , ;).
 // Line breaks become spaces: a caption is one line.
 export function escapeDrawtext(text) {
-  const line = String(text).replace(/\r?\n/g, " ").trim();
+  const line = oneLine(text);
   return DRAWTEXT_LEVELS.reduce((s, level) => level(s), line);
 }
 
@@ -66,7 +68,7 @@ function checkSteps(steps) {
 // 16 px a character, plus the box's border). A longer one is cut and ends with "…".
 export const MAX_CAPTION = 56;
 const fit = (caption) => {
-  const chars = [...String(caption).replace(/\r?\n/g, " ").trim()];
+  const chars = [...oneLine(caption)];
   return chars.length <= MAX_CAPTION ? chars.join("") : `${chars.slice(0, MAX_CAPTION - 1).join("").trimEnd()}…`;
 };
 
