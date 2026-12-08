@@ -12,10 +12,11 @@
 //       last output line, scrubbed (see scrub). Exit 0 for passed or skipped, 1 for failed.
 //   environment-check.mjs comment [--host cloud|mac] [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json
 //       Prints the spec's `environment` status comment for a failed result (the `run` output):
-//         <!-- night-shift {"status":"environment","mode":…,"host":…,"pr":…,"reason":"<tool>: <command> failed","output":"<last>","decisions":0,"rounds":0[,"adjust":<pr>]} -->
-//         night-shift: environment failure: `<command>` failed. Last output: <last>. <what happens next, by mode>
+//         <!-- night-shift {"status":"environment","mode":…,"host":…,"pr":…,"reason":"<tool>: <command> failed","tool":"<tool>","command":"<command>","output":"<last>","decisions":0,"rounds":0[,"adjust":<pr>]} -->
+//         night-shift: environment failure: `<command>` failed. Last output: <last>. <what happens next, by mode (a build's by host)>
 //       The JSON is built by JSON.stringify, with every `--` written `-\u002d`, so nothing in it can close the
-//       comment and JSON.parse still reads it back. --host defaults to cloud; --mode to adjust with --adjust,
+//       comment and JSON.parse still reads it back. `tool` and `command` repeat the reason's parts as fields, for
+//       day-shift.mjs's Stuck comment to read without parsing the reason. --host defaults to cloud; --mode to adjust with --adjust,
 //       else build.
 
 import { spawnSync } from "node:child_process";
@@ -93,8 +94,13 @@ export function checkEnvironment(env, run) {
   };
 }
 
+// What happens next, by mode; a build's depends on its host (day-shift.mjs's chooseHost: a cloud environment
+// failure rebuilds on the Mac, a Mac one is stuck).
 const MODES = {
-  build: "Nothing was built; the spec is back to `spec:ready` and is built again once the environment has the tool.",
+  build: {
+    cloud: "Nothing was built; the spec is back to `spec:ready` and rebuilds on the Mac next.",
+    mac: "Nothing was built; the spec is back to `spec:ready`, and the next evening labels it `spec:stuck` with what to install on the Mac.",
+  },
   resume: "Nothing was changed; the spec stays `spec:stuck`, and the next resume retries once the environment has the tool.",
   adjust: "Nothing was changed; the PR keeps `changes-requested`, and the next adjust retries once the environment has the tool.",
 };
@@ -108,10 +114,12 @@ export function environmentComment(result, { host, pr = null, adjust, mode } = {
   if ((mode === "adjust") !== (adjust != null)) throw new Error("--adjust <pr> goes with mode adjust, and only with it");
   const { tool, command, last } = result.failed;
   const output = scrub(last);
-  const json = { status: "environment", mode, host: readHost(host), pr: pr ?? null, reason: `${tool}: ${command} failed`, output, decisions: 0, rounds: 0 };
+  const where = readHost(host);
+  const next = typeof MODES[mode] === "string" ? MODES[mode] : MODES[mode][where];
+  const json = { status: "environment", mode, host: where, pr: pr ?? null, reason: `${tool}: ${command} failed`, tool, command, output, decisions: 0, rounds: 0 };
   if (adjust != null) json.adjust = adjust;
   const marker = JSON.stringify(json).replace(/--/g, "-\\u002d");
-  const sentence = `night-shift: environment failure: \`${command.replace(/`/g, "'")}\` failed. Last output: ${output.replace(/`/g, "'")}. ${MODES[mode]}`;
+  const sentence = `night-shift: environment failure: \`${command.replace(/`/g, "'")}\` failed. Last output: ${output.replace(/`/g, "'")}. ${next}`;
   return `<!-- night-shift ${marker} -->\n${sentence}\n`;
 }
 

@@ -13,6 +13,23 @@
 //     parseBuildEnvironment below. Prints {declared, builds, macBuildsAtOnce, image,
 //     setup, check, macOnly, localChecks, macOnlyNotLocal, warnings}.
 //
+//   host [--shipping <file>] [--mac-only "<n>,<n>…"] < specs.json
+//     Where each spec builds, by chooseHost below: `mac` when the Build environment's
+//     Builds is `mac`, when the spec's last status comment is `environment` from the
+//     cloud (a comment without `host` is a cloud one) or a Stuck comment for the environment
+//     (the owner relabelled it after installing on the Mac), or when it is one of --mac-only
+//     (the specs the orchestrator judged a Mac only check in scope for); `cloud`
+//     otherwise, and with no shipping file or Build environment section. Prints
+//     {builds, declared, warnings, specs: [{number, host, rule, reason}]}, rule being
+//     stuck|builds|environment|mac-only|default. Before those: a spec whose last status is
+//     an environment failure on the Mac (after one in the cloud, or alone) is `stuck`, its
+//     host null: it isn't built again.
+//
+//   stuck-comment --spec <n> < specs.json
+//     The Stuck comment for that stuck spec (Markdown, printed as is): a `stuck` status whose
+//     `install` names each command that failed, and one line per command, its reason and
+//     output scrubbed. Fails for a spec that isn't stuck.
+//
 //   classify [--shipping <file>] [--declined <file>] [--today YYYY-MM-DD] [--now <iso>] < specs.json
 //     Sorts spec:ready specs into small (to propose), tonight (left for tonight),
 //     dispatched (a dispatch comment under an hour old: its builder hasn't
@@ -197,7 +214,8 @@ export function sizeSaysSmall(body) {
 }
 
 // The night-shift status comments by someone with write access, oldest first:
-// [{status, shift, created_at}].
+// [{status, shift, host, record, created_at, reason, tool, command, output, install}], install
+// being whether the comment carries an `install` list (stuckComment's Stuck comment does).
 function statuses(issue) {
   const out = [];
   for (const c of issue?.comments ?? []) {
@@ -207,7 +225,14 @@ function statuses(issue) {
     let json;
     try { json = JSON.parse(m[1]); } catch { continue; }
     const record = typeof json.record?.id === "string" ? json.record.id : null;
-    out.push({ status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at });
+    out.push({
+      status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at,
+      // An environment status's reason and output: untrusted text (a command and its log line), to scrub before showing.
+      // tool and command: its failing check, as fields; "" in comments written before environment-check.mjs wrote them.
+      reason: typeof json.reason === "string" ? json.reason : "", output: typeof json.output === "string" ? json.output : "",
+      tool: typeof json.tool === "string" ? json.tool : "", command: typeof json.command === "string" ? json.command : "",
+      install: Array.isArray(json.install),
+    });
   }
   return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
@@ -233,6 +258,105 @@ export function queuedOnMac(issue) {
   const d = inFlightDispatch(issue);
   return d?.queued ? { shift: d.shift, record: d.record, created_at: d.created_at } : null;
 }
+// --- Host choice
+
+// The night-shift status comments that say how a build ended, oldest first: statuses() without
+// the dispatch comments (a dispatch says where a build went, not how it ended).
+const outcomes = (issue) => statuses(issue).filter((s) => s.status !== "dispatched");
+
+// The environment failures since the spec's last other outcome, oldest first: the run that
+// ends a spec's builds when it reaches the Mac.
+function environmentRun(issue) {
+  const all = outcomes(issue);
+  const i = all.findLastIndex((s) => s.status !== "environment");
+  return all.slice(i + 1);
+}
+
+// Why a spec is stuck on the environment, or null: its last status is an environment failure
+// on the Mac. After one in the cloud it rebuilt on the Mac and failed there too; alone, it was
+// sent to the Mac (Builds `mac`, a Mac only check, or the owner) and failed there. Either way
+// the Mac lacks a tool and would fail the same way again: only a person installing it helps.
+function stuckReason(issue) {
+  const run = environmentRun(issue);
+  if (run.at(-1)?.host !== "mac") return null;
+  return run.at(-2)?.host === "cloud"
+    ? "its build stopped on an environment failure in the cloud, then on the Mac"
+    : "its build stopped on an environment failure on the Mac";
+}
+
+// Whether a status is the Stuck comment stuckComment writes: a `stuck` status whose reason starts
+// `environment:` or that lists what to install. It ends the environment run (it isn't `environment`),
+// and when it is still the last status, the owner relabelled the spec after installing on the Mac.
+const stuckOnEnvironment = (s) => s?.status === "stuck" && (s.reason.startsWith("environment:") || s.install);
+
+// Where a spec builds tonight (or now): environment is parseBuildEnvironment's output,
+// macOnlyInScope the orchestrator's judgement that a Mac only command applies to the
+// spec's Touches. The rules, first match wins:
+//   stuck:       its last status is an environment failure on the Mac (stuckReason): host
+//                null, it isn't built again; the orchestrator labels it spec:stuck with
+//                stuckComment's comment;
+//   builds:      the project's Builds line says `mac`;
+//   environment: the spec's last status is `environment` from the cloud (no `host` reads cloud),
+//                or the Stuck comment of a spec stuck on the environment (relabelled once the
+//                owner installed what it lists on the Mac: it rebuilds there);
+//   mac-only:    a Mac only check is in scope;
+//   default:     the cloud.
+// Returns {host: "cloud"|"mac"|null, rule, reason}; read `rule`, not the reason's words.
+export function chooseHost(issue, environment = ENVIRONMENT_DEFAULTS, { macOnlyInScope = false } = {}) {
+  const stuck = stuckReason(issue);
+  if (stuck) return { host: null, rule: "stuck", reason: stuck };
+  if (environment?.builds === "mac") return { host: "mac", rule: "builds", reason: "Builds is `mac`" };
+  const last = outcomes(issue).at(-1);
+  if (last?.status === "environment" && last.host === "cloud") {
+    return { host: "mac", rule: "environment", reason: "its last cloud build stopped on an environment failure" };
+  }
+  if (stuckOnEnvironment(last)) {
+    return { host: "mac", rule: "environment", reason: "stuck on the environment; relabelled after installing on the Mac" };
+  }
+  if (macOnlyInScope) return { host: "mac", rule: "mac-only", reason: "a Mac only check is in scope" };
+  return { host: "cloud", rule: "default", reason: environment?.declared ? "Builds is `cloud`" : "no Build environment section" };
+}
+
+const FAILED_WHERE = { cloud: "in the cloud", mac: "on the Mac" };
+// Scrubbed, and safe inside a one-backtick code span.
+const quoted = (text) => scrub(text).replace(/`/g, "'");
+// A command, scrubbed as quoted() does but keeping its `--` (a `--version` stays one). scrub
+// breaks every `--` into `- -`, so the command's `--` are first swapped for a private-use
+// character (DASHES, never in a real command: any already there is dropped first), scrub runs
+// without seeing them, and each DASHES goes back to `--`. That is safe: the marker's serializer
+// escapes every `--`, and the Markdown line passes the command through breakCommentDelimiters.
+const DASHES = "\uE000";
+const quotedCommand = (text) => quoted(String(text).replaceAll(DASHES, "").replaceAll("--", DASHES)).replaceAll(DASHES, "--");
+// Breaks only what opens or closes an HTML comment (`<!--`, `-->`, `--!>`), keeping other `--`.
+const breakCommentDelimiters = (text) => text.replace(/<!--/g, "<!- -").replace(/--(?=!?>)/g, "- -");
+
+// The Stuck comment for a spec chooseHost finds stuck: a `stuck` status whose `install` lists
+// each command that failed in its environment failures (each at most once, its last failure),
+// and one line per command saying where it failed and its last output. The reasons and
+// outputs are untrusted: scrubbed (one line, tokens redacted; `--` broken, except inside a
+// command where only comment delimiters are), backticks replaced, and the marker built with
+// JSON.stringify, never pasted.
+export function stuckComment(issue) {
+  const reason = stuckReason(issue);
+  if (!reason) throw new Error(`#${issue?.number} is not stuck on the environment`);
+  const byCommand = new Map();
+  for (const s of environmentRun(issue)) {
+    // The comment's tool and command fields; an older comment has only its reason, "<tool>: <command> failed".
+    const m = s.command ? null : s.reason.match(/^([^:]*):\s*(.*)\s+failed$/s);
+    const command = quotedCommand(s.command || (m ? m[2] : s.reason)) || "(unknown command)";
+    const tool = quoted(s.command ? s.tool : m ? m[1] : "") || "unknown";
+    byCommand.delete(command);
+    byCommand.set(command, { host: s.host, tool, command, output: quoted(s.output) || "(no output)" });
+  }
+  const install = [...byCommand.values()];
+  const json = { status: "stuck", host: "mac", pr: null, reason: `environment: ${reason}`, install };
+  const marker = JSON.stringify(json).replace(/--/g, "-\\u002d");
+  return `<!-- night-shift ${marker} -->\n` +
+    `night-shift: stuck on the environment: ${reason}, so it isn't built again. ` +
+    "Install on the Mac what these commands need (or fix their lines in `shipping.md`'s Build environment), then relabel it `spec:ready`: it rebuilds on the Mac.\n\n" +
+    install.map((f) => `- \`${breakCommentDelimiters(f.command)}\` failed ${FAILED_WHERE[f.host]}. Last output: ${f.output}`).join("\n") + "\n";
+}
+
 // --- Mac builds
 
 // The statuses that end a build's work on an issue (no-feedback: an adjust that found none).
@@ -472,6 +596,21 @@ function main(argv) {
     }
     case "builds":
       return print(dayBuilds(JSON.parse(stdin()), today));
+    case "host": {
+      const environment = parseBuildEnvironment(opts.shipping ? readFileSync(opts.shipping, "utf8") : "");
+      const macOnly = new Set(String(opts["mac-only"] ?? "").split(/[\s,]+/).filter(Boolean).map(specNumber));
+      const specs = JSON.parse(stdin() || "[]").map((spec) => ({
+        number: spec.number,
+        ...chooseHost(spec, environment, { macOnlyInScope: macOnly.has(Number(spec.number)) }),
+      }));
+      return print({ builds: environment.builds, declared: environment.declared, warnings: environment.warnings, specs });
+    }
+    case "stuck-comment": {
+      const n = specNumber(opts.spec ?? "");
+      const spec = JSON.parse(stdin() || "[]").find((x) => Number(x.number) === n);
+      if (!spec) throw new Error(`#${n} is not in specs.json`);
+      return process.stdout.write(stuckComment(spec));
+    }
     case "exclusion":
       return print(exclusion(JSON.parse(stdin()), opts.side, { since: opts.since ?? localMorning() }));
     case "declined": {
@@ -486,7 +625,7 @@ function main(argv) {
         process.exit(1);
       });
     default:
-      throw new Error("usage: day-shift.mjs thresholds|environment|classify|builds|exclusion|declined|mac-builds …");
+      throw new Error("usage: day-shift.mjs thresholds|environment|host|stuck-comment|classify|builds|exclusion|declined|mac-builds …");
   }
 }
 

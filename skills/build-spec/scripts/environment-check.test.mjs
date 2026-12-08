@@ -147,7 +147,7 @@ const failed = { result: "failed", failed: { tool: "node", command: "node --vers
 test("environmentComment: the status marker, built by a serializer, then one sentence", () => {
   const text = environmentComment(failed, { host: "mac" });
   const json = JSON.parse(MARKER.exec(text)[1]);
-  assert.deepEqual(json, { status: "environment", mode: "build", host: "mac", pr: null, reason: "node: node --version failed", output: "node: command not found", decisions: 0, rounds: 0 });
+  assert.deepEqual(json, { status: "environment", mode: "build", host: "mac", pr: null, reason: "node: node --version failed", tool: "node", command: "node --version", output: "node: command not found", decisions: 0, rounds: 0 });
   const sentence = text.split("\n")[1];
   assert.match(sentence, /^night-shift: environment failure: /);
   assert.ok(sentence.includes("`node --version`"));
@@ -160,6 +160,7 @@ test("environmentComment: no `--` anywhere inside the marker, and the JSON still
   assert.ok(!inner.slice(4, -3).includes("--"), inner);
   const json = JSON.parse(MARKER.exec(text)[1]);
   assert.equal(json.reason, "x: x --check --> y failed");
+  assert.equal(json.command, "x --check --> y");
   assert.equal(json.host, "cloud");
 });
 
@@ -186,6 +187,14 @@ test("environmentComment: the mode, build by default, adjust with --adjust; the 
   assert.throws(() => environmentComment(failed, { mode: "rebuild" }), /mode/);
   assert.throws(() => environmentComment(failed, { mode: "adjust" }), /adjust/);
   assert.throws(() => environmentComment(failed, { mode: "resume", adjust: 41 }), /adjust/);
+});
+
+test("environmentComment: a build's next step depends on its host (F3)", () => {
+  const sentence = (host) => environmentComment(failed, { host }).split("\n")[1];
+  assert.match(sentence("cloud"), /back to `spec:ready` and rebuilds on the Mac next\.$/);
+  assert.match(sentence(undefined), /rebuilds on the Mac next/);
+  assert.match(sentence("mac"), /back to `spec:ready`, and the next evening labels it `spec:stuck` with what to install on the Mac\.$/);
+  assert.doesNotMatch(sentence("mac"), /rebuilds/);
 });
 
 test("environmentComment refuses a result that didn't fail", () => {
