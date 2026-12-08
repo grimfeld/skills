@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The Mac runner: builds a shift's Mac queue on the owner's Mac (spec #307).
 //
-//   start --repo <owner/name> --shift night|day [--remote <url>] [--no-run] < builds.json
+//   start --repo <owner/name> --shift night|day|shift [--remote <url>] [--no-run] < builds.json
 //     Queues the builds (one record each) and returns at once. Prints {dir, records:
 //     [<path>...], ids: [<id>...], runner}. With --no-run the records are "held": no runner
 //     builds them until `launch` releases them (runner null), so the caller can post its
@@ -176,7 +176,7 @@ function createFile(file, text) {
 const stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
 export function queueBuilds(repo, shift, builds, { env = process.env, now = new Date(), hold = false } = {}) {
-  if (shift !== "night" && shift !== "day") throw new Error(`--shift must be night or day, not ${shift}`);
+  if (!["night", "day", "shift"].includes(shift)) throw new Error(`--shift must be night, day or shift, not ${shift}`);
   const dirs = shipDirs(repo, env);
   const normal = normalizeBuilds(builds);
   privateDir(dirs.builds, dirs.home);

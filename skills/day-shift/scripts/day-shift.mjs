@@ -54,7 +54,8 @@
 //     default: today's evening run has dispatched; a run that slipped past midnight
 //     belongs to last night). side night: blocked by a spec:building
 //     spec whose latest dispatch is a day one. A dispatch comment with no `shift`
-//     counts as night. A spec:stuck spec never blocks. A spec:ready spec whose
+//     counts as night. A build the always-on shift dispatched ("shift":"shift") blocks both
+//     sides, reason "the shift is building". A spec:stuck spec never blocks. A spec:ready spec whose
 //     latest dispatch is the other shift's Mac dispatch, with no status after it,
 //     blocks too: it is still queued on the Mac runner.
 //
@@ -90,6 +91,9 @@ export const DEFAULTS = Object.freeze({ lines: 200, behaviours: 1, builders: 2 }
 const PENDING_DISPATCH_MS = 60 * 60 * 1000;
 const MORNING_HOUR = 6;
 const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// Who dispatched a build: night-shift, day-shift, or the always-on shift (/ship:shift, "shift").
+// A comment with no shift, or another value, is a night one.
+const SHIFTS = new Set(["night", "day", "shift"]);
 
 const clean = (line) => line.replace(/\*\*/g, "").replace(/^\s*[-*]\s*/, "").trim();
 
@@ -226,7 +230,7 @@ function statuses(issue) {
     try { json = JSON.parse(m[1]); } catch { continue; }
     const record = typeof json.record?.id === "string" ? json.record.id : null;
     out.push({
-      status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at,
+      status: json.status, shift: SHIFTS.has(json.shift) ? json.shift : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at,
       // An environment status's reason and output: untrusted text (a command and its log line), to scrub before showing.
       // tool and command: its failing check, as fields; "" in comments written before environment-check.mjs wrote them.
       reason: typeof json.reason === "string" ? json.reason : "", output: typeof json.output === "string" ? json.output : "",
@@ -498,11 +502,17 @@ export function exclusion(specs, side, { since } = {}) {
   const mac = [];
   const records = [];
   const dispatchedToday = [];
+  let byOther = false;
   for (const spec of specs) {
     const last = latestDispatch(spec);
     const labels = labelsOf(spec);
-    if (labels.includes("spec:building") && last?.shift === other) building.push(spec.number);
-    else if (labels.includes("spec:ready") && queuedOnMac(spec)?.shift === other) {
+    // The always-on shift's builds block both: it builds on the same account.
+    const blocks = (shift) => {
+      if (shift === other) byOther = true;
+      return shift === other || shift === "shift";
+    };
+    if (labels.includes("spec:building") && blocks(last?.shift)) building.push(spec.number);
+    else if (labels.includes("spec:ready") && blocks(queuedOnMac(spec)?.shift)) {
       building.push(spec.number);
       mac.push(spec.number);
       const id = queuedOnMac(spec).record;
@@ -513,7 +523,7 @@ export function exclusion(specs, side, { since } = {}) {
     }
   }
   if (building.length) {
-    return { blocked: true, reason: `${other} shift is building`, specs: building, mac, records };
+    return { blocked: true, reason: byOther ? `${other} shift is building` : "the shift is building", specs: building, mac, records };
   }
   if (dispatchedToday.length) {
     return { blocked: true, reason: "tonight's evening run has dispatched", specs: dispatchedToday, mac: [], records: [] };

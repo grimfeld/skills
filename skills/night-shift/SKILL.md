@@ -27,9 +27,9 @@ Before anything else, evening or morning, check whether the shift manages this r
 
 ### 0. Day builds
 
-The day shift (`/ship:day-shift`) builds on the same builder pool, and the two never run at once. Before anything else, list the `spec:building` issues and read each one's latest dispatch comment (a `night-shift` comment with `"status":"dispatched"`). One with `"shift":"day"` is a day build; a dispatch comment without a `shift` field is a night one.
+The day shift (`/ship:day-shift`) builds on the same builder pool, and the two never run at once. Before anything else, list the `spec:building` issues and read each one's latest dispatch comment (a `night-shift` comment with `"status":"dispatched"`). One with `"shift":"day"` is a day build; one with `"shift":"shift"` is the always-on shift's (`/ship:shift`), and blocks tonight the same way; a dispatch comment without a `shift` field is a night one.
 
-A day build queued on the Mac counts too: a `spec:ready` spec whose latest `night-shift` comment is a day dispatch with `"host":"mac"` (the Mac runner hasn't started it yet). While any day build is `spec:building` or queued on the Mac, dispatch nothing tonight: name those specs, tell the user to wait for them to finish or stop their sessions, and to stop the day loop (the session running `/loop /ship:day-shift`), then run `/ship:night-shift` again. Check again just before step 4, and stop the same way if a day build started meanwhile.
+A day build queued on the Mac counts too: a `spec:ready` spec whose latest `night-shift` comment is a day dispatch with `"host":"mac"` (the Mac runner hasn't started it yet). While any day build or shift build is `spec:building` or queued on the Mac, dispatch nothing tonight: name those specs, tell the user to wait for them to finish or stop their sessions, and to stop the day loop (the session running `/loop /ship:day-shift`), then run `/ship:night-shift` again. Check again just before step 4, and stop the same way if a day build started meanwhile.
 
 ### 1. Tonight's specs
 
