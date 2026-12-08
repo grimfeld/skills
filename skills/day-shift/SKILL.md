@@ -45,7 +45,7 @@ For each of its builds, read the spec's labels and its latest `night-shift` stat
 
 - **`spec:in-review` (ready), not reported yet:** one terminal message, then one `PushNotification`, "#<pr> ready: <spec title>". The message carries:
   - the PR link
-  - the verdict line, the risks and the decisions to check, from the PR body's `/ship:pr-review` and `build:decisions` sections, as the morning page's Ready card shows them
+  - the verdict line, the risks and the decisions to check, from the PR body's `/ship:pr-review` and `build:decisions` sections, as the morning page's Ready card shows them (numbered `D<n>` decisions with their alternatives, and older unnumbered lines as plain lines, read with `select-feedback.mjs decisions`)
   - a cost line worded as on the morning page ("≈ $4.20 at API prices · 310k out · 1.2M in · 48M cache read"): write `[{"spec": <n>, "session": "<its session>", "tokens": <the status comment's tokens, or null>}]` to `.scratch/day-shift/tokens.json` and run `node ${CLAUDE_PLUGIN_ROOT}/skills/night-shift/scripts/token-usage.mjs price < .scratch/day-shift/tokens.json`. A spec with no tokens yet reads "cost not reported".
   - `/ship:land #<pr>`, to run once they've tried it
 
