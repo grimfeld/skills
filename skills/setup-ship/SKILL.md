@@ -149,6 +149,8 @@ Work in a branch, through a worktree if the project's docs say so.
 
    `git merge-file -p <theirs> <base> <ours>` gives the upgraded file with the project's edits carried over. The project's edits are the hunks of `diff <base> <ours>`; list them in step 3. A conflict in the merge is one of them clashing with the template: show both sides and let the user pick. A dropped edit is left out of the result. The files written below are these merged results, not plain renders.
 
+   A `Crucial decisions also:` line in `shipping.md`'s Spec labels section is always one of the project's edits (no template has it): list it in step 3 as kept, and keep it word for word.
+
    An edit to a part the newer template removes (a job, a section) clashes with nothing in it and has nothing left to apply to: list it in step 3 as dropped, with why.
 
 1. **Values.** Write the values from steps 1 and 2 to a JSON file outside the repository (the scratchpad), one key per placeholder, named without its underscores:
