@@ -1139,8 +1139,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return [button, envLine(target, skill, running || waiting), act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null];
   }
 
-  // Land asks first, in place: "Land 2 PRs: #4, #7?" with Confirm and Cancel, listing the PRs in that
-  // project's Approved stage. Projects whose Land is waiting on that answer:
+  // Land asks first, in place: "Land 2 PRs: #4, #7?" with Confirm and Cancel, listing the PRs
+  // landFor names (the project's Approved stage, and its Blocked PRs carrying ship). Projects whose Land is waiting on that answer:
   const confirming = new Map(); // project -> when it opened (performance.now()): Confirm ignores keys until SETTLE after
   let focusNext = null; // a data-key to focus after the next paint (Cancel hands focus back to Land)
 
@@ -1148,7 +1148,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // environment. Land starts /ship:land in a Claude cloud session on the repo (board.mjs's landFor,
   // through skillAction, as a row's Continue does), and once started links the session in its
   // place. Hidden without Claude Code Remote's session tools; off until ship.yml is version 3 or later
-  // and while the project's Approved stage is empty. pipe: the project's pipeline (pipelineOf), or null.
+  // and while no PR of the project carries ship (landFor). pipe: the project's pipeline (pipelineOf), or null.
   function renderLand(full, pipe) {
     if (!sessionsOn()) return [];
     const target = landTarget(full);
@@ -1157,9 +1157,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     // A started session keeps its link, and Land stays usable for the next batch.
     const done = act?.status === "done" ? [openSession(`session:${full}`, act.url, "small land"), el("p", { class: "land-msg act-done", text: act.text })] : [];
     const gate = gateOf(full, null);
-    const land = gate.ok ? landFor(pipe?.prs.approved, loads.get(full)?.ship?.version) : null;
+    const land = gate.ok ? landFor(pipe?.prs, loads.get(full)?.ship?.version) : null;
     let off = gate.ok ? null : gate.note;
-    if (land?.off === "no-ship") off = ["No PR here is in Approved: approve one first."];
+    if (land?.off === "no-ship") off = ["No PR here carries ship: approve one first."];
     else if (land?.off) off = [`Needs ship.yml version ${MIN_SHIP_VERSION} or later: run /ship:setup-ship to upgrade.`];
     const running = act?.status === "running";
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
@@ -1449,9 +1449,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     if (r?.risks == null) return null;
     return r.risks ? el("span", { class: "fact-warn", text: plural(r.risks, "risk") }) : el("span", { text: "no risks" });
   };
-  // A PR's review facts (board.mjs's prFacts): its riskFact, the PR it lands after when stacked, and its
-  // review's Full report (claude.ai only) and Preview links, all from trusted parsing (trustedReview, landsAfter). A Review row's under move-, a PR stage
-  // item's under stage- data-keys. A spec item has none.
+  // A PR's review facts (board.mjs's prFacts): its riskFact, the PR it lands after when stacked, and
+  // its review's Full report (claude.ai only) and Preview links, all from trusted parsing
+  // (trustedReview, landsAfter). A Review row's under move-, a PR stage item's under stage- data-keys.
+  // A spec item has none.
   function reviewFacts(item, prefix) {
     const r = item.review;
     const id = `${item.project}#${item.number}`;

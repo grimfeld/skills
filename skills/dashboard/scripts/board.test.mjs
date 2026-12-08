@@ -1,7 +1,7 @@
 // node --test skills/dashboard/scripts/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, LANDED_WINDOW, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
+import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW - h * 3600e3).toISOString();
@@ -59,8 +59,10 @@ test("mergeProjects keeps each repo once, ignoring case, in first-seen order and
   assert.deepEqual(mergeProjects(undefined, ["a/b"]), ["a/b"]);
 });
 
-test("Landed covers the last 7 days", () => {
-  assert.equal(LANDED_WINDOW, 7 * 24 * 3600e3);
+test("Landed holds specs closed within the last 7 days, not older ones", () => {
+  const closed = (number, updated) => issue(number, ["spec:building"], { state: "closed", updated });
+  const landed = pipeline("acme/app", [closed(1, hoursAgo(7 * 24 - 1)), closed(2, hoursAgo(7 * 24 + 1))], [], {}, NOW).specs.landed;
+  assert.deepEqual(landed.map((i) => i.number), [1]);
 });
 
 // The GitHub connector's answer for a path that isn't there, as observed.
@@ -407,7 +409,7 @@ const linked = (number, body, head, extra = {}, headRepo = "acme/app") => ({ ...
 // A building spec's PR, as its stage item's "→ PR #n" note names it (specPr).
 const specPrOf = (prs) => {
   const notes = pipeline("acme/app", [{ ...issue(7, ["spec:building"]), body: spec("None") }], prs, {}, NOW).specs.building[0].notes;
-  return Number(notes.find((n) => n.text.startsWith("→ PR #"))?.text.slice(6) ?? NaN) || null;
+  return Number(notes.map((n) => n.text.match(/^→ PR #(\d+)$/)?.[1]).find(Boolean)) || null;
 };
 
 test("a spec's PR is found by a closing keyword or its spec/<n>- branch", () => {
@@ -468,8 +470,9 @@ test("actions are enabled from ship.yml version 3 on, never for 1, 2, missing or
   assert.deepEqual([1, 2, 3, 4, null, 3.5].map(actionsEnabled), [false, false, true, true, false, false]);
 });
 
-// Land's PRs are the Approved stage's (pipeline's prs.approved), so its question always matches the panel.
-const approvedOf = (prs) => pipeline("acme/app", [issue(1, ["spec:ready"])], prs, {}, NOW).prs.approved;
+// Land's PRs are the Approved stage's plus the Blocked stage's PRs carrying ship (pipeline's prs), so its
+// question matches what /ship:land lands: it resolves conflicts and merge-caused red checks itself.
+const stagesOf = (prs, checks = {}) => pipeline("acme/app", [issue(1, ["spec:ready"])], prs, checks, NOW).prs;
 
 test("Land maps to /ship:land with the Approved stage's PRs, in number order", () => {
   const prs = [
@@ -478,23 +481,38 @@ test("Land maps to /ship:land with the Approved stage's PRs, in number order", (
     { ...pr(5, ["pr-reviewed"]), body: REVIEW },
     pr(6, ["ship"], { state: "closed", merged: true, merged_at: hoursAgo(5) }),
   ];
-  assert.deepEqual(landFor(approvedOf(prs), 3), { label: "Land", command: "/ship:land", prs: [3, 7] });
+  assert.deepEqual(landFor(stagesOf(prs), 3), { label: "Land", command: "/ship:land", prs: [3, 7] });
   assert.deepEqual(LAND, { label: "Land", command: "/ship:land" });
 });
 
-test("Land: a draft or a fork's PR carrying ship is in neither the Approved stage nor Land's question", () => {
-  const prs = [pr(7, ["pr-reviewed", "ship"]), pr(4, ["ship"], { draft: true }), { ...pr(8, ["pr-reviewed", "ship"]), head: ref("x", "mallory/app") }];
-  const approved = approvedOf(prs);
-  assert.deepEqual(approved.map((i) => i.number), [7]);
-  assert.deepEqual(landFor(approved, 3).prs, [7]);
-  assert.deepEqual(landFor(approvedOf([pr(4, ["ship"], { draft: true })]), 3), { off: "no-ship" }, "only a draft carries ship");
+test("Land includes a ship PR that is Blocked (conflict or failing check), with the Approved ones in number order", () => {
+  const prs = [pr(9, ["ship"]), pr(4, ["ship"]), pr(6, ["ship"]), pr(5, ["pr-reviewed"])];
+  const checks = { 4: { check_runs: [], statuses: [], mergeable_state: "dirty" }, 6: { check_runs: [failingRun("test")], statuses: [] } };
+  const stages = stagesOf(prs, checks);
+  assert.deepEqual(stages.blocked.map((i) => i.number).sort(), [4, 6], "both are in Blocked, not Approved");
+  assert.deepEqual(landFor(stages, 3).prs, [4, 6, 9]);
 });
 
-test("Land is off below version 3, and when the Approved stage is empty", () => {
-  const approved = approvedOf([pr(7, ["pr-reviewed", "ship"])]);
+test("Land is not off when the only ship PR is Blocked; a Blocked PR without ship is left out", () => {
+  const dirty = { check_runs: [], statuses: [], mergeable_state: "dirty" };
+  assert.deepEqual(landFor(stagesOf([pr(4, ["ship"])], { 4: dirty }), 3), { ...LAND, prs: [4] });
+  const stages = stagesOf([pr(4, ["pr-reviewed"]), pr(6, ["ship"])], { 4: dirty });
+  assert.deepEqual(stages.blocked.map((i) => i.number), [4]);
+  assert.deepEqual(landFor(stages, 3).prs, [6]);
+  assert.deepEqual(landFor(stagesOf([pr(4, ["pr-reviewed"])], { 4: dirty }), 3), { off: "no-ship" });
+});
+
+test("Land: a draft or a fork's PR carrying ship is in no stage, so not in Land's question", () => {
+  const prs = [pr(7, ["pr-reviewed", "ship"]), pr(4, ["ship"], { draft: true }), { ...pr(8, ["pr-reviewed", "ship"]), head: ref("x", "mallory/app") }];
+  assert.deepEqual(landFor(stagesOf(prs), 3).prs, [7]);
+  assert.deepEqual(landFor(stagesOf([pr(4, ["ship"], { draft: true })]), 3), { off: "no-ship" }, "only a draft carries ship");
+});
+
+test("Land is off below version 3, and when no PR carries ship", () => {
+  const approved = stagesOf([pr(7, ["pr-reviewed", "ship"])]);
   for (const version of [1, 2, null]) assert.deepEqual(landFor(approved, version), { off: "version" }, String(version));
-  assert.deepEqual(landFor(approvedOf([{ ...pr(5, ["pr-reviewed"]), body: REVIEW }]), 3), { off: "no-ship" });
-  assert.deepEqual(landFor([], 4), { off: "no-ship" });
+  assert.deepEqual(landFor(stagesOf([{ ...pr(5, ["pr-reviewed"]), body: REVIEW }]), 3), { off: "no-ship" });
+  assert.deepEqual(landFor({ approved: [], blocked: [] }, 4), { off: "no-ship" });
   assert.deepEqual(landFor(undefined, 3), { off: "no-ship" });
 });
 

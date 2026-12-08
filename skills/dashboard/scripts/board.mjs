@@ -884,14 +884,17 @@ export const MIN_SHIP_VERSION = 3;
 export const actionsEnabled = (version) => Number.isInteger(version) && version >= MIN_SHIP_VERSION;
 
 // Land: a project row's button starts a Claude cloud session on the repo running /ship:land, which
-// lands every PR carrying `ship` (no arguments: it adds `ship` to none). approved: the project's
-// Approved stage (pipeline's prs.approved: own-repo, open, ready PRs carrying ship, none blocked), so
-// Land names what the panel shows; version: shipYml's. → { label, command, prs (their numbers, in
-// order) }, or { off: "version" } below MIN_SHIP_VERSION, or { off: "no-ship" } when the stage is empty.
+// lands every PR carrying `ship` (no arguments: it adds `ship` to none), resolving conflicts and
+// merge-caused red checks itself. stages: the project's pipeline prs; Land's PRs are the Approved stage's
+// plus the Blocked stage's that carry ship (action "unapprove": PR_STAGE puts Blocked first, so a ship
+// PR that conflicts or fails is there). Drafts and forks are in no stage, so out. version: shipYml's.
+// → { label, command, prs (their numbers, in order) }, or { off: "version" } below MIN_SHIP_VERSION,
+// or { off: "no-ship" } when no such PR exists.
 export const LAND = { label: "Land", command: "/ship:land" };
-export function landFor(approved, version) {
+export function landFor(stages, version) {
   if (!actionsEnabled(version)) return { off: "version" };
-  const prs = (approved ?? []).map((i) => i.number).sort((a, b) => a - b);
+  const items = [...(stages?.approved ?? []), ...(stages?.blocked ?? []).filter((i) => i.action === "unapprove")];
+  const prs = items.map((i) => i.number).sort((a, b) => a - b);
   return prs.length ? { ...LAND, prs } : { off: "no-ship" };
 }
 

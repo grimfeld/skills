@@ -66,13 +66,13 @@ test("the page writes only through callWrite (issue_write's update with labels) 
     "callTool only in readOnce, callWrite, discovery and startSession");
   const reads = [...page.matchAll(/readOnce\("(\w+)"/g)].map((m) => m[1]);
   assert.ok(!reads.some((t) => ["issue_write", "create_session"].includes(t)), "no write through readOnce");
-  // create_session, explicitly: one call site, its inputs fixed to the card's command, title, repo and the chosen environment.
+  // create_session, explicitly: one call site, its inputs fixed to the row's command, title, repo and the chosen environment.
   const sessions = [...page.matchAll(/callTool\(REMOTE, "create_session", \{([^]*?)\n\s*\}, /g)].map((m) => m[1]);
   assert.equal(sessions.length, 1, "one create_session call site");
   const input = Object.fromEntries(sessions[0].split(/,\n/).map((kv) => kv.trim()).filter(Boolean).map((kv) => [kv.slice(0, kv.indexOf(":")), kv.slice(kv.indexOf(":") + 1).trim().replace(/,$/, "")]));
   assert.deepEqual(Object.keys(input), ["prompt", "title", "source_url", "environment_id"]);
   assert.equal(input.prompt, "skill.command");
-  // The title is built from trusted parts only: the card's title is anyone's text on GitHub.
+  // The title is built from trusted parts only: the row's title is anyone's text on GitHub.
   assert.equal(input.title, "`${skill.command} · ${target.project}`");
   assert.equal(input.source_url, "`https://github.com/${target.project}`");
   assert.equal(input.environment_id, "env.environment_id");
@@ -81,14 +81,14 @@ test("the page writes only through callWrite (issue_write's update with labels) 
   assert.deepEqual(writes.map(([tool, method]) => `${tool} ${method}`), ['"issue_write", update']);
   const issue = writes[0][2];
   assert.deepEqual(issue.split(",").map((k) => k.split(":")[0].trim()).filter(Boolean), ["owner", "repo", "issue_number", "labels"]);
-  // No workflow runs: Land is a session start, through skillAction's one startSession, like a card's skill button.
+  // No workflow runs: Land is a session start, through skillAction's one startSession, like a row's Continue or Start.
   assert.doesNotMatch(page, /actions_run_trigger|actions_list|run_workflow/);
   const starts = [...page.matchAll(/(?<!function )startSession\(([^)]*)\)/g)].map((m) => m[1]);
   assert.deepEqual(starts, ["target, skill, env"], "one startSession call, from skillAction");
   const land = page.match(/function renderLand\([^]*?\n  \}\n/)?.[0];
   assert.ok(land, "renderLand is found");
   assert.match(land, /skillAction\(target, land\)/, "Confirm starts the session landFor maps");
-  assert.match(land, /landFor\(pipe\?\.prs\.approved,/, "Land's PRs are the Approved stage's");
+  assert.match(land, /landFor\(pipe\?\.prs,/, "Land's PRs come from the pipeline's PR stages (Approved, and Blocked carrying ship)");
   assert.match(land, /if \(!sessionsOn\(\)\) return \[\];/, "hidden without Claude Code Remote's session tools");
   assert.doesNotMatch(land, /callTool|callWrite/);
   assert.match(page, /const landTarget = \(full\) => \(\{ project: full,/, "Land's session is on the project's own repo");
