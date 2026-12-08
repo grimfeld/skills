@@ -177,6 +177,15 @@ Run exactly the local checks `docs/agents/shipping.md` lists, at the scope it st
 Push, then wait for CI on the PR as Waiting (above) says, including its 30-minute rule. The `ship` status stays pending until a person reviews the PR. That's expected, so never try to make it pass.
 
 **Capture screens,** once CI is green, for a spec whose UI states section is anything but "No UI" (a spec without the section has none). It runs before step 4's review, so the review's Screens show what the PR looks like. This is the one place ship starts an app; `pr-review` never does.
+- **A desktop app gets none:** when `shipping.md`'s Build environment says **Builds:** `mac`, or the repo is a Tauri app (a `src-tauri/` folder or a `tauri.conf.json`), capture nothing and note "no screenshots: desktop app (<Mac builds | Tauri>)".
+- **A capture never blocks:** when any item below fails, stop capturing, add exactly one Environment notes line naming the cause, publish nothing, and go on to step 4 as usual. It never makes the spec stuck, and it is never fixed in a fix round. With no shots the review's Screens heading is left out, unless the project's own Screens command shows something. The lines:
+  - "no screenshots: no preview and no Serve line"
+  - "no screenshots: the app didn't answer at <url> within 3 minutes"
+  - "no screenshots: Playwright missing (<its error, one line>)"
+  - "no screenshots: step <k> couldn't be driven (<why, one line>)", including a step done outside the browser, such as a terminal command
+  - "no screenshots: publishing to ship-media failed (<its `ship-media:` line>)"
+  - On a re-capture (an adjust) that fails after an earlier one published, add to the line "; the Screens still show the earlier capture".
+
 1. **The steps:** write Try it's numbered steps now, as step 6's "The steps" says, to `/tmp/build-spec-<n>/try-it-steps.md`. Step 6 uses these same steps.
 2. **Reach the app:** the PR's preview URL, found as step 6's "The preview URL" says. Without one, the **Serve** line of `shipping.md`'s `## Try it` section (`` `<command>` at `<url>` ``): start the command in the background from the spec branch's checkout, and wait until the URL answers any HTTP response, at most 3 minutes, as Waiting says (a background or Monitor loop, never a foreground `sleep`). Stop the app you started (its whole process group) when the capture ends, whatever the outcome.
 3. **Drive it:** write a Playwright script to `/tmp/build-spec-<n>/capture/capture.mjs` that opens the URL in Chromium at a 1280×800 viewport, does each step in turn, and saves a viewport screenshot after each one, `step-<k>.png`. Run it with the project's Playwright (`playwright` or `@playwright/test` resolved from the repo), else the one installed on the machine (a cloud session has one, with its Chrome for Testing browser: launch it with no options), else `npx playwright` installed into `/tmp/build-spec-<n>/capture/`. Never add Playwright to the project or change its lockfile.
