@@ -1676,3 +1676,69 @@ test("joinPipelines: every project's items, each stage in waiting order (Landed 
   assert.deepEqual(j.specs.landed.map((i) => `${i.project}#${i.number}`), ["acme/web#8", "acme/app#2"]);
   assert.deepEqual(joinPipelines([]), { designs: [], specs: { draft: [], stuck: [], ready: [], building: [], inReview: [], landed: [] }, prs: { toReview: [], approved: [], adjusting: [], blocked: [] } });
 });
+
+// ---- Repo filter (#301, ticket #371): the header's pills show one repo, or all.
+
+import { filterRepo, pickedRepo } from "./board.mjs";
+
+const REPOS = ["acme/app", "Acme/Web"];
+
+test("pickedRepo: the listed repo the stored choice names (any case, the list's spelling), else null", () => {
+  assert.equal(pickedRepo("acme/web", REPOS), "Acme/Web");
+  assert.equal(pickedRepo("acme/app", REPOS), "acme/app");
+  for (const stale of [null, undefined, "", "acme/gone", 7, { repo: "acme/app" }, "acme/app/x"]) assert.equal(pickedRepo(stale, REPOS), null, String(stale));
+  assert.equal(pickedRepo("acme/app", []), null);
+});
+
+test("filterRepo: the picked repo alone; nothing picked, or a repo no longer listed, shows them all", () => {
+  assert.deepEqual(filterRepo("ACME/APP", REPOS), ["acme/app"]);
+  assert.deepEqual(filterRepo(null, REPOS), REPOS);
+  assert.deepEqual(filterRepo("acme/gone", REPOS), REPOS, "stale choice: All repos");
+  assert.deepEqual(filterRepo("acme/app", []), []);
+});
+
+// Two projects' rows and stages, built from the projects filterRepo keeps, as the page builds them.
+const twoRepos = {
+  "acme/app": { issues: [issue(1, ["spec:draft"]), issue(2, ["spec:ready"])], prs: [reviewPr(37, ["pr-reviewed"])] },
+  "Acme/Web": { issues: [issue(5, ["spec:draft"]), issue(6, ["spec:building"])], prs: [{ ...reviewPr(40, ["pr-reviewed", "ship"]), head: ref("spec/6-x", "Acme/Web") }] },
+};
+const viewOf = (selected) => {
+  const shown = filterRepo(selected, Object.keys(twoRepos));
+  const groups = groupMoves(shown.flatMap((p) => yourMove(p, twoRepos[p].issues, twoRepos[p].prs, {}, {}, NOW)));
+  const pipe = joinPipelines(shown.map((p) => pipeline(p, twoRepos[p].issues, twoRepos[p].prs, {}, NOW)));
+  const projectsIn = new Set([...groups.flatMap((g) => g.rows), ...pipe.designs, ...Object.values(pipe.specs).flat(), ...Object.values(pipe.prs).flat()].map((i) => i.project));
+  return { groups: groups.map((g) => [g.id, g.rows.map((r) => r.number)]), specs: stageOf(pipe, "specs"), prs: stageOf(pipe, "prs"),
+    building: shown.reduce((n, p) => n + buildingCount(twoRepos[p].issues), 0), projectsIn: [...projectsIn].sort() };
+};
+
+test("filterRepo: one repo picked, its groups, stages and building count only", () => {
+  assert.deepEqual(viewOf("acme/web"), {
+    groups: [["finish", [5]]],
+    specs: { draft: [5], stuck: [], ready: [], building: [6], inReview: [], landed: [] },
+    prs: { toReview: [], approved: [40], adjusting: [], blocked: [] },
+    building: 1, projectsIn: ["Acme/Web"],
+  });
+});
+
+test("filterRepo: All repos, or a stale choice, shows every repo's groups and stages", () => {
+  const all = viewOf(null);
+  assert.deepEqual(all.groups, [["review", [37]], ["finish", [1, 5]]]);
+  assert.deepEqual(all.specs.draft, [1, 5]);
+  assert.deepEqual(all.prs, { toReview: [37], approved: [40], adjusting: [], blocked: [] });
+  assert.deepEqual(all.projectsIn, ["Acme/Web", "acme/app"]);
+  assert.deepEqual(viewOf("acme/gone"), all);
+});
+
+// ---- What the bucket cards showed, back on Review rows and PR stage items (#371): a stacked PR's base.
+
+test("Review rows and PR stage items name the PR a stacked PR lands after", () => {
+  const prs = [reviewPr(37, ["pr-reviewed"], { head: "spec/7-a" }), { ...reviewPr(38, ["pr-reviewed"], { head: "spec/8-b" }), base: ref("spec/7-a") },
+    { ...reviewPr(39, ["pr-reviewed", "ship"], { head: "spec/9-c" }), base: ref("spec/8-b") }];
+  const rows = Object.fromEntries(yourMove("acme/app", [], prs, {}, {}, NOW).map((r) => [r.number, r.landsAfter]));
+  assert.deepEqual(rows, { 37: null, 38: 37 });
+  const p = pipeline("acme/app", [], prs, {}, NOW);
+  assert.deepEqual(p.prs.toReview.map((i) => [i.number, i.landsAfter]), [[37, null], [38, 37]]);
+  assert.deepEqual(p.prs.approved.map((i) => [i.number, i.landsAfter]), [[39, 38]]);
+  const closedBase = [{ ...prs[0], state: "closed" }, prs[1]];
+  assert.equal(yourMove("acme/app", [], closedBase, {}, {}, NOW)[0].landsAfter, null, "its base PR closed: nothing to land after");
+});

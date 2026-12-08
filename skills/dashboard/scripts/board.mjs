@@ -441,12 +441,13 @@ function decideRow(project, issue, { prs, comments, now, snapshot }) {
 
 // Review: a reviewed PR waiting for the owner's verdict. decisions: the status comment's count on the
 // spec its branch builds (prSpec), or null when there is none.
-function reviewRow(project, pr, { comments, now }) {
+function reviewRow(project, pr, { prs, comments, now }) {
+  const openPrs = prs.filter(isOpenPr);
   const spec = prSpec(project, pr);
   const decisions = spec == null ? null : statusComment(comments?.[spec])?.decisions ?? null;
   const what = decisions == null ? "Review, then approve" : `Review: ${plural(decisions, "decision")}, then approve`;
   const review = trustedReview(project, pr);
-  return { ...moveRow("review", "pr", project, pr, what, pr.updated_at, now), review, decisions, action: prAction(pr, review) };
+  return { ...moveRow("review", "pr", project, pr, what, pr.updated_at, now), review, decisions, action: prAction(pr, review), landsAfter: landsAfter(project, pr, openPrs) };
 }
 
 // Finish a spec: a draft. Its open question count (openQuestions), and the command its Continue starts
@@ -501,7 +502,7 @@ const MOVE_RULES = {
 // Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
 //   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null), and, only
 //     when the snapshot has a question for the spec, ask (decisionFor's, without its pr)
-//   review: review (trustedReview), decisions (a count or null), action (prAction)
+//   review: review (trustedReview), decisions (a count or null), action (prAction), landsAfter (the PR it is stacked on, or null)
 //   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
 //   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
 //   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
@@ -609,7 +610,8 @@ function blockedNote(pr, check) {
 //   { designs: [item], specs: { draft, stuck, ready, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
 //   issues, prs, checks, now: as yourMove takes them; snapshot: the shift's (validated here), or null
 // Each item: { project, number, title, url, since (its updated_at), notes: [{ text, url (a GitHub link, or null) }] },
-// PR items also action (prAction: "unapprove" on an approved PR) and review (trustedReview).
+// PR items also action (prAction: "unapprove" on an approved PR), review (trustedReview) and landsAfter
+// (the PR it is stacked on, or null).
 // Landed: specs closed in the last LANDED_WINDOW (closing updates a spec). A draft PR is never a PR
 // stage item, only its spec's note; a fork's PR is in no stage. Stages list what has waited longest
 // first, Landed the newest first.
@@ -629,13 +631,14 @@ export function pipeline(project, issues, prs, checks, now, snapshot = null) {
     if (stage) out.specs[stage].push({ ...item(issue, "issues"), notes: specNotes(project, issue, stage, allPrs, snap) });
     else if (labels.includes("design:ready")) out.designs.push({ ...item(issue, "issues"), notes: [] });
   }
-  for (const pr of allPrs) {
-    if (!isOpenPr(pr) || pr.draft || !isOwnPr(project, pr)) continue;
+  const openPrs = allPrs.filter(isOpenPr);
+  for (const pr of openPrs) {
+    if (pr.draft || !isOwnPr(project, pr)) continue;
     const check = checks?.[pr.number];
     const stage = PR_STAGE.find(([, when]) => when(project, pr, check))?.[0];
     if (!stage) continue;
     const review = trustedReview(project, pr);
-    out.prs[stage].push({ ...item(pr, "pull"), notes: stage === "blocked" ? [blockedNote(pr, check)] : [], action: prAction(pr, review), review });
+    out.prs[stage].push({ ...item(pr, "pull"), notes: stage === "blocked" ? [blockedNote(pr, check)] : [], action: prAction(pr, review), review, landsAfter: landsAfter(project, pr, openPrs) });
   }
   return sortStages(out);
 }
@@ -649,6 +652,22 @@ export function joinPipelines(list) {
     for (const id of Object.keys(out.prs)) out.prs[id].push(...p.prs[id]);
   }
   return sortStages(out);
+}
+
+// ---- Repo filter: the header's pills show every project, or one. The page builds its rows, stages
+// and counts from the projects filterRepo keeps, so one choice filters them all.
+
+// The listed project a stored choice names (any case), in the list's spelling, or null: nothing
+// chosen, or a repo no longer listed (the page then shows All repos).
+export function pickedRepo(selected, list) {
+  if (typeof selected !== "string" || !selected) return null;
+  return (list ?? []).find((p) => p.toLowerCase() === selected.toLowerCase()) ?? null;
+}
+
+// The projects to show: the picked one alone, else all of them.
+export function filterRepo(selected, list) {
+  const picked = pickedRepo(selected, list);
+  return picked ? [picked] : [...(list ?? [])];
 }
 
 // ---- The Shift panel: the always-on shift (#292) writes one snapshot per pass into the dashboard's
