@@ -54,6 +54,7 @@ Read only, except the required-checks sync on a current install (step 0), which 
 4. **CD.** Look for workflows triggered by `push` to the default branch, and for deployments on recent default-branch commits: `gh api repos/{owner}/{repo}/deployments?per_page=5`, plus Vercel, Netlify or Fly configs. Summarise what deploys and how. If nothing does, say so.
    - **Previews,** for the Try it section: deployments on recent PR head commits (`gh api 'repos/{owner}/{repo}/deployments?sha=<head sha>'` for the last few merged PRs, or a Vercel or Netlify bot comment on them), and a `vercel.json`, `netlify.toml` or `fly.toml` that deploys branches or PRs. Note where previews come from ("Vercel preview deployments on every PR"), or that there are none.
    - **Run a branch,** for the Try it section: the manifest's `dev` or `start` script (`package.json`, or the project's equivalent: a `Makefile` target, `bin/dev`, `docker compose up`). Propose a command with a `<branch>` placeholder that fetches the branch into its own worktree and runs it there, for example `git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && cd ../try-<branch> && npm install && npm run dev`. Nothing runnable (a library with no app): "none".
+   - **Serve,** for the Try it section: from the same dev script, propose `` `<command>` at `<url>` ``: the command that starts the app from the repo root, and the local URL it serves (from the script's flags or config, else the framework's default port), for example `` `npm run dev` at `http://localhost:5173` ``. Nothing runnable that serves a URL (a library, a CLI): "none".
 5. **Project docs.** Read `CLAUDE.md`, `AGENTS.md`, `docs/agents/*` and the ADRs about merging. Look for:
    - a merge rule, for example "always squash"
    - the local check commands
@@ -71,7 +72,7 @@ Done when you hold every item above.
 
 **Upgrade:** read every value back from the installed files instead of asking for it again:
 - from `ship.yml`: the default branch;
-- from `shipping.md`: the merge method (its "Merge method" line), required and local checks, CD summary, screens command, bookkeeping files, from version 4, the cloud environment (its "Cloud environment" line), from version 5, the Try it values (its "Previews" and "Run a branch" lines) and, from version 7, the Build environment values (its six lines);
+- from `shipping.md`: the merge method (its "Merge method" line), required and local checks, CD summary, screens command, bookkeeping files, from version 4, the cloud environment (its "Cloud environment" line), from version 5, the Try it values (its "Previews" and "Run a branch" lines), from version 7, the Build environment values (its six lines) and, from version 8, the Serve line;
 - for the installed version's *base* (step 4.0), the values its template fills, as its "Versions" rendering rules say: for versions 1 and 2, the mode and, in `command` mode, the cron, prefix, commit email, landing command and setup steps from `ship.yml`, and the landing mode, summary and details from `shipping.md`.
 
 Ask only for values the newer template adds that can't be derived from those (the "Versions" list says which). With none, skip the question round.
@@ -83,7 +84,7 @@ Otherwise, ask the user the open choices in one `AskUserQuestion` round, giving 
 - **Local checks:** the commands from step 1.5.
 - **Bookkeeping files:** the candidates from step 1.7, as globs. A conflict only in these files is mechanical to resolve.
 - **Cloud environment:** the one `/ship:night-shift` creates builder routines in, from step 1.8, or "none chosen". Recommend the one named like the repository.
-- **Try it:** where previews come from, and the command that runs a branch, from step 1.4's Previews and Run a branch findings. Each can be "none".
+- **Try it:** where previews come from, the command that runs a branch, and the Serve line, from step 1.4's Previews, Run a branch and Serve findings, each with your proposal. Write only what the user accepts. Each can be "none"; Serve is "none" when they decline it or there is no dev script.
 - **Build environment:** what a build needs, as `shipping.md`'s Build environment section explains: **Builds** (`cloud` or `mac`), **Mac builds at once** (a number), **Image** (a container image, or "none"), **Setup** commands that install the project's toolchains, **Check** commands that prove each one works, and **Mac only** local checks a cloud session can't run. Recommend `cloud` and 1. For Image, Setup, Check and Mac only, show step 1.10's proposal with its reasons, and ask which lines the user accepts; write only those, and "none" for a line they accept nothing of. Setup commands run again in every session, so recommend ones that skip what is already installed (`command -v <tool> >/dev/null || <install>`).
   - A proposed Mac only command is a desktop build, rarely already a local check: offer to add it to the local checks along with it.
   - Each Mac only command must be one of the local checks, character for character. Refuse any that isn't: name it, and ask again until the user makes it a local check or drops it from Mac only. Write nothing before then.
@@ -173,6 +174,7 @@ Work in a branch, through a worktree if the project's docs say so.
    - `CLOUD_ENVIRONMENT`: `` `env_…` (<environment name>) ``, or "none chosen".
    - `TRY_PREVIEWS`: where the project's CD makes previews, in a few words, or "none".
    - `TRY_RUN`: the command that runs a branch, in backticks, with a literal `<branch>` where the branch name goes, or "none".
+   - `TRY_SERVE`: `` `<command>` at `<url>` ``, each in backticks, or "none".
    - `BUILDS`: `` `cloud` `` or `` `mac` ``.
    - `MAC_BUILDS_AT_ONCE`: the number, as a string (`"1"`).
    - `BUILD_IMAGE`: the image, in backticks, or "none".
@@ -258,3 +260,6 @@ Each entry also gives what rendering that version needs beyond the current rules
   - Ask only for the six Build environment values (step 2), with step 1.10's proposal for each, and check Mac only as step 2 says. No new labels, ruleset changes or upgrade steps.
   - Files: the upgrade also adds the `SessionStart` hook to `.claude/settings.json` and commits `.claude/hooks/ship-cloud-setup.sh`, both as step 3's Files list says, in the upgrade's PR.
   - User to-do: cloud sessions now install the project's toolchains from the hook. If the cloud environment's setup script installs them too, remove those lines from it; the hook doesn't run in multi-repo sessions, where the builder's own check runs Setup instead.
+- **8:** `shipping.md`'s Try it gains **Serve** (`__TRY_SERVE__`): the command that starts the app locally and the URL it serves, for ship to open the app when there is no preview. Nothing reads it yet. `ship.yml` changes only its version line.
+  - Rendering: version 7's base renders with the current rules (`scripts/render.mjs`); it has no `__TRY_SERVE__`.
+  - Ask only for the Serve value (step 1.4's Serve finding), with your proposal. No new labels, ruleset changes, upgrade steps or user to-dos.

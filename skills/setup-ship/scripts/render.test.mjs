@@ -152,18 +152,70 @@ test("a values file without the version 7 values fails on shipping.md", () => {
   for (const key of V7) assert.match(out.stderr, new RegExp(`no value for __${key}__`));
 });
 
-test("version 6 renders from history as released: version 7 without its Build environment section", () => {
+const v7Values = () => {
+  const { TRY_SERVE, ...values } = JSON.parse(readFileSync(thisRepo, "utf8"));
+  return values;
+};
+
+test("the Serve line fills shipping.md's Try it section, after Run a branch", () => {
   const values = JSON.parse(readFileSync(thisRepo, "utf8"));
+  const serve = "`npm run dev` at `http://localhost:5173`";
+  const out = render(join(templates, "shipping.md"), valuesFile({ ...values, TRY_RUN: "none", TRY_SERVE: serve }));
+  assert.equal(out.status, 0, out.stderr);
+  assert.ok(out.stdout.includes(`\n- **Run a branch:** none\n- **Serve:** ${serve}\n`));
+
+  const none = render(join(templates, "shipping.md"), valuesFile({ ...values, TRY_RUN: "none", TRY_SERVE: "none" }));
+  assert.equal(none.status, 0, none.stderr);
+  assert.ok(none.stdout.includes("\n- **Run a branch:** none\n- **Serve:** none\n"));
+});
+
+test("a values file without the Serve value fails on shipping.md", () => {
+  const out = render(join(templates, "shipping.md"), valuesFile(v7Values()));
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr, /no value for __TRY_SERVE__/);
+});
+
+test("ship.yml version 8 changes only its version line from version 7", () => {
+  const yml7 = readFileSync(join(templates, "history", "ship.v7.yml"), "utf8");
+  const yml8 = readFileSync(join(templates, "ship.yml"), "utf8");
+  assert.equal(yml7.split("\n")[0], "# ship.yml version: 7");
+  assert.equal(yml8.split("\n")[0], "# ship.yml version: 8");
+  assert.equal(yml7.split("\n").slice(1).join("\n"), yml8.split("\n").slice(1).join("\n"));
+});
+
+test("version 7 renders from history as released: version 8 without its Serve line", () => {
+  const values = JSON.parse(readFileSync(thisRepo, "utf8"));
+  const v8 = render(join(templates, "shipping.md"), valuesFile({ ...values, TRY_SERVE: "none" }));
+  assert.equal(v8.status, 0, v8.stderr);
+  const v7 = render(join(templates, "history", "shipping.v7.md"), valuesFile(v7Values()));
+  assert.equal(v7.status, 0, v7.stderr);
+  assert.ok(!v7.stdout.includes("**Serve:**"));
+  const withoutServe = v8.stdout.replace("\n- **Serve:** none\n", "\n");
+  assert.notEqual(withoutServe, v8.stdout);
+  const tryIt = (text) => text.match(/\n## Try it\n[\s\S]*?(?=\n## )/)[0];
+  assert.equal(v7.stdout.replace(tryIt(v7.stdout), ""), withoutServe.replace(tryIt(withoutServe), ""));
+  assert.equal(tryIt(v7.stdout).split("\n").filter((l) => l.startsWith("- ")).join("\n"),
+    tryIt(withoutServe).split("\n").filter((l) => l.startsWith("- ")).join("\n"));
+
+  const yml7 = render(join(templates, "history", "ship.v7.yml"), valuesFile(v7Values()));
+  assert.equal(yml7.status, 0, yml7.stderr);
+  assert.equal(yml7.stdout.split("\n")[0], "# ship.yml version: 7");
+});
+
+test("version 6 renders from history as released: version 7 without its Build environment section", () => {
+  const values = v7Values();
   for (const key of V7) delete values[key];
   const v6 = render(join(templates, "history", "shipping.v6.md"), valuesFile(values));
   assert.equal(v6.status, 0, v6.stderr);
-  const v7 = readFileSync(join(repo, "docs", "agents", "shipping.md"), "utf8");
-  assert.equal(v6.stdout, v7.replace(/\n## Build environment\n[\s\S]*?(?=\n## )/, ""));
+  const v7 = render(join(templates, "history", "shipping.v7.md"), valuesFile(v7Values()));
+  assert.equal(v7.status, 0, v7.stderr);
+  assert.equal(v6.stdout, v7.stdout.replace(/\n## Build environment\n[\s\S]*?(?=\n## )/, ""));
 
   const yml6 = render(join(templates, "history", "ship.v6.yml"), valuesFile(values));
   assert.equal(yml6.status, 0, yml6.stderr);
-  const yml7 = readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8");
+  const yml7 = render(join(templates, "history", "ship.v7.yml"), valuesFile(v7Values()));
+  assert.equal(yml7.status, 0, yml7.stderr);
   assert.equal(yml6.stdout.split("\n")[0], "# ship.yml version: 6");
-  assert.equal(yml7.split("\n")[0], "# ship.yml version: 7");
-  assert.equal(yml6.stdout.split("\n").slice(1).join("\n"), yml7.split("\n").slice(1).join("\n"));
+  assert.equal(yml7.stdout.split("\n")[0], "# ship.yml version: 7");
+  assert.equal(yml6.stdout.split("\n").slice(1).join("\n"), yml7.stdout.split("\n").slice(1).join("\n"));
 });
