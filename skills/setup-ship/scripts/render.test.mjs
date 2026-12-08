@@ -27,15 +27,27 @@ function templateFile(text) {
   return file;
 }
 
-test("this repo's ship.yml is the template rendered with this repo's values", () => {
-  const out = render(join(templates, "ship.yml"), thisRepo);
+// This repo upgrades through /ship:setup-ship like any other, after the PR that bumps the
+// template lands: its files are checked against the template of the version they declare.
+const installedVersion = () =>
+  Number(/^# ship\.yml version: (\d+)/.exec(readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8"))?.[1]);
+const currentVersion = () => Number(/^# ship\.yml version: (\d+)/.exec(readFileSync(join(templates, "ship.yml"), "utf8"))[1]);
+const installedTemplate = (file) => {
+  const v = installedVersion();
+  if (v === currentVersion()) return join(templates, file);
+  const [name, ext] = file.split(".");
+  return join(templates, "history", `${name}.v${v}.${ext}`);
+};
+
+test("this repo's ship.yml is its installed version's template rendered with this repo's values", () => {
+  const out = render(installedTemplate("ship.yml"), thisRepo);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout, readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8"),
     "re-render .github/workflows/ship.yml, or fix skills/setup-ship/scripts/this-repo.values.json");
 });
 
-test("this repo's shipping.md is the template rendered with this repo's values", () => {
-  const out = render(join(templates, "shipping.md"), thisRepo);
+test("this repo's shipping.md is its installed version's template rendered with this repo's values", () => {
+  const out = render(installedTemplate("shipping.md"), thisRepo);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout, readFileSync(join(repo, "docs", "agents", "shipping.md"), "utf8"),
     "re-render docs/agents/shipping.md, or fix skills/setup-ship/scripts/this-repo.values.json");
