@@ -109,6 +109,28 @@ export function greenNotes(comments) {
 
 // A check's name as the marker keeps it: one line, at most 100 characters.
 const checkName = (name) => oneLine(name).slice(0, 100);
+// A check's name in comment text: in backticks, none inside it.
+const tick = (name) => `\`${checkName(name).replace(/`/g, "'")}\``;
+const ticks = (names) => names.map(tick).join(", ");
+
+// A PR number, checked; or a throw naming it.
+function checkPr(pr) {
+  if (!PR_NUMBER.test(String(pr))) throw new Error(`pr must be a PR number: ${JSON.stringify(pr)}`);
+  return Number(pr);
+}
+
+// An ISO time as given, when it parses; else the clock's.
+const validNow = (now) => (typeof now === "string" && !Number.isNaN(Date.parse(now)) ? now : new Date().toISOString());
+
+// The PR-green choice's `none`: nothing to do, and why.
+const none = (why, reason) => ({ action: "none", why, reason });
+
+// Whether the PR is behind the default branch: the compare API's behind_by when it gave one, else
+// GitHub's mergeable_state `behind`; null when neither says (GitHub hasn't computed it yet).
+function behindOf(pr) {
+  if (Number.isInteger(pr.behindBy)) return pr.behindBy > 0;
+  return pr.mergeableState === "behind" ? true : null;
+}
 
 // How many fix rounds the shift ran on a PR on the UTC day of `now`, pushed or stopped: a round that
 // stopped cost a session too. From greenNotes, so only comments by someone with write access count.
@@ -136,7 +158,6 @@ function prChecks(pr) {
 // Merging the default branch in comes before a re-run or a fix: the merge's push runs every check
 // again on the new head, and a check fixed on a stale head may be red again once merged.
 export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null, now = new Date().toISOString() } = {}) {
-  const none = (why, reason) => ({ action: "none", why, reason });
   if (!isObject(pr) || pr.state !== "open") return none("closed", "the PR is merged or closed");
   const labels = labelNames(pr);
   if (labels.includes("ship")) return none("approved", "it carries `ship`: the owner approved this head");
@@ -147,7 +168,7 @@ export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null,
   if (!BUILD_BRANCH.test(pr.head)) return none("not-build", "ship didn't build it (its branch isn't spec/<n>-… or fix/<n>-…)");
   if (defaultBranch && pr.base !== undefined && pr.base !== defaultBranch) return none("stacked", `it is based on \`${oneLine(pr.base)}\`, not the default branch: \`/ship:land\` brings it up to date after its parent`);
   const conflicting = pr.mergeableState === "dirty";
-  const behind = Number.isInteger(pr.behindBy) ? pr.behindBy > 0 : pr.mergeableState === "behind" ? true : null;
+  const behind = behindOf(pr);
   if (!conflicting && behind === null) return none("unknown", "GitHub didn't say whether it is behind: the next pass looks again");
   const notes = greenNotes(pr.shift);
   if (conflicting || behind) {
@@ -164,13 +185,12 @@ export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null,
 // Red and flaky checks on an up-to-date PR: a failed check is re-run once per head, a check still
 // red after that gets a fix round, at most FIX_ROUNDS_PER_DAY per PR per UTC day. null: no check failed.
 function checksChoice(pr, notes, now) {
-  const none = (why, reason) => ({ action: "none", why, reason });
   const checks = prChecks(pr);
   if (checks.some((c) => c.status !== "completed")) return none("checks-running", "its checks are still running: the next pass looks again");
   const failed = checks.filter((c) => FAILED.has(c.conclusion));
   if (!failed.length) return null;
   const actions = failed.filter((c) => c.run !== null && c.app === "github-actions");
-  const names = (cs) => cs.map((c) => `\`${checkName(c.name).replace(/`/g, "'")}\``).join(", ");
+  const names = (cs) => ticks(cs.map((c) => c.name));
   if (!actions.length) return none("not-actions", `${names(failed)} failed and isn't a GitHub Actions job: the shift can't re-run or read it`);
   const atHead = notes.filter((n) => n.head === pr.sha);
   const rerunOf = (c) => atHead.filter((n) => n.green === "rerun" && (n.checks ?? []).includes(checkName(c.name))).at(-1);
@@ -197,8 +217,7 @@ const short = (sha) => String(sha).slice(0, 7);
 export function greenComment(fields) {
   const f = isObject(fields) ? fields : {};
   const { defaultBranch, summary, ...marker } = f;
-  const tick = (c) => `\`${checkName(c).replace(/`/g, "'")}\``;
-  const list = (cs) => `${cs.length === 1 ? "check" : "checks"} ${cs.map(tick).join(", ")}`;
+  const list = (cs) => `${cs.length === 1 ? "check" : "checks"} ${ticks(cs)}`;
   if (f.green === "rerun") {
     const text = greenMarker(marker);
     const they = f.checks.length === 1 ? "it fails" : "they fail";
@@ -225,8 +244,7 @@ export function greenSection(comments) {
   const pushes = greenNotes(comments).filter((n) => n.status === "pushed" && n.pushed);
   if (!pushes.length) return null;
   const when = (at) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(at) ? `${at.slice(0, 10)} ${at.slice(11, 16)} UTC` : "at an unknown time");
-  const checks = (n) => (n.checks ?? []).map((c) => `\`${String(c).replace(/`/g, "'")}\``).join(", ");
-  const what = (n) => (n.green === "fix" ? `fixed the failing check${(n.checks ?? []).length === 1 ? "" : "s"} ${checks(n)}` : "merged the default branch in");
+  const what = (n) => (n.green === "fix" ? `fixed the failing check${(n.checks ?? []).length === 1 ? "" : "s"} ${ticks(n.checks ?? [])}` : "merged the default branch in");
   return [
     "<!-- ship:shift:start -->",
     "**Kept up to date by the shift.** The review above is the confirming review of its latest push.",
@@ -249,7 +267,7 @@ export const greenPath = (repo, pr, env = process.env) => join(shipDirs(repo, en
 //    running: [<job>], waiting: [{repo, pr, why: busy|usage-limit|paused}], none: [{repo, pr, why, reason}]}
 export function greenPlan(input, { jobs = [], alive = pidAlive, limitReset: reset = null, env = process.env } = {}) {
   const out = { start: [], rerun: [], running: [], waiting: [], none: [] };
-  const now = typeof input?.now === "string" && !Number.isNaN(Date.parse(input.now)) ? input.now : new Date().toISOString();
+  const now = validNow(input?.now);
   for (const r of (input?.repos ?? []).filter((x) => isRepo(x?.repo))) {
     const live = jobs.filter((j) => isRepo(j?.repo) && sameRepo(j.repo, r.repo) && alive(j.pid));
     out.running.push(...live);
@@ -281,8 +299,7 @@ export const GREEN_TOOLS = Object.freeze(["Bash", "Read", "Write", "Edit", "Glob
 // claude's arguments for one job: `/ship:shift green <owner/repo>#<pr>`, headless. Never --bare.
 export function greenArgv(repo, pr) {
   checkRepo(repo);
-  if (!PR_NUMBER.test(String(pr))) throw new Error(`pr must be a PR number: ${JSON.stringify(pr)}`);
-  return ["-p", `/ship:shift green ${repo}#${Number(pr)}`, "--permission-mode", "dontAsk", "--allowedTools", GREEN_TOOLS.join(",")];
+  return ["-p", `/ship:shift green ${repo}#${checkPr(pr)}`, "--permission-mode", "dontAsk", "--allowedTools", GREEN_TOOLS.join(",")];
 }
 
 // The job records: ~/.ship/shift/green/<owner>-<repo>-<pr>.json, one per PR, and the job's output
@@ -310,7 +327,7 @@ export function startGreen({ repo, pr, branch, head }, env = process.env) {
   // git gets the Mac runner's variables: a private repo's fetch needs the credentials.
   const git = makeGit({ env: builderEnv(env), clean: scrub });
   checkRepo(repo);
-  if (!PR_NUMBER.test(String(pr))) throw new Error(`pr must be a PR number: ${JSON.stringify(pr)}`);
+  checkPr(pr);
   if (typeof branch !== "string" || !SAFE_BRANCH.test(branch)) throw new Error(`not a shell-safe branch name: ${JSON.stringify(branch)}`);
   if (!SHA40.test(String(head))) throw new Error(`head must be a full commit SHA: ${JSON.stringify(head)}`);
   const path = greenPath(repo, pr, env);
@@ -361,8 +378,7 @@ export function main(argv, { limitReset = () => null } = {}) {
   switch (cmd) {
     case "green-choice": {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
-      const now = typeof input.now === "string" && !Number.isNaN(Date.parse(input.now)) ? input.now : undefined;
-      return print(greenChoice(checkRepo(input.repo), input.pr ?? null, { defaultBranch: input.defaultBranch ?? null, defaultSha: input.defaultSha ?? null, now }));
+      return print(greenChoice(checkRepo(input.repo), input.pr ?? null, { defaultBranch: input.defaultBranch ?? null, defaultSha: input.defaultSha ?? null, now: validNow(input.now) }));
     }
     case "green-plan": {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
@@ -371,9 +387,8 @@ export function main(argv, { limitReset = () => null } = {}) {
       return print({ limitReset: reset, ...plan });
     }
     case "green-start": {
-      const pr = flag(rest, "--pr");
-      if (!PR_NUMBER.test(pr ?? "")) throw new Error("green-start takes --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>");
-      return print(startGreen({ repo: checkRepo(flag(rest, "--repo")), pr: Number(pr), branch: flag(rest, "--branch"), head: flag(rest, "--head") }));
+      if (!rest.includes("--pr")) throw new Error("green-start takes --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>");
+      return print(startGreen({ repo: checkRepo(flag(rest, "--repo")), pr: checkPr(flag(rest, "--pr")), branch: flag(rest, "--branch"), head: flag(rest, "--head") }));
     }
     case "green-marker":
       return process.stdout.write(greenMarker(JSON.parse(readFileSync(0, "utf8") || "null")) + "\n");
