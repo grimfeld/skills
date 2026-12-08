@@ -111,16 +111,20 @@
 //     why: unmanaged|closed|not-ready|fork|branch|no-spec|unflagged|previewed|not-prepared|
 //     preparing|failed, message}.
 //
-//   green-choice < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "pr": {…}}
-//     The PR-green choice for one ready PR (spec #317), by greenChoice below: {action: merge|none,
-//     why, reason}. pr: {number, state, draft, head (branch), sha, headRepo, base, labels,
-//     mergeableState, behindBy, shift: [{marker (a shift comment's first line), created_at,
-//     author_association}]}. `ship` and `changes-requested` are always none.
+//   green-choice < {"repo": "<owner/repo>", "defaultBranch", "defaultSha", "now", "pr": {…}}
+//     The PR-green choice for one ready PR (spec #317), by greenChoice below: {action:
+//     merge|rerun|fix|none, why, reason}, with the failing `checks` ([{name, id, run}]) for rerun and
+//     fix, and the workflow `runs` for rerun. pr: {number, state, draft, head (branch), sha, headRepo,
+//     base, labels, mergeableState, behindBy, checks: [{id, name, status, conclusion, completed_at,
+//     app, run}], shift: [{marker (a shift comment's first line), created_at, author_association}]}.
+//     now (an ISO time, default the clock) sets the UTC day of the fix-round cap. `ship` and
+//     `changes-requested` are always none.
 //
 //   green-plan < pass.json
 //     The pass's green plan, by greenPlan below: pass.json's repos each with `defaultBranch`, `defaultSha` and
 //     `green` (their open PRs, as green-choice takes one). Reads the job records and shift.log (no
-//     job starts before a usage limit's reset). Prints {limitReset, start, running, waiting, none}.
+//     job starts before a usage limit's reset). Prints {limitReset, start, rerun, running, waiting, none}:
+//     `rerun` lists the workflow runs the pass re-runs itself.
 //
 //   green-start --repo <owner/repo> --pr <n> --branch <head branch> --head <sha>
 //     Starts one job: the PR's branch in its worktree (~/.ship/worktrees/<owner>-<repo>/green-pr-<n>)
@@ -943,9 +947,19 @@ export function prepareCopy(repo, pr, env = process.env) {
 const SHA40 = /^[0-9a-f]{40}$/;
 const BUILD_BRANCH = /^(?:spec|fix)\/\d+-/; // build-spec's spec/<n>-…, fix-me's fix/<n>-…
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-export const GREEN_ACTIONS = Object.freeze(["merge"]);
-const GREEN_STATUSES = Object.freeze(["pushed", "resolved", "stopped"]);
-const GREEN_REASONS = Object.freeze(["push-rejected", "contradiction", "conflict"]); // merge-default-in.md's stops
+export const GREEN_ACTIONS = Object.freeze(["merge", "rerun", "fix"]);
+// Each action's statuses, and its stops' reasons: merge-default-in.md's for a merge, the fix round's
+// (the shift's "green" job) for a fix. A re-run pushes nothing and never stops: the pass asks GitHub.
+const GREEN_STATUSES = Object.freeze({ merge: ["pushed", "resolved", "stopped"], rerun: ["requested"], fix: ["pushed", "stopped"] });
+const GREEN_REASONS = Object.freeze({
+  merge: ["push-rejected", "contradiction", "conflict"],
+  fix: ["default-red", "outside-pr", "unfixable", "push-rejected"],
+  rerun: [],
+});
+// Check runs that are never re-run or fixed: the `ship` status (when it shows as a check) and ship.yml's jobs.
+const SHIP_CHECKS = new Set(["ship", "gate", "dependabot"]);
+const FAILED = new Set(["failure", "timed_out", "cancelled"]);
+export const FIX_ROUNDS_PER_DAY = 2;
 
 // One line of text, safe inside the marker's HTML comment and a Markdown list: no newline, no `<`
 // or `>` (so no `-->`), at most 200 characters.
@@ -953,14 +967,19 @@ const oneLine = (s) => String(s ?? "").replace(/[\r\n\t]+/g, " ").replace(/</g, 
 
 // The shift's marker on a PR comment: <!-- ship:shift {json} -->. Every value is checked, so what
 // the next pass reads back (greenChoice, greenSection, the daily fix-round count) is only ever the
-// shift's own fields. fields: {green: "merge", status: pushed|resolved|stopped, reason (a stop's,
-// from merge-default-in.md), why, head (the PR's head before the push), pushed (the SHA pushed),
-// default (the default branch's tip merged), review (the confirming review's verdict, one line)}.
+// shift's own fields. fields: {green: merge|rerun|fix, status (merge: pushed|resolved|stopped;
+// rerun: requested; fix: pushed|stopped), reason (a stop's: merge-default-in.md's for a merge, the
+// fix round's for a fix), why, head (the PR's head before the push, or the head re-run), pushed (the
+// SHA pushed), default (the default branch's tip merged), checks (a rerun's and a fix's: the check
+// names, each one line), review (the confirming review's verdict, one line)}.
 export function greenMarker(fields) {
   const f = isObject(fields) ? fields : {};
   if (!GREEN_ACTIONS.includes(f.green)) throw new Error(`green must be one of ${GREEN_ACTIONS.join(", ")}: ${JSON.stringify(f.green)}`);
-  if (!GREEN_STATUSES.includes(f.status)) throw new Error(`status must be one of ${GREEN_STATUSES.join(", ")}: ${JSON.stringify(f.status)}`);
-  if (f.status === "stopped" ? !GREEN_REASONS.includes(f.reason) : f.reason !== undefined) throw new Error(`reason: a stop's is one of ${GREEN_REASONS.join(", ")}, and only a stop has one: ${JSON.stringify(f.reason)}`);
+  const statuses = GREEN_STATUSES[f.green], reasons = GREEN_REASONS[f.green];
+  if (!statuses.includes(f.status)) throw new Error(`status of a ${f.green} must be one of ${statuses.join(", ")}: ${JSON.stringify(f.status)}`);
+  if (f.status === "stopped" ? !reasons.includes(f.reason) : f.reason !== undefined) throw new Error(`reason: a ${f.green} stop's is one of ${reasons.join(", ")}, and only a stop has one: ${JSON.stringify(f.reason)}`);
+  const wantsChecks = f.green !== "merge";
+  if (wantsChecks ? !(Array.isArray(f.checks) && f.checks.length > 0 && f.checks.length <= 20) : f.checks !== undefined) throw new Error(`checks: a rerun's and a fix's check names (1 to 20), and only theirs: ${JSON.stringify(f.checks)}`);
   if (f.why !== undefined && !/^[a-z-]{1,32}$/.test(f.why)) throw new Error(`why: ${JSON.stringify(f.why)}`);
   for (const k of ["head", "pushed", "default"]) {
     if (f[k] !== undefined && !SHA40.test(f[k])) throw new Error(`${k} must be a full commit SHA: ${JSON.stringify(f[k])}`);
@@ -968,6 +987,7 @@ export function greenMarker(fields) {
   if (!f.head) throw new Error("head: the PR's head before the push");
   const out = { green: f.green, status: f.status };
   for (const k of ["reason", "why", "head", "pushed", "default"]) if (f[k] !== undefined) out[k] = f[k];
+  if (wantsChecks) out.checks = f.checks.map(checkName);
   if (f.review !== undefined) out.review = oneLine(f.review);
   return `<!-- ship:shift ${JSON.stringify(out)} -->`;
 }
@@ -978,7 +998,7 @@ export function parseGreen(marker) {
   if (!m) return null;
   try {
     const j = JSON.parse(m[1]);
-    return isObject(j) && GREEN_ACTIONS.includes(j.green) && GREEN_STATUSES.includes(j.status) ? j : null;
+    return isObject(j) && GREEN_ACTIONS.includes(j.green) && GREEN_STATUSES[j.green].includes(j.status) ? j : null;
   } catch { return null; }
 }
 
@@ -990,13 +1010,35 @@ export function greenNotes(comments) {
     .filter((n) => n.green).sort((a, b) => a.at.localeCompare(b.at));
 }
 
+// A check's name as the marker keeps it: one line, at most 100 characters.
+const checkName = (name) => oneLine(name).slice(0, 100);
+
+// How many fix rounds the shift ran on a PR on the UTC day of `now`, pushed or stopped: a round that
+// stopped cost a session too. From greenNotes, so only comments by someone with write access count.
+export function fixRoundsToday(comments, now = new Date().toISOString()) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  return greenNotes(comments).filter((n) => n.green === "fix" && /^\d{4}-\d\d-\d\dT/.test(n.at) && new Date(n.at).toISOString().slice(0, 10) === day).length;
+}
+
+// The PR's check runs that the shift looks at: each check's latest run, as the pass reads them
+// ({id, name, status, conclusion, completed_at, app, run}), without the `ship` status and ship.yml's
+// `gate` and `dependabot` jobs. `run` is the GitHub Actions workflow run (from details_url), or null.
+function prChecks(pr) {
+  return (Array.isArray(pr.checks) ? pr.checks : []).filter((c) => isObject(c) && typeof c.name === "string" && !SHIP_CHECKS.has(c.name))
+    .map((c) => ({ ...c, run: /^\d{1,20}$/.test(String(c.run ?? "")) ? Number(c.run) : null, id: Number.isInteger(c.id) ? c.id : null }));
+}
+
 // The PR-green choice for one PR of `repo`. pr: {number, state, draft, head (branch), sha,
 // headRepo, base (its base branch), labels, mergeableState (GitHub's mergeable_state), behindBy
-// (the compare API's behind_by, default...head, or null), shift (its shift comments, as greenNotes
-// reads)}; defaultBranch and defaultSha: the default branch's name and tip. → {action: "merge"|"none", why, reason}.
+// (the compare API's behind_by, default...head, or null), checks (its check runs, as prChecks reads
+// them), shift (its shift comments, as greenNotes reads)}; defaultBranch and defaultSha: the default
+// branch's name and tip; now: the time, for the daily fix-round cap.
+// → {action: "merge"|"rerun"|"fix"|"none", why, reason}, and for rerun and fix the failing
+// `checks` ([{name, id, run}]), for rerun the workflow `runs` to re-run.
 // A PR the owner approved (`ship`) or sent back (`changes-requested`) is never anything but none.
-// #336 adds red and flaky checks and the daily fix-round cap here, after the label checks.
-export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null } = {}) {
+// Merging the default branch in comes before a re-run or a fix: the merge's push runs every check
+// again on the new head, and a check fixed on a stale head may be red again once merged.
+export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null, now = new Date().toISOString() } = {}) {
   const none = (why, reason) => ({ action: "none", why, reason });
   if (!isObject(pr) || pr.state !== "open") return none("closed", "the PR is merged or closed");
   const labels = labelNames(pr);
@@ -1009,27 +1051,72 @@ export function greenChoice(repo, pr, { defaultBranch = null, defaultSha = null 
   if (defaultBranch && pr.base !== undefined && pr.base !== defaultBranch) return none("stacked", `it is based on \`${oneLine(pr.base)}\`, not the default branch: \`/ship:land\` brings it up to date after its parent`);
   const conflicting = pr.mergeableState === "dirty";
   const behind = Number.isInteger(pr.behindBy) ? pr.behindBy > 0 : pr.mergeableState === "behind" ? true : null;
-  if (!conflicting && behind === false) return none("up-to-date", "it contains the default branch and doesn't conflict");
   if (!conflicting && behind === null) return none("unknown", "GitHub didn't say whether it is behind: the next pass looks again");
-  const last = greenNotes(pr.shift).at(-1);
-  if (last?.status === "stopped" && last.head === pr.sha && (!defaultSha || last.default === defaultSha)) {
-    return none("stopped", `the shift stopped at this head and this default branch tip already (${last.reason}): it tries again once either moves`);
+  const notes = greenNotes(pr.shift);
+  if (conflicting || behind) {
+    const last = notes.filter((n) => n.green === "merge").at(-1);
+    if (last?.status === "stopped" && last.head === pr.sha && (!defaultSha || last.default === defaultSha)) {
+      return none("stopped", `the shift stopped at this head and this default branch tip already (${last.reason}): it tries again once either moves`);
+    }
+    if (conflicting) return { action: "merge", why: "conflicting", reason: "it conflicts with the default branch" };
+    return { action: "merge", why: "behind", reason: Number.isInteger(pr.behindBy) ? `${pr.behindBy} commit${pr.behindBy === 1 ? "" : "s"} behind the default branch` : "behind the default branch" };
   }
-  if (conflicting) return { action: "merge", why: "conflicting", reason: "it conflicts with the default branch" };
-  return { action: "merge", why: "behind", reason: Number.isInteger(pr.behindBy) ? `${pr.behindBy} commit${pr.behindBy === 1 ? "" : "s"} behind the default branch` : "behind the default branch" };
+  return checksChoice(pr, notes, now) ?? none("up-to-date", "it contains the default branch, doesn't conflict, and no check failed");
+}
+
+// Red and flaky checks on an up-to-date PR: a failed check is re-run once per head, a check still
+// red after that gets a fix round, at most FIX_ROUNDS_PER_DAY per PR per UTC day. null: no check failed.
+function checksChoice(pr, notes, now) {
+  const none = (why, reason) => ({ action: "none", why, reason });
+  const checks = prChecks(pr);
+  if (checks.some((c) => c.status !== "completed")) return none("checks-running", "its checks are still running: the next pass looks again");
+  const failed = checks.filter((c) => FAILED.has(c.conclusion));
+  if (!failed.length) return null;
+  const actions = failed.filter((c) => c.run !== null && c.app === "github-actions");
+  const names = (cs) => cs.map((c) => `\`${checkName(c.name).replace(/`/g, "'")}\``).join(", ");
+  if (!actions.length) return none("not-actions", `${names(failed)} failed and isn't a GitHub Actions job: the shift can't re-run or read it`);
+  const atHead = notes.filter((n) => n.head === pr.sha);
+  const rerunOf = (c) => atHead.filter((n) => n.green === "rerun" && (n.checks ?? []).includes(checkName(c.name))).at(-1);
+  const out = (c) => ({ name: c.name, id: c.id, run: c.run });
+  const fresh = actions.filter((c) => !rerunOf(c));
+  if (fresh.length) {
+    return { action: "rerun", why: "failed", reason: `${names(fresh)} failed: re-run once, in case it is flaky`, checks: fresh.map(out), runs: [...new Set(fresh.map((c) => c.run))] };
+  }
+  if (actions.some((c) => !(String(c.completed_at ?? "") > rerunOf(c).at))) return none("rerun-pending", "the shift re-ran its failed checks and they haven't reported since: the next pass looks again");
+  const red = actions.filter((c) => c.conclusion === "failure");
+  if (!red.length) return none("not-code", `${names(actions)} ended ${[...new Set(actions.map((c) => c.conclusion))].join(", ")} again after a re-run: not a code failure, so the owner's to look at`);
+  const stop = atHead.filter((n) => n.green === "fix" && n.status === "stopped").at(-1);
+  if (stop) return none("fix-stopped", `a fix round stopped at this head already (${stop.reason}): the shift tries again once the branch moves`);
+  if (fixRoundsToday(pr.shift, now) >= FIX_ROUNDS_PER_DAY) return none("fix-cap", `the shift ran ${FIX_ROUNDS_PER_DAY} fix rounds on this PR today (UTC): it tries again tomorrow`);
+  return { action: "fix", why: "red", reason: `${names(red)} failed again after a re-run: a fix round`, checks: red.map(out) };
 }
 
 const short = (sha) => String(sha).slice(0, 7);
 
-// The comment the job posts after a push and its confirming review: the marker, then one line.
-// fields: greenMarker's, with status pushed, `pushed` set, and defaultBranch (its name).
+// The comment posted after a shift push and its confirming review (merge, fix), or after the pass
+// re-ran failed checks (rerun): the marker, then one line. fields: greenMarker's, with, for a merge,
+// status pushed, `pushed` set and defaultBranch (its name); for a fix, status pushed, `pushed` set
+// and summary (what the fix changed, one line); for a rerun, status requested.
 export function greenComment(fields) {
   const f = isObject(fields) ? fields : {};
-  if (typeof f.defaultBranch !== "string" || !BRANCH.test(f.defaultBranch)) throw new Error(`defaultBranch: not a shell-safe branch name: ${JSON.stringify(f.defaultBranch)}`);
+  const { defaultBranch, summary, ...marker } = f;
+  const tick = (c) => `\`${checkName(c).replace(/`/g, "'")}\``;
+  const list = (cs) => `${cs.length === 1 ? "check" : "checks"} ${cs.map(tick).join(", ")}`;
+  if (f.green === "rerun") {
+    const text = greenMarker(marker);
+    const they = f.checks.length === 1 ? "it fails" : "they fail";
+    return `${text}\nshift: re-ran the failed ${list(f.checks)} on ${short(f.head)} once. If ${they} again, a fix round follows (at most ${FIX_ROUNDS_PER_DAY} per PR per day).\n`;
+  }
   if (f.status !== "pushed" || !f.pushed) throw new Error("a push comment has status pushed and the SHA pushed");
-  const { defaultBranch, ...marker } = f;
-  const how = { behind: ", which was behind it", conflicting: ", which conflicted with it (the resolution is in the comment above)" }[f.why] ?? "";
   const review = f.review ? `: ${oneLine(f.review)}` : " ran";
+  if (f.green === "fix") {
+    if (typeof summary !== "string" || !summary.trim()) throw new Error("summary: what the fix changed, in one line");
+    const text = greenMarker(marker);
+    const what = oneLine(summary).replace(/`/g, "'").replace(/\.$/, "");
+    return `${text}\nshift: the ${list(f.checks)} failed on ${short(f.head)} and again after a re-run. Fixed in ${short(f.pushed)}: ${what}. Confirming review on ${short(f.pushed)}${review}.\n`;
+  }
+  if (typeof defaultBranch !== "string" || !BRANCH.test(defaultBranch)) throw new Error(`defaultBranch: not a shell-safe branch name: ${JSON.stringify(defaultBranch)}`);
+  const how = { behind: ", which was behind it", conflicting: ", which conflicted with it (the resolution is in the comment above)" }[f.why] ?? "";
   return `${greenMarker(marker)}\nshift: merged \`${defaultBranch}\` into this PR${how}, and pushed ${short(f.pushed)}. Confirming review on ${short(f.pushed)}${review}.\n`;
 }
 
@@ -1041,11 +1128,12 @@ export function greenSection(comments) {
   const pushes = greenNotes(comments).filter((n) => n.status === "pushed" && n.pushed);
   if (!pushes.length) return null;
   const when = (at) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(at) ? `${at.slice(0, 10)} ${at.slice(11, 16)} UTC` : "at an unknown time");
-  const what = { merge: "merged the default branch in" };
+  const checks = (n) => (n.checks ?? []).map((c) => `\`${String(c).replace(/`/g, "'")}\``).join(", ");
+  const what = (n) => (n.green === "fix" ? `fixed the failing check${(n.checks ?? []).length === 1 ? "" : "s"} ${checks(n)}` : "merged the default branch in");
   return [
     "<!-- ship:shift:start -->",
     "**Kept up to date by the shift.** The review above is the confirming review of its latest push.",
-    ...pushes.map((n) => `- ${when(n.at)}: ${what[n.green]}${n.why ? ` (${n.why})` : ""}, pushed ${short(n.pushed)}; confirming review: ${n.review || "ran"}.`),
+    ...pushes.map((n) => `- ${when(n.at)}: ${what(n)}${n.why ? ` (${n.why})` : ""}, pushed ${short(n.pushed)}; confirming review: ${n.review || "ran"}.`),
     "<!-- ship:shift:end -->",
     "",
   ].join("\n");
@@ -1056,12 +1144,15 @@ export const greenPath = (repo, pr, env = process.env) => join(shipDirs(repo, en
 
 // One pass's green plan. input: pass.json, each repo with `defaultBranch`, `defaultSha` and `green` (its open PRs
 // as greenChoice reads them); jobs: the job records ({repo, pr, head, pid, path}); alive(pid);
-// limitReset: a usage limit's reset still ahead, or null. One job per repo at a time, lowest PR
-// first: a job is a headless claude session, and two on one repo would race on its clone.
-// → {start: [{repo, pr, branch, head, why, path}], running: [<job>], waiting: [{repo, pr, why:
-//    busy|usage-limit|paused}], none: [{repo, pr, why, reason}]}
+// limitReset: a usage limit's reset still ahead, or null; now: input.now, else the time. One job per
+// repo at a time, lowest PR first: a job is a headless claude session, and two on one repo would race
+// on its clone. A re-run is no job: the pass asks GitHub for it, so it holds no slot and needs no
+// usage, but a paused repo waits.
+// → {start: [{repo, pr, branch, head, why, path, checks (a fix's)}], rerun: [{repo, pr, head, runs, checks}],
+//    running: [<job>], waiting: [{repo, pr, why: busy|usage-limit|paused}], none: [{repo, pr, why, reason}]}
 export function greenPlan(input, { jobs = [], alive = pidAlive, limitReset: reset = null, env = process.env } = {}) {
-  const out = { start: [], running: [], waiting: [], none: [] };
+  const out = { start: [], rerun: [], running: [], waiting: [], none: [] };
+  const now = typeof input?.now === "string" && !Number.isNaN(Date.parse(input.now)) ? input.now : new Date().toISOString();
   for (const r of (input?.repos ?? []).filter((x) => isRepo(x?.repo))) {
     const live = jobs.filter((j) => isRepo(j?.repo) && sameRepo(j.repo, r.repo) && alive(j.pid));
     out.running.push(...live);
@@ -1069,12 +1160,17 @@ export function greenPlan(input, { jobs = [], alive = pidAlive, limitReset: rese
     const paused = shiftPaused(r.shipping);
     for (const pr of [...(r.green ?? [])].filter(isObject).sort((a, b) => a.number - b.number)) {
       const n = Number(pr.number);
-      const c = greenChoice(r.repo, pr, { defaultBranch: r.defaultBranch ?? null, defaultSha: r.defaultSha ?? null });
+      const c = greenChoice(r.repo, pr, { defaultBranch: r.defaultBranch ?? null, defaultSha: r.defaultSha ?? null, now });
       if (c.action === "none") { out.none.push({ repo: r.repo, pr: n, why: c.why, reason: c.reason }); continue; }
+      if (c.action === "rerun") {
+        if (paused) out.waiting.push({ repo: r.repo, pr: n, why: "paused" });
+        else out.rerun.push({ repo: r.repo, pr: n, head: pr.sha, runs: c.runs, checks: c.checks.map((x) => checkName(x.name)) });
+        continue;
+      }
       const why = reset ? "usage-limit" : paused ? "paused" : busy ? "busy" : null;
       if (why) { out.waiting.push({ repo: r.repo, pr: n, why }); continue; }
       busy = true;
-      out.start.push({ repo: r.repo, pr: n, branch: pr.head, head: pr.sha, why: c.why, path: greenPath(r.repo, n, env) });
+      out.start.push({ repo: r.repo, pr: n, branch: pr.head, head: pr.sha, why: c.why, path: greenPath(r.repo, n, env), ...(c.action === "fix" ? { checks: c.checks.map((x) => checkName(x.name)) } : {}) });
     }
   }
   return out;
@@ -1474,7 +1570,8 @@ function main(argv) {
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
     case "green-choice": {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
-      return print(greenChoice(checkRepo(input.repo), input.pr ?? null, { defaultBranch: input.defaultBranch ?? null, defaultSha: input.defaultSha ?? null }));
+      const now = typeof input.now === "string" && !Number.isNaN(Date.parse(input.now)) ? input.now : undefined;
+      return print(greenChoice(checkRepo(input.repo), input.pr ?? null, { defaultBranch: input.defaultBranch ?? null, defaultSha: input.defaultSha ?? null, now }));
     }
     case "green-plan": {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");

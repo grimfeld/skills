@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, manualTesting, copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, greenChoice, greenMarker, parseGreen, greenComment, greenSection, greenPlan, greenArgv, GREEN_TOOLS, readGreenJobs } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, manualTesting, copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, greenChoice, greenMarker, parseGreen, greenComment, greenSection, greenPlan, greenArgv, GREEN_TOOLS, readGreenJobs, fixRoundsToday } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -1260,7 +1260,7 @@ test("green: a ready build PR behind the default branch, or conflicting with it,
 });
 
 test("green: up to date, or not known to be behind, is left alone, saying why", () => {
-  assert.deepEqual(choiceOf(readyOf(7)), { action: "none", why: "up-to-date", reason: "it contains the default branch and doesn't conflict" });
+  assert.deepEqual(choiceOf(readyOf(7)), { action: "none", why: "up-to-date", reason: "it contains the default branch, doesn't conflict, and no check failed" });
   assert.equal(choiceOf(readyOf(7, { behindBy: null, mergeableState: "unknown" })).why, "unknown");
   assert.equal(choiceOf(readyOf(7, { behindBy: "3" })).why, "unknown");
 });
@@ -1431,4 +1431,141 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   assert.deepEqual(JSON.parse(moved.stdout).started, false);
   const bad = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-$(x)", "--head", sha], { encoding: "utf8", env: full });
   assert.equal(bad.status, 1);
+});
+
+// --- red and flaky checks, and the daily fix-round cap (#336)
+
+const RED_NOW = "2026-12-08T15:00:00Z";
+const ckRun = (name, extra = {}) => ({ id: 100 + name.length, name, status: "completed", conclusion: "success", completed_at: "2026-12-08T11:00:00Z", app: "github-actions", run: "555", ...extra });
+const redOf = (number, checks, extra = {}) => readyOf(number, { checks, ...extra });
+const reran = (checks, at = "2026-12-08T10:00:00Z", head = SHA("a")) => shiftNote({ green: "rerun", status: "requested", head, checks }, { created_at: at });
+const fixed = (at, status = "pushed") => shiftNote(status === "pushed"
+  ? { green: "fix", status, why: "red", head: SHA("a"), pushed: SHA("b"), checks: ["check"] }
+  : { green: "fix", status, reason: "unfixable", head: SHA("9"), checks: ["check"] }, { created_at: at });
+const redChoice = (pr, opts = {}) => choiceOf(pr, { now: RED_NOW, ...opts });
+
+test("green red: a failed check the shift hasn't re-run at this head is re-run once, by its workflow run", () => {
+  const c = redChoice(redOf(7, [ckRun("check", { conclusion: "failure" }), ckRun("lint"), ckRun("e2e", { conclusion: "timed_out", run: "556" })]));
+  assert.equal(c.action, "rerun");
+  assert.equal(c.why, "failed");
+  assert.deepEqual(c.checks, [{ name: "check", id: 105, run: 555 }, { name: "e2e", id: 103, run: 556 }]);
+  assert.deepEqual(c.runs, [555, 556]);
+  // A re-run at another head, or of another check, doesn't count.
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "failure" })], { shift: [reran(["check"], "2026-12-08T10:00:00Z", SHA("9"))] })).action, "rerun");
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "failure" })], { shift: [reran(["lint"])] })).action, "rerun");
+  // Only the shift's own comments count.
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "failure" })], { shift: [{ ...reran(["check"]), author_association: "NONE" }] })).action, "rerun");
+});
+
+test("green red: still red after the shift's re-run at this head gets a fix round", () => {
+  const c = redChoice(redOf(7, [ckRun("check", { conclusion: "failure" })], { shift: [reran(["check"])] }));
+  assert.equal(c.action, "fix");
+  assert.equal(c.why, "red");
+  assert.deepEqual(c.checks, [{ name: "check", id: 105, run: 555 }]);
+});
+
+test("green red: checks still running, or a re-run that hasn't reported yet, wait for the next pass", () => {
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "failure" }), ckRun("lint", { status: "in_progress", conclusion: null })])).why, "checks-running");
+  const stale = ckRun("check", { conclusion: "failure", completed_at: "2026-12-08T09:00:00Z" });
+  assert.equal(redChoice(redOf(7, [stale], { shift: [reran(["check"])] })).why, "rerun-pending");
+});
+
+test("green red: the ship status and the Ship workflow's gate and dependabot jobs are never re-run or fixed", () => {
+  const c = redChoice(redOf(7, [ckRun("ship", { conclusion: "failure" }), ckRun("gate", { conclusion: "failure" }), ckRun("dependabot", { conclusion: "failure" }), ckRun("check")]));
+  assert.deepEqual([c.action, c.why], ["none", "up-to-date"]);
+});
+
+test("green red: a red check that isn't a GitHub Actions job, or isn't a plain failure after its re-run, is the owner's", () => {
+  assert.equal(redChoice(redOf(7, [ckRun("codecov", { conclusion: "failure", app: "codecov", run: null })])).why, "not-actions");
+  assert.equal(redChoice(redOf(7, [ckRun("check", { conclusion: "cancelled" })], { shift: [reran(["check"])] })).why, "not-code");
+});
+
+test("green red: at most 2 fix rounds per PR per UTC day, counted from the shift's own comments", () => {
+  const red = (shift, now = RED_NOW) => redChoice(redOf(7, [ckRun("check", { conclusion: "failure" })], { shift: [reran(["check"]), ...shift] }), { now });
+  assert.equal(red([fixed("2026-12-08T01:00:00Z")]).action, "fix");
+  const two = [fixed("2026-12-08T01:00:00Z"), fixed("2026-12-08T09:00:00Z", "stopped")];
+  assert.deepEqual([red(two).action, red(two).why], ["none", "fix-cap"]);
+  // Across the UTC day boundary: yesterday's rounds don't count today.
+  const late = [fixed("2026-12-07T23:10:00Z"), fixed("2026-12-07T23:50:00Z")];
+  assert.equal(red(late, "2026-12-07T23:59:00Z").why, "fix-cap");
+  assert.equal(red(late, "2026-12-08T00:01:00Z").action, "fix");
+  assert.equal(red([fixed("2026-12-07T23:50:00Z"), fixed("2026-12-08T00:10:00Z")], "2026-12-08T00:20:00Z").action, "fix");
+  // A comment from someone without write access can't use up the cap.
+  assert.equal(red(two.map((n) => ({ ...n, author_association: "CONTRIBUTOR" }))).action, "fix");
+});
+
+test("green red: a fix round that stopped at this head isn't tried again until the branch moves", () => {
+  const stop = shiftNote({ green: "fix", status: "stopped", reason: "outside-pr", head: SHA("a"), checks: ["check"] }, { created_at: "2026-12-08T12:00:00Z" });
+  const pr = (sha) => redOf(7, [ckRun("check", { conclusion: "failure" })], { sha, shift: [reran(["check"], "2026-12-08T10:00:00Z", sha), stop] });
+  assert.equal(redChoice(pr(SHA("a"))).why, "fix-stopped");
+  assert.equal(redChoice(pr(SHA("c"))).action, "fix");
+});
+
+test("green red: merging the default branch in comes before a re-run or a fix; labels, drafts and stops still win", () => {
+  const failing = [ckRun("check", { conclusion: "failure" })];
+  assert.equal(redChoice(redOf(7, failing, { behindBy: 2 })).action, "merge");
+  assert.equal(redChoice(redOf(7, failing, { mergeableState: "dirty", shift: [reran(["check"])] })).action, "merge");
+  for (const label of ["ship", "changes-requested"]) assert.equal(redChoice(redOf(7, failing, { labels: [label], shift: [reran(["check"])] })).action, "none", label);
+  assert.equal(redChoice(redOf(7, failing, { draft: true })).why, "draft");
+  assert.equal(redChoice(redOf(7, failing, { behindBy: null, mergeableState: "unknown" })).why, "unknown");
+});
+
+test("green red: the rerun and fix markers carry the checks, checked like every other field", () => {
+  const m = greenMarker({ green: "rerun", status: "requested", head: SHA("a"), checks: ["check", "e2e <a> --> x\n"] });
+  assert.equal((m.match(/-->/g) ?? []).length, 1);
+  assert.deepEqual(parseGreen(m).checks, ["check", "e2e &lt;a&gt; --&gt; x"]);
+  assert.throws(() => greenMarker({ green: "rerun", status: "pushed", head: SHA("a"), pushed: SHA("b"), checks: ["c"] }), /status/);
+  assert.throws(() => greenMarker({ green: "merge", status: "requested", head: SHA("a") }), /status/);
+  assert.throws(() => greenMarker({ green: "rerun", status: "requested", head: SHA("a") }), /checks/);
+  assert.throws(() => greenMarker({ green: "fix", status: "stopped", reason: "contradiction", head: SHA("a"), checks: ["c"] }), /reason/);
+  assert.throws(() => greenMarker({ green: "merge", status: "stopped", reason: "unfixable", head: SHA("a") }), /reason/);
+  assert.throws(() => greenMarker({ green: "fix", status: "pushed", head: SHA("a"), pushed: SHA("b"), checks: "check" }), /checks/);
+  for (const reason of ["default-red", "outside-pr", "unfixable", "push-rejected"]) {
+    assert.equal(parseGreen(greenMarker({ green: "fix", status: "stopped", reason, head: SHA("a"), checks: ["c"] })).reason, reason);
+  }
+});
+
+test("green red: fixRoundsToday counts the shift's fix rounds, pushed or stopped, on the UTC day of now", () => {
+  const notes = [fixed("2026-12-07T23:59:59Z"), fixed("2026-12-08T00:00:00Z"), fixed("2026-12-08T13:00:00Z", "stopped"), reran(["check"], "2026-12-08T14:00:00Z")];
+  assert.equal(fixRoundsToday(notes, "2026-12-08T15:00:00Z"), 2);
+  assert.equal(fixRoundsToday(notes, "2026-12-07T23:59:59Z"), 1);
+  assert.equal(fixRoundsToday(notes, "2026-12-09T00:00:00Z"), 0);
+});
+
+test("green red: the rerun and fix comments say what the shift did, and only a fix push gets a line below the review", () => {
+  const rr = greenComment({ green: "rerun", status: "requested", head: SHA("a"), checks: ["check", "e2e"] });
+  assert.deepEqual(parseGreen(rr.split("\n")[0]), { green: "rerun", status: "requested", head: SHA("a"), checks: ["check", "e2e"] });
+  assert.match(rr, /shift: re-ran the failed checks `check`, `e2e` on aaaaaaa once\. If they fail again, a fix round follows \(at most 2 per PR per day\)\./);
+  const fx = greenComment({ green: "fix", status: "pushed", why: "red", head: SHA("a"), pushed: SHA("b"), checks: ["check"], review: "No blockers", summary: "the parser\nkeeps `a` <b>" });
+  assert.match(fx, /shift: the check `check` failed on aaaaaaa and again after a re-run\. Fixed in bbbbbbb: the parser keeps 'a' &lt;b&gt;\. Confirming review on bbbbbbb: No blockers\./);
+  assert.equal(parseGreen(fx.split("\n")[0]).summary, undefined);
+  assert.throws(() => greenComment({ green: "fix", status: "pushed", head: SHA("a"), pushed: SHA("b"), checks: ["check"] }), /summary/);
+  const section = greenSection([
+    shiftNote({ green: "merge", status: "pushed", why: "behind", head: SHA("a"), pushed: SHA("b"), default: SHA("d"), review: "No blockers" }, { created_at: "2026-12-08T10:00:00Z" }),
+    reran(["check"], "2026-12-08T11:00:00Z", SHA("b")),
+    shiftNote({ green: "fix", status: "pushed", why: "red", head: SHA("b"), pushed: SHA("c"), checks: ["check"], review: "1 minor" }, { created_at: "2026-12-08T12:00:00Z" }),
+  ]);
+  assert.deepEqual(section.split("\n").slice(2, 4), [
+    "- 2026-12-08 10:00 UTC: merged the default branch in (behind), pushed bbbbbbb; confirming review: No blockers.",
+    "- 2026-12-08 12:00 UTC: fixed the failing check `check` (red), pushed ccccccc; confirming review: 1 minor.",
+  ]);
+});
+
+test("green plan red: a re-run is the pass's own call and holds no job slot; a fix round is a job like a merge", () => {
+  const failing = [ckRun("check", { conclusion: "failure" })];
+  const input = { now: RED_NOW, repos: [{ repo: "acme/app", defaultSha: SHA("d"), green: [redOf(7, failing), redOf(8, failing, { shift: [reran(["check"])] }), readyOf(9, { behindBy: 1 })] }] };
+  const plan = greenPlan(input, { jobs: [], alive: () => false, env: { SHIP_HOME: "/h" } });
+  assert.deepEqual(plan.rerun, [{ repo: "acme/app", pr: 7, head: SHA("a"), runs: [555], checks: ["check"] }]);
+  assert.deepEqual(plan.start.map((s) => [s.pr, s.why, s.checks]), [[8, "red", ["check"]]]);
+  assert.deepEqual(plan.waiting.map((w) => [w.pr, w.why]), [[9, "busy"]]);
+  const paused = greenPlan({ ...input, repos: [{ ...input.repos[0], shipping: "- **Shift:** paused\n" }] }, { jobs: [], alive: () => false });
+  assert.deepEqual([paused.rerun, paused.waiting.map((w) => w.why)], [[], ["paused", "paused", "paused"]]);
+});
+
+test("cli: green-choice reads now from its input for the daily cap", () => {
+  const two = [reran(["check"]), fixed("2026-12-08T01:00:00Z"), fixed("2026-12-08T02:00:00Z")];
+  const input = (now) => JSON.stringify({ repo: "acme/app", now, pr: redOf(7, [ckRun("check", { conclusion: "failure" })], { shift: two }) });
+  const at = (now) => JSON.parse(spawnSync("node", [script, "green-choice"], { encoding: "utf8", input: input(now) }).stdout);
+  assert.equal(at("2026-12-08T20:00:00Z").why, "fix-cap");
+  assert.equal(at("2026-12-09T00:00:01Z").action, "fix");
 });

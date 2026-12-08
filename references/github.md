@@ -51,6 +51,7 @@ Search queries (`q=repo:…`) never fill `{owner}/{repo}`: always write the repo
 | A PR's timeline | `gh api repos/{owner}/{repo}/issues/<n>/timeline` | none; take the PR's creation time instead of its `ready_for_review` event |
 | A PR's reviews and comments | `gh api repos/{owner}/{repo}/pulls/<n>/reviews`, `.../pulls/<n>/comments`, `.../issues/<n>/comments` | `pull_request_read` `get_reviews`, `get_review_comments`, `get_comments` |
 | A failed job's log | `gh api repos/{owner}/{repo}/actions/jobs/<job id>/logs` (a GitHub Actions check run's id is its job id) | `get_job_logs` with `failed_only` (actions toolset) |
+| Re-run a run's failed jobs | `gh api -X POST repos/{owner}/{repo}/actions/runs/<run id>/rerun-failed-jobs` (the run id is in a GitHub Actions check run's `details_url`, `/actions/runs/<run id>/`); a token needs the Actions permission (write) | `rerun_failed_jobs` (actions toolset) |
 | A workflow's latest runs | `gh api 'repos/{owner}/{repo}/actions/workflows/<file>/runs?event=<event>&per_page=1'` | `list_workflow_runs` |
 | Your access to a repository | `gh api repos/<owner>/<repo> --jq .permissions` (`admin`, `maintain`, `push`, `triage`, `pull`) | none: try the write and read the error |
 | The authenticated user | `gh api user --jq .login` | `get_me` |
