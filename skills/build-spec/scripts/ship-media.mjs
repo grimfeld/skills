@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Publishes a PR's screenshots to the repo's orphan `ship-media` branch.
+// Publishes a PR's screenshots to the repo's orphan `ship-media` branch, and prunes old ones.
 //
 //   node ship-media.mjs publish <pr> <manifest.json> [--repo <owner>/<repo>] [--remote <name>]
 //     Run with cwd inside the clone. manifest.json is a JSON array, in step order, of
@@ -14,7 +14,20 @@
 //     `ship-media: clear #<n> [skip ci]` commit and prints {"cleared":true}. When the branch or the
 //     folder isn't there it makes no commit, creates no branch, prints {"cleared":false} and exits 0.
 //
-//   On failure either command exits 1 with one line on stderr starting `ship-media: `.
+//   node ship-media.mjs folders [--remote <name>]
+//     Prints a JSON array of the PR numbers that have a pr-<n>/ folder on <remote>'s `ship-media`
+//     branch, sorted; [] when the branch isn't there. Read-only.
+//
+//   node ship-media.mjs prune <prs.json> [--now <ISO>] [--remote <name>]
+//     prs.json is a JSON array of {number, state, closed_at, merged_at}, as GitHub's pulls API gives
+//     them. Removes the pr-<n>/ folders of PRs closed or merged more than 30 days
+//     before --now (default: the current time; a test seam), all in one
+//     `ship-media: remove folders of PRs closed over 30 days ago [skip ci]` commit, and prints
+//     {"removed":[<n>, …]}. Open PRs, recently closed ones, closed ones with no date and folders
+//     with no PR in the list are kept. When the branch isn't there or nothing is expired it makes
+//     no commit, prints {"removed":[]} and exits 0.
+//
+//   On failure any command exits 1 with one line on stderr starting `ship-media: `.
 //
 // Only git plumbing on a temporary index: the caller's working tree, index, HEAD and local
 // branches are never touched. Other folders on the branch are kept.
@@ -183,23 +196,105 @@ export function clear({ cwd = process.cwd(), pr, remote = "origin" }) {
   return commit !== null;
 }
 
-const USAGE = "usage: ship-media.mjs publish <pr> <manifest.json> [--repo <owner>/<repo>] [--remote <name>] | clear <pr> [--remote <name>]";
+// The cleanup rule: a closed PR's folder is kept this many days.
+const KEEP_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// The folders to delete, by the cleanup rule. folders: PR numbers that have a pr-<n>/ folder.
+// prs: {number, state, closed_at, merged_at} as GitHub's pulls API gives them. A folder goes when
+// its PR is closed (merged or not) and its closed_at (else merged_at) is more than KEEP_DAYS days
+// before now. Open PRs, PRs closed within KEEP_DAYS, closed PRs with no date and folders with no
+// matching PR are kept. Returns the numbers sorted ascending.
+export function expiredFolders({ folders, prs, now }) {
+  const t = now instanceof Date ? now.getTime() : Date.parse(now);
+  if (!Number.isFinite(t)) fail(`now must be a date, not "${now}"`);
+  // The PR list is builder-written JSON: junk entries (no number) are skipped, not errors.
+  const byNumber = new Map(prs.map((p) => [Number(p?.number), p]));
+  return [...new Set(folders.map(Number))]
+    .filter((n) => {
+      const pr = byNumber.get(n);
+      if (pr?.state !== "closed") return false;
+      const when = Date.parse(pr.closed_at ?? pr.merged_at ?? "");
+      return Number.isFinite(when) && t - when > KEEP_DAYS * DAY_MS;
+    })
+    .sort((a, b) => a - b);
+}
+
+// The PR numbers that have a pr-<n>/ folder on <remote>'s ship-media branch, sorted; [] when the
+// branch is missing. Read-only: fetches the branch into refs/remotes/<remote>/ship-media.
+export function listFolders({ cwd = process.cwd(), remote = "origin" } = {}) {
+  git(cwd, ["rev-parse", "--git-dir"]);
+  const ls = run(cwd, ["ls-remote", "--exit-code", remote, `refs/heads/${BRANCH}`]);
+  if (ls.status === 2) return [];
+  if (!ls.ok) fail(`can't read ${remote}: ${ls.err.split("\n").pop()}`);
+  const tracking = `refs/remotes/${remote}/${BRANCH}`;
+  git(cwd, ["fetch", "-q", "--no-tags", remote, `+refs/heads/${BRANCH}:${tracking}`]);
+  return git(cwd, ["ls-tree", "-d", "--name-only", "-z", `${tracking}^{tree}`])
+    .split("\0")
+    .map((name) => name.match(/^pr-(\d+)$/)?.[1])
+    .filter(Boolean)
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
+// Removes the folders of PRs closed over KEEP_DAYS days ago (by expiredFolders) from the ship-media
+// branch, all in one commit. prs as for expiredFolders. Returns the removed PR numbers; [] (and no
+// commit) when the branch is missing or nothing is expired.
+export function prune({ cwd = process.cwd(), remote = "origin", prs, now = new Date() }) {
+  if (!Array.isArray(prs)) fail("the PR list must be a JSON array of {number, state, closed_at, merged_at}");
+  const expired = expiredFolders({ folders: listFolders({ cwd, remote }), prs, now });
+  if (expired.length === 0) return [];
+  let removed = [];
+  commitShipMedia({
+    cwd,
+    remote,
+    message: `ship-media: remove folders of PRs closed over ${KEEP_DAYS} days ago [skip ci]`,
+    change(index) {
+      // The branch may have moved (or gone) since it was listed: remove only what is still there.
+      removed = expired.filter((n) => index.has(`pr-${n}/`));
+      for (const n of removed) index.removeFolder(`pr-${n}/`);
+      return removed.length > 0;
+    },
+  });
+  return removed;
+}
+
+const USAGE = "usage: ship-media.mjs publish <pr> <manifest.json> [--repo <owner>/<repo>] [--remote <name>] | clear <pr> [--remote <name>] | folders [--remote <name>] | prune <prs.json> [--now <ISO>] [--remote <name>]";
+
+// prune's arguments from the CLI: reads the PR list file; --now is checked by expiredFolders.
+function pruneArgs(pos, opts) {
+  let prs;
+  try {
+    prs = JSON.parse(readFileSync(pos[0], "utf8"));
+  } catch (e) {
+    fail(`can't read the PR list ${pos[0]}: ${e.message}`);
+  }
+  return { prs, now: opts.now ?? new Date(), remote: opts.remote ?? "origin" };
+}
 
 function main(argv) {
   try {
     const [cmd, ...rest] = argv;
-    if (cmd !== "publish" && cmd !== "clear") fail(USAGE);
+    if (!["publish", "clear", "folders", "prune"].includes(cmd)) fail(USAGE);
     const pos = [];
     const opts = {};
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i];
-      if (a === "--remote" || (a === "--repo" && cmd === "publish")) {
+      if (a === "--remote" || (a === "--repo" && cmd === "publish") || (a === "--now" && cmd === "prune")) {
         if (rest[i + 1] === undefined) fail(`${a} needs a value`);
         opts[a.slice(2)] = rest[++i];
       } else if (a.startsWith("--")) fail(`unknown option ${a}`);
       else pos.push(a);
     }
-    if (pos.length !== (cmd === "publish" ? 2 : 1)) fail(USAGE);
+    if (pos.length !== { publish: 2, clear: 1, folders: 0, prune: 1 }[cmd]) fail(USAGE);
+    if (cmd === "prune") {
+      process.stdout.write(`${JSON.stringify({ removed: prune(pruneArgs(pos, opts)) })}\n`);
+      return 0;
+    }
+    if (cmd === "folders") {
+      process.stdout.write(`${JSON.stringify(listFolders({ remote: opts.remote ?? "origin" }))}\n`);
+      return 0;
+    }
     if (cmd === "clear") {
       process.stdout.write(`${JSON.stringify({ cleared: clear({ pr: pos[0], remote: opts.remote ?? "origin" }) })}\n`);
       return 0;
