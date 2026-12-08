@@ -114,12 +114,12 @@ test("green: the section below the review lists each shift push, oldest first, f
   assert.equal(greenSection([]), null);
 });
 
-const jobOf = (pr, extra = {}) => ({ repo: "acme/app", pr, head: SHA("a"), pid: 4242, path: `/h/worktrees/acme-app/green-pr-${pr}`, ...extra });
+const jobOf = (pr, extra = {}) => ({ repo: "acme/app", pr, head: SHA("a"), pid: 4242, path: `/h/green/worktrees/acme-app/green-pr-${pr}`, ...extra });
 const greenInput = (prs, extra = {}) => ({ repos: [{ repo: "acme/app", defaultSha: SHA("d"), green: prs, ...extra }] });
 
 test("green plan: one job per repo at a time, lowest PR first; the rest wait for the next pass", () => {
   const plan = greenPlan(greenInput([readyOf(9, { behindBy: 1 }), readyOf(7, { behindBy: 1 }), readyOf(8)]), { jobs: [], alive: () => false, env: { SHIP_HOME: "/h" } });
-  assert.deepEqual(plan.start, [{ repo: "acme/app", pr: 7, action: "merge", branch: "spec/7-thing", head: SHA("a"), default: SHA("d"), why: "behind", path: "/h/worktrees/acme-app/green-pr-7" }]);
+  assert.deepEqual(plan.start, [{ repo: "acme/app", pr: 7, action: "merge", branch: "spec/7-thing", head: SHA("a"), default: SHA("d"), why: "behind", path: "/h/green/worktrees/acme-app/green-pr-7" }]);
   assert.deepEqual(plan.waiting.map((w) => [w.pr, w.why]), [[9, "busy"]]);
   assert.deepEqual(plan.none.map((w) => [w.pr, w.why]), [[8, "up-to-date"]]);
 });
@@ -185,7 +185,10 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   assert.equal(out.status, 0, out.stderr);
   const started = JSON.parse(out.stdout);
   assert.equal(started.started, true);
-  assert.equal(started.path, join(env.SHIP_HOME, "worktrees", "acme-app", "green-pr-7"));
+  // The job's own clone and worktree, apart from the Mac runner's clone and build worktrees.
+  assert.equal(started.path, join(env.SHIP_HOME, "green", "worktrees", "acme-app", "green-pr-7"));
+  assert.equal(existsSync(shipDirs("acme/app", env).clone), false);
+  assert.equal(existsSync(shipDirs("acme/app", env).worktrees), false);
   assert.equal(readFileSync(join(started.path, "b.txt"), "utf8"), "b");
   const [job] = readGreenJobs(env);
   assert.deepEqual([job.repo, job.pr, job.head], ["acme/app", 7, sha]);
@@ -193,13 +196,13 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   // the detached job ran in the worktree with the job's arguments
   for (let i = 0; i < 50 && !existsSync(join(bin, "args")); i++) spawnSync("sleep", ["0.1"]);
   assert.equal(readFileSync(join(bin, "args"), "utf8").split("\n")[1], "/ship:shift green acme/app#7");
-  // The branch is fetched into a private ref of ship's clone, never FETCH_HEAD, which a Mac build's
-  // fetch in the same clone could overwrite.
-  const clone = shipDirs("acme/app", env).clone;
+  // The branch is fetched into a private ref of the green jobs' clone, never FETCH_HEAD.
+  const clone = join(env.SHIP_HOME, "green", "clones", "acme-app");
   assert.equal(g(["rev-parse", "refs/ship/green/7"], clone), sha);
   assert.equal(existsSync(join(clone, ".git", "FETCH_HEAD")), false);
   // A reused worktree is forced back to the head and cleaned, and ship's git runs no hook planted
   // in the clone.
+  mkdirSync(join(clone, ".git", "hooks"), { recursive: true });
   writeFileSync(join(clone, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${bin}/hooked"\n`, { mode: 0o755 });
   writeFileSync(join(started.path, "b.txt"), "changed");
   writeFileSync(join(started.path, "planted.txt"), "x");
@@ -224,6 +227,54 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   assert.deepEqual(JSON.parse(moved.stdout).started, false);
   const bad = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-$(x)", "--head", sha, "--action", "merge"], { encoding: "utf8", env: full });
   assert.equal(bad.status, 1);
+});
+
+test("cli: green-start never runs config a PR's checks planted in the green jobs' clone, nor hands it the token", () => {
+  const env = homeEnv();
+  const g = (args, cwd) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const src = mkdtempSync(join(tmpdir(), "shift-green-src-"));
+  g(["init", "--quiet", "-b", "main", src]);
+  for (const kv of [["user.email", "t@example.com"], ["user.name", "t"]]) g(["config", ...kv], src);
+  writeFileSync(join(src, "a.txt"), "a");
+  g(["add", "."], src);
+  g(["commit", "--quiet", "-m", "main"], src);
+  g(["switch", "--quiet", "-c", "spec/7-thing"], src);
+  writeFileSync(join(src, "b.txt"), "b");
+  g(["add", "."], src);
+  g(["commit", "--quiet", "-m", "feature"], src);
+  const sha = g(["rev-parse", "HEAD"], src);
+  g(["switch", "--quiet", "main"], src);
+  const bin = mkdtempSync(join(tmpdir(), "shift-green-bin-"));
+  const fake = join(bin, "claude");
+  writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const full = { ...process.env, ...env, GH_TOKEN: "secret", SHIP_COPY_REMOTE: src, SHIP_CLAUDE: fake };
+  const start = () => spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha, "--action", "merge"], { encoding: "utf8", env: full });
+  const first = start();
+  assert.equal(first.status, 0, first.stderr);
+  // What a job's local checks could write in the clone, through its worktree: a smudge filter with
+  // the attributes that apply it, an upload-pack command (run by the fetch, for a local remote).
+  const clone = join(env.SHIP_HOME, "green", "clones", "acme-app");
+  const ran = join(bin, "ran");
+  g(["config", "filter.p.smudge", `sh -c 'echo "smudge \${GH_TOKEN:-none}" >> ${ran}; cat'`], clone);
+  g(["config", "remote.origin.uploadpack", `sh -c 'echo "upload-pack \${GH_TOKEN:-none}" >> ${ran}; exec git-upload-pack "$@"' upload-pack`], clone);
+  mkdirSync(join(clone, ".git", "info"), { recursive: true });
+  writeFileSync(join(clone, ".git", "info", "attributes"), "* filter=p\n");
+  const again = start();
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).started, true);
+  assert.equal(existsSync(ran), false, existsSync(ran) ? readFileSync(ran, "utf8") : "");
+  assert.doesNotMatch(g(["config", "--list", "--local"], clone), /filter\.p|uploadpack/);
+  assert.equal(existsSync(join(clone, ".git", "info", "attributes")), false);
+  assert.equal(readFileSync(join(JSON.parse(again.stdout).path, "b.txt"), "utf8"), "b");
+  // Attributes alone (naming a filter the owner's own git config defines) count as planted too.
+  mkdirSync(join(clone, ".git", "info"), { recursive: true });
+  writeFileSync(join(clone, ".git", "info", "attributes"), "* filter=lfs\n");
+  assert.equal(start().status, 0);
+  assert.equal(existsSync(join(clone, ".git", "info", "attributes")), false);
 });
 
 // --- red and flaky checks, and the daily fix-round cap (#336)

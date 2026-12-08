@@ -27,8 +27,10 @@ export const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
 // An issue's or a PR's label names, from GitHub's label objects or plain names.
 export const labelNames = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
 
-// git in a folder whose files the PR's code can write (a prepared copy, a green job's worktree)
-// runs with hooks and fsmonitor off, so it never runs what the branch planted.
+// ship's git on a clone whose worktree holds the PR's code (a prepared copy's, a green job's) runs
+// with hooks and fsmonitor off, so no hook or fsmonitor command the PR's code planted runs. That is
+// all it turns off: config the PR's code writes (a filter, an include) is caught by copies.mjs's
+// cloneTampered before the clone's credentialed fetch, and every other call runs without the token.
 export const COPY_GIT_CONFIG = Object.freeze(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
 
 // The config file's text (undefined or "" for none) → the config with its defaults filled in.

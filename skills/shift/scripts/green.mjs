@@ -21,7 +21,8 @@
 //     `rerun` lists the workflow runs the pass re-runs itself.
 //
 //   green-start --repo <owner/repo> --pr <n> --branch <head branch> --head <sha> --action merge|fix [--default <sha>]
-//     Starts one job: the PR's branch in its worktree (~/.ship/worktrees/<owner>-<repo>/green-pr-<n>)
+//     Starts one job: the PR's branch in its worktree (~/.ship/green/worktrees/<owner>-<repo>/green-pr-<n>,
+//     a worktree of the green jobs' own clone)
 //     when still at <sha>, then `claude -p "/ship:shift green <owner/repo>#<n>" --permission-mode
 //     dontAsk --allowedTools <GREEN_TOOLS>` there, detached, recorded in
 //     ~/.ship/shift/green/<owner>-<repo>-<n>.json (its action, head, default tip, and every start
@@ -35,13 +36,13 @@
 //     when the shift never pushed.
 //
 // Errors print `shift: <message>` on stderr and exit 1.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { builderEnv, cloneOrFetch, makeGit, pidAlive, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
-import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { checkRepo, COPY_GIT_CONFIG, isObject, isRepo, labelNames, PRIVATE_DIR, PRIVATE_FILE, privateDirs, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
+import { builderEnv, pidAlive, SAFE_BRANCH } from "../../day-shift/scripts/mac-runner.mjs";
+import { sideDirs, sideGit, syncSideClone } from "./copies.mjs";
+import { checkRepo, isObject, isRepo, labelNames, PRIVATE_DIR, PRIVATE_FILE, privateDirs, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
 
 const SHA40 = /^[0-9a-f]{40}$/;
 const PR_NUMBER = /^[1-9]\d{0,8}$/;
@@ -278,8 +279,9 @@ export function greenSection(comments) {
   ].join("\n");
 }
 
-// The job's worktree: beside the Mac runner's build worktrees and the prepared copies.
-export const greenPath = (repo, pr, env = process.env) => join(shipDirs(repo, env).worktrees, `green-pr-${Number(pr)}`);
+// The job's worktree: a worktree of the green jobs' own clone (copies.mjs's sideDirs, under
+// ~/.ship/green), apart from the Mac runner's clone and the prepared copies'.
+export const greenPath = (repo, pr, env = process.env) => join(sideDirs(repo, "green", env).worktrees, `green-pr-${Number(pr)}`);
 
 // One pass's green plan. input: pass.json, each repo with `defaultBranch`, `defaultSha` and `green` (its open PRs
 // as greenChoice reads them); jobs: the job records ({repo, pr, action, head, default, pid, started_at,
@@ -350,17 +352,19 @@ export function readGreenJobs(env = process.env) {
   }).sort((a, b) => a.repo.localeCompare(b.repo) || a.pr - b.pr);
 }
 
-// Starts one job: fetches the PR's branch into ship's clone under a private ref
-// (refs/ship/green/<pr>, so no FETCH_HEAD another fetch in the same clone could overwrite), checks
-// it is still at `head` (the head the pass read), puts it in the job's worktree (a reused one forced
-// back to it and cleaned of every file git doesn't track), then starts `claude <greenArgv>` there,
-// detached, with the Mac runner's variables (the shift's token included: the job pushes and
-// comments). Every git call runs with hooks and fsmonitor off (COPY_GIT_CONFIG): the worktree holds
-// the PR's code. → {started: true, pid, path, log} or {started: false, why: "moved", sha}.
+// Starts one job: fetches the PR's branch into the green jobs' own clone under a private ref
+// (refs/ship/green/<pr>, no FETCH_HEAD), checks it is still at `head` (the head the pass read), puts
+// it in the job's worktree, made afresh, then starts `claude <greenArgv>` there, detached, with the
+// Mac runner's variables (the shift's token included: the job pushes and comments, and runs the
+// PR's local checks). Those checks can write the clone's config through the worktree, so ship's git
+// treats the clone as copies.mjs treats the copies': it is checked before the fetch and cloned again
+// when it holds config, hooks or attributes ship didn't write (syncSideClone); the clone and the
+// fetch are the only calls with the token; every call runs from the clone, never the worktree, with
+// hooks and fsmonitor off. The worktree is never reused: its folder and the clone's admin folder for
+// it are the PR's to write, so a leftover one is deleted and the clone forgets it.
+// → {started: true, pid, path, log} or {started: false, why: "moved", sha}.
 // $SHIP_CLAUDE stands in for claude, $SHIP_COPY_REMOTE for the repo's URL (tests).
 export function startGreen({ repo, pr, action, branch, head, default: defaultSha = null }, env = process.env) {
-  // git gets the Mac runner's variables: a private repo's fetch needs the credentials.
-  const git = makeGit({ env: builderEnv(env), pre: COPY_GIT_CONFIG, clean: scrub });
   checkRepo(repo);
   checkPr(pr);
   if (typeof branch !== "string" || !SAFE_BRANCH.test(branch)) throw new Error(`not a shell-safe branch name: ${JSON.stringify(branch)}`);
@@ -368,20 +372,16 @@ export function startGreen({ repo, pr, action, branch, head, default: defaultSha
   if (action !== "merge" && action !== "fix") throw new Error(`action must be merge or fix: ${JSON.stringify(action)}`);
   if (defaultSha !== null && !SHA40.test(String(defaultSha))) throw new Error(`default must be a full commit SHA: ${JSON.stringify(defaultSha)}`);
   const path = greenPath(repo, pr, env);
-  const { clone } = shipDirs(repo, env);
+  const { clone } = sideDirs(repo, "green", env);
+  const git = sideGit(repo, "green", env);
   const ref = `refs/ship/green/${Number(pr)}`;
-  cloneOrFetch(clone, { git, remote: env.SHIP_COPY_REMOTE || `https://github.com/${repo}.git`, refspecs: [`+refs/heads/${branch}:${ref}`] });
+  syncSideClone(repo, "green", { env, remote: env.SHIP_COPY_REMOTE || `https://github.com/${repo}.git`, refspecs: [`+refs/heads/${branch}:${ref}`] });
   const sha = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], clone).trim();
   if (sha !== head) return { started: false, why: "moved", sha };
-  if (existsSync(join(path, ".git"))) {
-    try { git(["merge", "--abort"], path); } catch { /* no merge in progress */ }
-    git(["checkout", "--quiet", "--detach", "--force", sha], path);
-    git(["clean", "-fdxq"], path);
-  } else {
-    mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR });
-    git(["worktree", "prune"], clone);
-    git(["worktree", "add", "--quiet", "--detach", path, sha], clone);
-  }
+  rmSync(path, { recursive: true, force: true });
+  git(["worktree", "prune"], clone);
+  mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR });
+  git(["worktree", "add", "--quiet", "--detach", path, sha], clone);
   privateDirs(shiftDirs(env));
   mkdirSync(greenDir(env), { recursive: true, mode: PRIVATE_DIR });
   chmodSync(greenDir(env), PRIVATE_DIR);
