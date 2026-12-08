@@ -700,6 +700,16 @@ test("plan: a start that timed out holds its spec for one pass, counted in fligh
   assert.equal(later.inFlight, 0);
 });
 
+test("plan: a timed-out start whose spec went spec:building stays in flight until a newer status", () => {
+  const lines = [logLine({ at: "2026-12-08T22:00:00Z", event: "uncertain", repo: "acme/a", number: 1 })];
+  const building = planOf([repoOf("acme/a", [issue(1, { labels: ["spec:building"] }), issue(2)])], lines);
+  assert.equal(building.inFlight, 1);
+  assert.deepEqual(picked(building), ["a#2"]);
+  assert.deepEqual(building.skipped.map((x) => [x.number, x.why]), [[1, "uncertain"]]);
+  const reported = issue(1, { labels: ["spec:building"], comments: [note({ status: "ready", pr: 9 }, "2026-12-08T22:30:00Z")] });
+  assert.equal(planOf([repoOf("acme/a", [reported])], lines).inFlight, 0);
+});
+
 // --- dispatch: the usage limit and the log
 
 const NOW = new Date(2026, 11, 8, 14, 10); // 14:10 local

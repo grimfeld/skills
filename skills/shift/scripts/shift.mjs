@@ -62,14 +62,15 @@
 //     stop's reset is ahead (limitReset), dispatch is empty. A build in flight counts against the
 //     cap: a trusted dispatch comment no build status has ended (day-shift.mjs's shiftInFlight), or
 //     a start shift.log has and GitHub doesn't, newer than the issue's latest status: `uncommented`
-//     (its dispatched comment is due) or a timed-out start held for one pass (`uncertain`).
+//     (its dispatched comment is due) or a timed-out start (`uncertain`), held for one pass while
+//     the issue is spec:ready and for as long as it is spec:building.
 //
 //   start-cloud --repo <owner/repo> --spec <n> | --bug <n>
 //     Starts one cloud build: `claude --cloud "<session check + builder prompt>" --output-format
 //     json` from ship's clone of the repo (~/.ship/clones/<owner>-<repo>, cloned if missing).
 //     Prints {started: true, session} and logs the dispatch; or {started: false, usageLimit: true,
 //     reset} and logs the stop (queue then waits for reset); or {started: false, uncertain: true,
-//     error} when claude didn't return in time, logged `uncertain` (queue holds the spec one pass);
+//     error} when claude didn't return in time, logged `uncertain` (queue holds the spec: see queue);
 //     or {started: false, error}.
 //     $SHIP_CLAUDE stands in for claude, $SHIP_CLOUD_CWD for the clone (tests).
 //
@@ -272,7 +273,8 @@ export function loggedStarts(lines) {
 
 // How one issue stands for the queue: in flight from its comment (`comment`), in flight from the
 // log alone (`logged`: started, its dispatched comment not posted yet), held after a start that
-// timed out (`uncertain`, for one pass: INTERVAL seconds after it), or not in flight (null).
+// timed out (`uncertain`: for one pass, INTERVAL seconds after it, while the issue is still
+// spec:ready; for as long as it is spec:building, the build having started), or not in flight (null).
 // A log event counts only when it is newer than the issue's latest trusted status: a build's
 // report, or the dispatched comment itself, settles it.
 function flightOf(issue, logged, now) {
@@ -282,7 +284,8 @@ function flightOf(issue, logged, now) {
   const last = trustedStatuses(issue).at(-1);
   if (last && Date.parse(last.created_at) >= Date.parse(logged.at)) return null;
   if (logged.event === "dispatched") return { by: "logged", host: logged.host === "mac" ? "mac" : "cloud" };
-  return now.getTime() - Date.parse(logged.at) < INTERVAL * 1000 ? { by: "uncertain", host: "cloud" } : null;
+  const held = labelNames(issue).includes("spec:building") || now.getTime() - Date.parse(logged.at) < INTERVAL * 1000;
+  return held ? { by: "uncertain", host: "cloud" } : null;
 }
 
 // The comment a pass posts for a start its log has and GitHub doesn't: the log event's host and
@@ -322,7 +325,7 @@ export function queue(repos, { cap, after = null, logged = new Map(), now = new 
         flying++;
         if (f.host === "mac") macFlying++;
         if (f.by === "logged") uncommented.push(uncommentedOf(r.repo, issue.number, log));
-        if (f.by === "uncertain") skipped.push({ repo: r.repo, number: issue.number, why: "uncertain", reason: `its start at ${log.at} timed out: held for one pass` });
+        if (f.by === "uncertain") skipped.push({ repo: r.repo, number: issue.number, why: "uncertain", reason: `its start at ${log.at} timed out: held ${labelNames(issue).includes("spec:building") ? "while spec:building" : "for one pass"}` });
       } else if (labelNames(issue).includes("spec:ready")) ready.push(issue);
     }
     macFree.set(r.repo, { free: environment.macBuildsAtOnce - macFlying, atOnce: environment.macBuildsAtOnce });
