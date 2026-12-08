@@ -954,9 +954,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     }, { refetch: false });
   }
 
-  // ---- Run a skill: a card's button, or a project row's Land, starts a Claude cloud session on its
-  // repo, through Claude Code Remote, with the skill's command (board.mjs's skillFor, or LAND) as its
-  // first message. One create_session per click, never retried: a failed start may still have made a session.
+  // ---- Run a skill: a Your move row's Continue or Start, or a project row's Land, starts a Claude cloud
+  // session on its repo, through Claude Code Remote, with the skill's command (the row's own, or LAND) as
+  // its first message. One create_session per click, never retried: a failed start may still have made a session.
   const SESSION_TOOLS = ["list_environments", "create_session"];
   const sessionsOn = () => SESSION_TOOLS.every((t) => state.tools.remote.has(t));
   const SESSIONS_URL = "https://claude.ai/code";
@@ -993,16 +993,15 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   // The environment chosen for a project, per viewer: { id, name }, or null when none is chosen yet.
-  // Cards and Land share it. Without browser storage the store's in-memory copy remembers it only until
+  // Rows and Land share it. Without browser storage the store's in-memory copy remembers it only until
   // the page is closed.
   const envKey = (full) => `env:${full.toLowerCase()}`;
   const storedEnv = (full) => { const v = store.get(envKey(full), null); return typeof v?.id === "string" ? v : null; };
   // What a session starts for: its repo, the words that name it, and its button's and "change" button's
-  // data-keys (also the action keys).
-  // prefix: a Your move row's own data-keys (its button and "change"), so focus never lands on the rail's
-  // card for the same item; the action key (key) stays the card's, so the row and the card share one state.
-  const skillTarget = (card, prefix = "") => ({ project: card.project, label: `#${card.number}`, key: `skill:${card.project}#${card.number}`,
-    buttonKey: `${prefix}skill:${card.project}#${card.number}`, changeKey: `${prefix}envchange:${card.project}#${card.number}` });
+  // data-keys. prefix: the row's own data-key prefix (its button and "change"); the action key (key) is
+  // the item's, one action state per item.
+  const skillTarget = (row, prefix) => ({ project: row.project, label: `#${row.number}`, key: `skill:${row.project}#${row.number}`,
+    buttonKey: `${prefix}skill:${row.project}#${row.number}`, changeKey: `${prefix}envchange:${row.project}#${row.number}` });
   const landTarget = (full) => ({ project: full, label: full, key: `land:${full}`, changeKey: `envchange:land:${full}` });
 
   // The picker: the viewer's environments, the current choice (else board.mjs's preselection) checked
@@ -1034,7 +1033,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
         dialog.removeEventListener("click", onBackdrop);
         if (dialog.open) dialog.close();
         resolve(env);
-        // The card was redrawn while the picker was open: the next paint focuses its replacement.
+        // The row was redrawn while the picker was open: the next paint focuses its replacement.
         focusNext = opener;
         scheduleRender();
       };
@@ -1062,7 +1061,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const choosing = singleFlight();
   const targetOfKey = (key) => key.replace(/^(skill|land):/, "");
 
-  // A run-a-skill click (a card's, or Land's) starts at once in the project's stored environment while
+  // A run-a-skill click (a row's, or Land's) starts at once in the project's stored environment while
   // it still exists; otherwise (first run, environment gone) the picker asks first. target: skillTarget
   // or landTarget. change: only pick and store, start nothing.
   function skillAction(target, skill, { change = false } = {}) {
@@ -1117,37 +1116,38 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return el("p", { class: cls }, el("span", { text: `Runs in ${env.name || env.id}` }), change);
   }
 
-  // A card's run-a-skill button (actionButton, so a pointer click just after the cards moved is
-  // held back like Approve's); once started, the "Open session" link in its place. Hidden without
-  // Claude Code Remote's session tools. A Your move row's Continue or Start is this too: prefix gives
-  // its nodes their own data-keys, label its button's words.
-  function renderSkill(card, { prefix = "", label } = {}) {
-    const skill = skillFor(card);
+  // A Your move row's run-a-skill button, Continue or Start (actionButton, so a pointer click just after
+  // the rows moved is held back like Approve's), starting the row's own command (board.mjs's yourMove:
+  // /ship:spec-me #n, /ship:design-me #n); once started, the "Open session" link in its place. Hidden
+  // without Claude Code Remote's session tools or a command. prefix gives its nodes their data-keys,
+  // label its button's words.
+  function renderSkill(row, prefix, label) {
+    const skill = row.command ? { label, command: row.command } : null;
     if (!skill || !sessionsOn()) return [];
-    const target = skillTarget(card, prefix);
+    const target = skillTarget(row, prefix);
     const key = target.key;
     const act = actions.get(key);
     if (act?.status === "done") return [openSession(target.buttonKey, act.url), el("p", { class: "act-done", text: act.text })];
     const running = act?.status === "running";
     // Another environment is being chosen: this one waits (aria-disabled, its click announced).
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
-    const [button] = actionButton({ key: target.buttonKey, text: running && !act.choosing ? "Starting…" : label ?? skill.label, busy: running,
+    const [button] = actionButton({ key: target.buttonKey, text: running && !act.choosing ? "Starting…" : skill.label, busy: running,
       waiting,
-      hint: `Start a Claude session on ${card.project} running ${skill.command}`, onClick: () => skillAction(target, skill) });
+      hint: `Start a Claude session on ${row.project} running ${skill.command}`, onClick: () => skillAction(target, skill) });
     return [button, envLine(target, skill, running || waiting), act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null];
   }
 
-  // Land asks first, in place: "Land 2 PRs: #4, #7?" with Confirm and Cancel, listing the PRs the
-  // board shows carrying ship for that project. Projects whose Land is waiting on that answer:
+  // Land asks first, in place: "Land 2 PRs: #4, #7?" with Confirm and Cancel, listing the PRs in that
+  // project's Approved stage. Projects whose Land is waiting on that answer:
   const confirming = new Map(); // project -> when it opened (performance.now()): Confirm ignores keys until SETTLE after
   let focusNext = null; // a data-key to focus after the next paint (Cancel hands focus back to Land)
 
   // A project row's Land and the line under it: the question, the gate, the error, or the stored
   // environment. Land starts /ship:land in a Claude cloud session on the repo (board.mjs's landFor,
-  // through skillAction, as a card's skill button does), and once started links the session in its
+  // through skillAction, as a row's Continue does), and once started links the session in its
   // place. Hidden without Claude Code Remote's session tools; off until ship.yml is version 3 or later
-  // and while no PR on the board carries ship.
-  function renderLand(full) {
+  // and while the project's Approved stage is empty. pipe: the project's pipeline (pipelineOf), or null.
+  function renderLand(full, pipe) {
     if (!sessionsOn()) return [];
     const target = landTarget(full);
     const key = target.key;
@@ -1155,9 +1155,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     // A started session keeps its link, and Land stays usable for the next batch.
     const done = act?.status === "done" ? [openSession(`session:${full}`, act.url, "small land"), el("p", { class: "land-msg act-done", text: act.text })] : [];
     const gate = gateOf(full, null);
-    const land = gate.ok ? landFor(cardsOf(full), loads.get(full)?.ship?.version) : null;
+    const land = gate.ok ? landFor(pipe?.prs.approved, loads.get(full)?.ship?.version) : null;
     let off = gate.ok ? null : gate.note;
-    if (land?.off === "no-ship") off = ["No PR here carries ship: approve one first."];
+    if (land?.off === "no-ship") off = ["No PR here is in Approved: approve one first."];
     else if (land?.off) off = [`Needs ship.yml version ${MIN_SHIP_VERSION} or later: run /ship:setup-ship to upgrade.`];
     const running = act?.status === "running";
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
@@ -1267,13 +1267,6 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       (prsClosed.length >= PR_PAGE.closed && last && Date.now() - Date.parse(last.updated_at) < LANDED_WINDOW);
   };
   const uncheckedOf = (load) => Object.values(load?.checks ?? {}).filter((c) => c.unknown).length;
-
-  function cardsOf(full) {
-    const load = loads.get(full);
-    if (!loaded(load)) return [];
-    const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
-    return toCards(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, Date.now());
-  }
 
   // The project's Your move rows (board.mjs's yourMove), with the status comments read so far and the
   // shift's snapshot (its questions for stuck specs), or null.
@@ -1472,7 +1465,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // progress, outcome, error, or why it's off: the gate, or a review missing or out of date (Approve is
   // withheld until the PR is reviewed again). One action state per PR (labelAction's pr:<project>#<n>),
   // so wherever it shows, it shows one outcome; prefix gives each place's button its own data-key.
-  function renderLabelAction(card, prefix = "act") {
+  function renderLabelAction(card, prefix) {
     if (!card.action) return [];
     const key = `pr:${card.project}#${card.number}`;
     let act = actions.get(key);
@@ -1494,7 +1487,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       act?.status === "done" ? el("p", { class: "act-done", text: act.text }) : null];
   }
 
-  function projectRow(full) {
+  // pipe: the project's pipeline (pipelineOf), for Land.
+  function projectRow(full, pipe) {
     const load = loads.get(full);
     // The newest morning page on the project's recent specs (no link without one).
     const morning = morningPage(Object.values(load?.comments ?? {}).flat());
@@ -1520,12 +1514,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const cut = prsCut(load) ? el("span", { class: "row-warn", text: "some PRs not shown" }) : null;
     return el("div", { class: "project", "data-project": full }, name,
       el("div", { class: "updated" }, load.storedAt ? `updated ${since(load.storedAt)}` : "", stale, warn, cut),
-      ...renderLand(full));
+      ...renderLand(full, pipe));
   }
 
   // ---- Your move: the main column. board.mjs's groupMoves orders the rows; each row says what to do,
   // gives its repo, item and age, and has one button, made by its group's entry in MOVE_ACTIONS.
-  // Its data-keys start "move" so focus never lands on the rail's card for the same item.
+  // Its data-keys start "move" so focus never lands on the rail's stage item for the same item.
 
   const VERDICT_TONE_CLASS = { good: "v-good", warn: "v-warn", bad: "v-bad" };
   const sep = () => el("span", { class: "sep", "aria-hidden": "true", text: "·" });
@@ -1559,7 +1553,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return preferPr && row.pr ? moveLink(key, row.pr.url, "Open PR", `PR #${row.pr.number}`) : moveLink(key, row.url, "Open spec", `#${row.number}`);
   };
 
-  // Each group's button. cardOf: the item's toCards card (Continue and Start read its labels).
+  // Each group's button.
   const MOVE_ACTIONS = {
     // Open PR, or the spec when no PR is known.
     // With the shift's question, or when it tried twice: Answer and a small Open spec or PR (answerButtons).
@@ -1568,17 +1562,16 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     review: (row) => renderLabelAction(row, "move-act"),
     // Continue: the item's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
     // without Claude Code Remote's session tools, the spec on GitHub.
-    finish: (row, cardOf) => runSkill(row, cardOf, "Continue", "Open spec"),
+    finish: (row) => runSkill(row, "Continue", "Open spec"),
     unblock: (row) => [moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open PR", `PR #${row.number}`)],
     // Start: /ship:design-me #n, as Continue; else the design issue on GitHub.
-    turn: (row, cardOf) => runSkill(row, cardOf, "Start", "Open design issue"),
+    turn: (row) => runSkill(row, "Start", "Open design issue"),
   };
 
-  // A row's run-a-skill button: renderSkill on the item's toCards card (skillFor reads its labels), so
-  // the session starts through skillAction, the page's one way to start one.
-  function runSkill(row, cardOf, label, fallback) {
-    const card = cardOf(row);
-    const nodes = card ? renderSkill(card, { prefix: "move-", label }) : [];
+  // A row's run-a-skill button: renderSkill with the row's command, so the session starts through
+  // skillAction, the page's one way to start one.
+  function runSkill(row, label, fallback) {
+    const nodes = renderSkill(row, "move-", label);
     return nodes.length ? nodes : [moveLink(`move-open:${row.project}#${row.number}`, row.url, fallback, `#${row.number}`)];
   }
 
@@ -1660,13 +1653,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // Turn into specs names the design in its what line, so its context line gives only the number.
   const TITLE_IN_WHAT = new Set(["turn"]);
 
-  function renderMove(row, cardOf) {
+  function renderMove(row) {
     const item = el("a", { href: row.url, target: "_blank", rel: "noopener", title: `#${row.number} ${row.title}`, "data-key": `move-item:${row.project}#${row.number}` },
       el("span", { class: "mono", text: `#${row.number}` }), ...(TITLE_IN_WHAT.has(row.group) ? [] : [" ", row.title]));
     const parts = [el("span", { class: "mono", text: row.project }), item, ...(MOVE_FACTS[row.group]?.(row) ?? []),
       el("time", { class: "mono", datetime: row.since, title: new Date(row.since).toLocaleString(), text: row.age })];
     const ctx = el("p", { class: "move-ctx" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])));
-    const act = (MOVE_ACTIONS[row.group]?.(row, cardOf) ?? []).filter(Boolean);
+    const act = (MOVE_ACTIONS[row.group]?.(row) ?? []).filter(Boolean);
     const what = row.ask ? questionLine(row) : [el("p", { class: "move-what", title: row.what, text: row.what })];
     return el("article", { class: `move${row.ask ? " has-ask" : ""}`, "data-project": row.project, "data-move": `${row.project}#${row.number}` },
       el("div", { class: "move-text" }, ...what, ctx, ...(row.ask ? answerBody(row) : [])),
@@ -1679,11 +1672,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // groups: groupMoves' answer. loading: some project hasn't answered yet (skeleton rows follow what has).
   // building: open spec:building specs across the loaded projects, and snapshot: the shift's (or null),
   // for the empty column.
-  function renderMoves(groups, { loading, building, snapshot, cardOf }) {
+  function renderMoves(groups, { loading, building, snapshot }) {
     const out = groups.map((g) => el("section", { class: `group t-${g.tone}`, "data-group": g.id, "aria-labelledby": `group-${g.id}` },
       el("h3", { id: `group-${g.id}` }, el("span", { class: "dot", "aria-hidden": "true" }), g.title,
         el("span", { class: "group-n mono", text: String(g.rows.length) }), el("span", { class: "group-hint", text: g.hint })),
-      el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r, cardOf)))));
+      el("div", { class: "rows" }, ...g.rows.map((r) => renderMove(r)))));
     if (loading) out.push(el("div", { class: "rows", "aria-label": "Loading" }, skeletonMove(), skeletonMove()));
     else if (!groups.length) out.push(el("p", { class: "clear", text: clearText(building, snapshot, Date.now()) }));
     $("moves").setAttribute("aria-busy", String(loading));
@@ -1827,19 +1820,18 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const stored = store.get(REPO_CHOICE, null);
     renderRepoPills(list, pickedRepo(stored, list));
     const inView = filterRepo(stored, list);
-    box.append(...inView.map((full) => projectRow(full)));
-    const loading = inView.some((full) => phaseOf(loads.get(full)) === "loading");
     const snapshot = shiftState(shiftRead).snapshot ?? null;
-    // The shown projects' rows and stages. The cards are what Continue and Start act from (cardOf).
+    // Each project's stage lists, once per paint (null until it has loaded): the shown ones' panels and
+    // Land, and every project's PR stages, so an approval's "moved to" outlives a filter change.
+    const pipes = new Map(list.map((full) => [full, pipelineOf(full, snapshot)]));
+    box.append(...inView.map((full) => projectRow(full, pipes.get(full))));
+    const loading = inView.some((full) => phaseOf(loads.get(full)) === "loading");
+    // The shown projects' rows and stages.
     const moveRows = inView.flatMap((full) => movesOf(full, snapshot));
     const building = inView.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
-    const cardsBy = new Map(inView.map((full) => [full, cardsOf(full)]));
-    const cardOf = (row) => cardsBy.get(row.project)?.find((c) => c.kind === row.kind && c.number === row.number);
-    const pipe = joinPipelines(inView.map((full) => pipelineOf(full, snapshot)).filter(Boolean));
-    // Every project's PR stages, so an approval's "moved to" outlives a filter change.
-    const allPipe = inView.length === list.length ? pipe : joinPipelines(list.map((full) => pipelineOf(full, snapshot)).filter(Boolean));
-    prStages = new Map(PIPELINE.prs.flatMap((s) => allPipe.prs[s.id].map((i) => [`pr:${i.project}#${i.number}`, s.title])));
-    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading, building, snapshot, cardOf }));
+    const pipe = joinPipelines(inView.map((full) => pipes.get(full)).filter(Boolean));
+    prStages = new Map([...pipes.values()].filter(Boolean).flatMap((p) => PIPELINE.prs.flatMap((s) => p.prs[s.id].map((i) => [`pr:${i.project}#${i.number}`, s.title]))));
+    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading, building, snapshot }));
     syncClamps();
     renderPipeline(pipe, { loading, repos: list });
     noteLayout([...moveRows.map((r) => `${r.group}:${r.project}#${r.number}`),

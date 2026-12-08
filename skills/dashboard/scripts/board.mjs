@@ -23,32 +23,6 @@ const isOwnPr = (project, pr) => String(pr?.head?.repo?.full_name ?? "").toLower
 const names = (labels) => (labels ?? []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean);
 const isSpec = (labels) => names(labels).some((n) => n.startsWith("spec:"));
 
-// Rules run in bucket order, and the first that matches places the item, so an item
-// matching several appears once, in the earliest bucket.
-const ISSUE_RULES = [
-  { when: (i) => i.open && i.l.has("spec:draft"), kind: "spec", bucket: "needs-you", reason: "draft" },
-  { when: (i) => i.open && i.l.has("spec:stuck"), kind: "spec", bucket: "needs-you", reason: "stuck" },
-  { when: (i) => i.open && i.l.has("design:ready"), kind: "design", bucket: "needs-you", reason: "design ready to turn into specs" },
-  { when: (i) => i.open && i.l.has("spec:ready"), kind: "spec", bucket: "ready", reason: "ready to build" },
-  { when: (i) => i.open && i.l.has("spec:building"), kind: "spec", bucket: "in-flight", reason: "building" },
-  // list_issues gives no close reason or close time: a spec closed in the last week is one whose
-  // last update is in the last week (closing updates it).
-  { when: (i, now) => !i.open && i.spec && now - Date.parse(i.updatedAt) < WEEK, kind: "spec", bucket: "landed", reason: "closed" },
-];
-
-function issueCard(project, issue, now, prs) {
-  const i = { l: new Set(names(issue.labels)), spec: isSpec(issue.labels), open: String(issue.state).toUpperCase() === "OPEN", updatedAt: issue.updated_at };
-  const rule = ISSUE_RULES.find((r) => r.when(i, now));
-  if (!rule) return null;
-  return {
-    project, number: issue.number, title: issue.title, url: `https://github.com/${project}/issues/${issue.number}`,
-    kind: rule.kind, bucket: rule.bucket, reason: rule.reason, since: issue.updated_at, age: ago(now - Date.parse(issue.updated_at)),
-    labels: [...i.l],
-    ...(rule.kind === "spec" ? { openQuestions: openQuestions(issue.body), pr: specPr(project, issue.number, prs) } : {}),
-    ...(rule.kind === "design" ? { designUrl: designLink(issue.body) } : {}),
-  };
-}
-
 // A spec's PR: one from the project itself (a fork's PR can claim any spec) whose description
 // closes it ("Closes #n", as GitHub reads closing keywords) or whose branch is the night shift's
 // spec/<n>-…. An open PR first, else the latest merged one; a PR closed unmerged never. Among
@@ -106,12 +80,6 @@ export function latestRuns(runs) {
   return [...latest.values(), ...unnamed];
 }
 
-// `check` is { check_runs, statuses } as pull_request_read's get_check_runs and get_status return them.
-// Each check is judged by its latest run (latestRuns), so a cancelled duplicate followed by a
-// passing run isn't failing; a check whose latest run is cancelled still is.
-// The `ship` status stays pending until the label is on: it is the approval gate, not a check.
-export const checksFailing = (check) => failingCheck(check) !== null;
-
 // The first failing check, as Unblock names it: a check run (by its latest run) first, else a commit
 // status other than ship. → { name (the run's name or the status's context; null for a run with no
 // name), cause (its conclusion or state in words: "failure", "timed out") }, or null when none fails.
@@ -120,41 +88,6 @@ export function failingCheck(check) {
   if (run) return { name: run.name ?? null, cause: run.conclusion.replace(/_/g, " ") };
   const status = (check?.statuses ?? []).find((s) => s?.context !== "ship" && FAILED_STATUS.has(s?.state));
   return status ? { name: typeof status.context === "string" ? status.context : null, cause: status.state } : null;
-}
-
-// Each rule: when it matches, its bucket, its reason, and the time its age counts from.
-// list_pull_requests gives no time for when `ship` went on, so a ship PR is measured by its last update.
-const updated = (p) => p.updatedAt;
-const PR_RULES = [
-  { when: (p) => p.open && p.failing, bucket: "needs-you", reason: () => "checks failing", at: updated },
-  { when: (p, now) => p.open && p.l.has("ship") && now - Date.parse(p.updatedAt) > DAY, bucket: "needs-you", reason: (age) => `ship label on, no update for ${age}`, at: updated },
-  { when: (p) => p.open && p.l.has("changes-requested"), bucket: "in-flight", reason: () => "changes requested: adjusting next", at: updated },
-  { when: (p) => p.open && p.l.has("pr-reviewed") && !p.l.has("ship"), bucket: "needs-you", reason: () => "reviewed, waiting for your verdict", at: updated },
-  { when: (p) => p.open && p.draft, bucket: "in-flight", reason: () => "draft", at: updated },
-  { when: (p) => p.open && p.l.has("ship"), bucket: "in-flight", reason: () => "ship label on, landing", at: updated },
-  { when: (p, now) => p.mergedAt && now - Date.parse(p.mergedAt) < WEEK, bucket: "landed", reason: () => "merged", at: (p) => p.mergedAt },
-];
-
-function prCard(project, pr, check, now, openPrs) {
-  const p = {
-    l: new Set(names(pr.labels)),
-    open: isOpenPr(pr),
-    draft: Boolean(pr.draft),
-    mergedAt: pr.merged_at ?? null,
-    updatedAt: pr.updated_at,
-    failing: checksFailing(check),
-  };
-  const rule = PR_RULES.find((r) => r.when(p, now));
-  if (!rule) return null;
-  const since = rule.at(p);
-  const age = ago(now - Date.parse(since));
-  const review = trustedReview(project, pr);
-  return {
-    project, number: pr.number, title: pr.title, url: `https://github.com/${project}/pull/${pr.number}`,
-    kind: "pr", bucket: rule.bucket, reason: rule.reason(age), since, age,
-    review, landsAfter: p.open ? landsAfter(project, pr, openPrs) : null,
-    labels: [...p.l], action: prAction(pr, review),
-  };
 }
 
 // The review section, as far as it can be believed. Anyone who can edit a PR's description can
@@ -166,6 +99,13 @@ function trustedReview(project, pr) {
   const sha = String(pr.head?.sha ?? "").toLowerCase();
   const outOfDate = !review.head || !sha.startsWith(review.head);
   return outOfDate ? { ...review, verdict: null, tone: null, line: null, risks: null, outOfDate } : { ...review, outOfDate };
+}
+
+// What a PR row or item shows of a PR: its review (trustedReview), the label step it offers (prAction)
+// and the PR it is stacked on (landsAfter). openPrs: the project's open PRs. → { review, action, landsAfter }.
+export function prFacts(project, pr, openPrs) {
+  const review = trustedReview(project, pr);
+  return { review, action: prAction(pr, review), landsAfter: isOpenPr(pr) ? landsAfter(project, pr, openPrs) : null };
 }
 
 // The label step a PR offers, the two /ship:land takes (skills/land/SKILL.md): Approve on an open,
@@ -180,30 +120,6 @@ export function prAction(pr, review) {
   if (l.has(SHIP_LABEL)) return "unapprove";
   if (pr.draft || !l.has("pr-reviewed") || l.has("changes-requested")) return null;
   return review && !review.outOfDate ? "approve" : "review-first";
-}
-
-// toCards(project, issues, prs, checks, now) → cards, issues first, then PRs. The page no longer shows
-// cards: it acts from them (Land's PRs, a row's Continue or Start through skillFor).
-//   project: "owner/name"
-//   issues:  list_issues items { number, title, state, labels, updated_at }
-//   prs:     list_pull_requests items { number, title, body, state, draft, merged_at, labels, updated_at,
-//            head: { ref, sha, repo: { full_name } }, base: { ref } }
-//   checks:  { [prNumber]: { check_runs, statuses } }, missing for PRs whose checks weren't read
-//            (or couldn't be: an unread PR counts as not failing, and the page says so on its row)
-//   now:     epoch ms
-// Each card: { project, number, title, url, kind: "spec"|"design"|"pr", bucket, reason, since, age, labels (names) }, plus
-//   spec cards:   openQuestions (a count, or null without the section), pr ({ number, url } or null)
-//   design cards: designUrl (claude.ai, or null)
-//   PR cards:     review (trustedReview: parseReview plus outOfDate, or null), landsAfter (the PR it is stacked on, or null),
-//                 action (prAction: "approve", "review-first", "unapprove" or null)
-// Items that need nothing from the dashboard (spec:in-review specs, unreviewed ready PRs,
-// PRs closed unmerged, anything older than a week in Landed) get no card.
-export function toCards(project, issues, prs, checks, now) {
-  const openPrs = (prs ?? []).filter(isOpenPr);
-  return [
-    ...(issues ?? []).map((i) => issueCard(project, i, now, prs)),
-    ...(prs ?? []).map((p) => prCard(project, p, checks?.[p.number], now, openPrs)),
-  ].filter(Boolean);
 }
 
 // A repo as typed or pasted (owner/name, or its github.com URL, with or without .git) → "owner/name",
@@ -257,7 +173,7 @@ export function needsCommentRead(prevRead, issue) {
   return !prevRead || prevRead.failed || prevRead.updatedAt !== issue.updated_at;
 }
 
-// ---- Card details, parsed from text other skills write. Each parser follows a format another
+// ---- Row and item details, parsed from text other skills write. Each parser follows a format another
 // skill owns (named above it): when that format changes, change the parser.
 // Bodies and comments are anyone's text: a link is kept only when it is https, and the links that
 // are always claude.ai artifacts (full report, design, morning page) only when they are on claude.ai.
@@ -295,7 +211,7 @@ const topItems = (lines) => lines.filter((l) => /^ ?([-*+]|\d+[.)])\s+\S/.test(l
 // "<sub>pr-review · head `<sha>` · <date> · …</sub>" naming the commit it reviewed.
 // → { verdict, tone, line, risks (null without a Risks heading), head, reportUrl, previewUrl },
 // or null without the section. Anyone who can edit the description can write this section:
-// prCard decides whether to believe it.
+// trustedReview decides whether to believe it.
 const REVIEW_START = "<!-- pr-review:start -->";
 const REVIEW_END = "<!-- pr-review:end -->";
 // render-report.py's view(): each verdict and the tone its report colours it with.
@@ -446,12 +362,11 @@ function reviewRow(project, pr, { prs, comments, now }) {
   const spec = prSpec(project, pr);
   const decisions = spec == null ? null : statusComment(comments?.[spec])?.decisions ?? null;
   const what = decisions == null ? "Review, then approve" : `Review: ${plural(decisions, "decision")}, then approve`;
-  const review = trustedReview(project, pr);
-  return { ...moveRow("review", "pr", project, pr, what, pr.updated_at, now), review, decisions, action: prAction(pr, review), landsAfter: landsAfter(project, pr, openPrs) };
+  return { ...moveRow("review", "pr", project, pr, what, pr.updated_at, now), decisions, ...prFacts(project, pr, openPrs) };
 }
 
 // Finish a spec: a draft. Its open question count (openQuestions), and the command its Continue starts
-// (skillFor's for a draft).
+// (/ship:spec-me #n).
 function finishRow(project, issue, { now }) {
   const count = openQuestions(issue.body);
   const what = count ? `Finish the spec: ${plural(count, "open question")}` : "Finish the spec";
@@ -459,7 +374,7 @@ function finishRow(project, issue, { now }) {
 }
 
 // Turn into specs: a design ready to become specs. Its design (designLink) and the command its Start
-// starts (skillFor's for a design).
+// starts (/ship:design-me #n).
 function turnRow(project, issue, { now }) {
   return { ...moveRow("turn", "design", project, issue, `Turn into specs: ${issue.title}`, issue.updated_at, now), designUrl: designLink(issue.body), command: SKILL_COMMAND.designMe(issue.number) };
 }
@@ -495,14 +410,19 @@ const MOVE_RULES = {
 };
 
 // yourMove(project, issues, prs, checks, comments, now) → one project's rows, unsorted.
-//   issues, prs, now: as toCards takes them
-//   checks: as toCards takes them, each also carrying pull_request_read get's mergeable_state when read
+//   project: "owner/name"
+//   issues:  list_issues items { number, title, body, state, labels, updated_at }
+//   prs:     list_pull_requests items { number, title, body, state, draft, merged_at, labels, updated_at,
+//            head: { ref, sha, repo: { full_name } }, base: { ref } }
+//   checks:  { [prNumber]: { check_runs, statuses } }, missing for PRs whose checks weren't read (or
+//            couldn't be: { unknown: true }), each also carrying pull_request_read get's mergeable_state when read
+//   now:     epoch ms
 //   comments: { [specNumber]: issue_read get_comments items }, for the specs commentSpecs names
 //   snapshot: the shift's snapshot document as read (validated here, once, for every row), or null
 // Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
 //   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null), and, only
 //     when the snapshot has a question for the spec, ask (decisionFor's, without its pr)
-//   review: review (trustedReview), decisions (a count or null), action (prAction), landsAfter (the PR it is stacked on, or null)
+//   review: decisions (a count or null), and prFacts' review, action and landsAfter
 //   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
 //   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
 //   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
@@ -566,10 +486,10 @@ const SPEC_STAGE = [["spec:stuck", "stuck"], ["spec:draft", "draft"], ["spec:rea
 // An own-repo ready PR's stage: the first that matches, so a PR is in one at most. Blocked first (an
 // approved PR that fails or conflicts can't land), then Approved, Being adjusted, To review (Review's rule).
 const PR_STAGE = [
-  ["blocked", (project, pr, check) => isBlocked(project, pr, check)],
-  ["approved", (project, pr) => names(pr.labels).includes(SHIP_LABEL)],
-  ["adjusting", (project, pr) => names(pr.labels).includes("changes-requested")],
-  ["toReview", (project, pr) => isReviewPr(pr)],
+  ["blocked", isBlocked],
+  ["approved", (_, pr) => names(pr.labels).includes(SHIP_LABEL)],
+  ["adjusting", (_, pr) => names(pr.labels).includes("changes-requested")],
+  ["toReview", (_, pr) => isReviewPr(pr)],
 ];
 
 const emptyPipeline = () => ({
@@ -610,8 +530,7 @@ function blockedNote(pr, check) {
 //   { designs: [item], specs: { draft, stuck, ready, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
 //   issues, prs, checks, now: as yourMove takes them; snapshot: the shift's (validated here), or null
 // Each item: { project, number, title, url, since (its updated_at), notes: [{ text, url (a GitHub link, or null) }] },
-// PR items also action (prAction: "unapprove" on an approved PR), review (trustedReview) and landsAfter
-// (the PR it is stacked on, or null).
+// PR items also prFacts' review, action ("unapprove" on an approved PR) and landsAfter.
 // Landed: specs closed in the last LANDED_WINDOW (closing updates a spec). A draft PR is never a PR
 // stage item, only its spec's note; a fork's PR is in no stage. Stages list what has waited longest
 // first, Landed the newest first.
@@ -637,8 +556,7 @@ export function pipeline(project, issues, prs, checks, now, snapshot = null) {
     const check = checks?.[pr.number];
     const stage = PR_STAGE.find(([, when]) => when(project, pr, check))?.[0];
     if (!stage) continue;
-    const review = trustedReview(project, pr);
-    out.prs[stage].push({ ...item(pr, "pull"), notes: stage === "blocked" ? [blockedNote(pr, check)] : [], action: prAction(pr, review), review, landsAfter: landsAfter(project, pr, openPrs) });
+    out.prs[stage].push({ ...item(pr, "pull"), notes: stage === "blocked" ? [blockedNote(pr, check)] : [], ...prFacts(project, pr, openPrs) });
   }
   return sortStages(out);
 }
@@ -941,13 +859,14 @@ export const MIN_SHIP_VERSION = 3;
 export const actionsEnabled = (version) => Number.isInteger(version) && version >= MIN_SHIP_VERSION;
 
 // Land: a project row's button starts a Claude cloud session on the repo running /ship:land, which
-// lands every PR carrying `ship` (no arguments: it adds `ship` to none). cards: the project's toCards
-// cards; version: shipYml's. → { label, command, prs (the open PRs the board shows carrying ship, by
-// number) }, or { off: "version" } below MIN_SHIP_VERSION, or { off: "no-ship" } when no card carries ship.
+// lands every PR carrying `ship` (no arguments: it adds `ship` to none). approved: the project's
+// Approved stage (pipeline's prs.approved: own-repo, open, ready PRs carrying ship, none blocked), so
+// Land names what the panel shows; version: shipYml's. → { label, command, prs (their numbers, in
+// order) }, or { off: "version" } below MIN_SHIP_VERSION, or { off: "no-ship" } when the stage is empty.
 export const LAND = { label: "Land", command: "/ship:land" };
-export function landFor(cards, version) {
+export function landFor(approved, version) {
   if (!actionsEnabled(version)) return { off: "version" };
-  const prs = (cards ?? []).filter((c) => c?.kind === "pr" && c.action === "unapprove").map((c) => c.number).sort((a, b) => a - b);
+  const prs = (approved ?? []).map((i) => i.number).sort((a, b) => a - b);
   return prs.length ? { ...LAND, prs } : { off: "no-ship" };
 }
 
@@ -959,10 +878,10 @@ export const unapproveLabels = (labels) => names(labels).filter((n) => n !== SHI
 
 // Approve or Un-approve's write, from pull_request_read get's answer just before it (fresh: its
 // payload, or undefined when the read failed). The labels come from that read only, so none added
-// since the page loaded is dropped, and the PR must still offer the card's action, so a PR that went
+// since the page loaded is dropped, and the PR must still offer the row's or item's action, so a PR that went
 // draft, lost pr-reviewed, gained changes-requested, or was pushed since its review, is
 // never approved. An open PR already in the action's end state (ship on for approve, off for
-// un-approve) needs no write. card: { project, number, action }.
+// un-approve) needs no write. card: the Review row or PR stage item, { project, number, action }.
 // → { labels } to write, { already: true } when there is nothing to change, or { error, refetch? } when
 // nothing is written (refetch: read the project again).
 export function labelWrite(card, fresh) {
@@ -1020,22 +939,11 @@ export function fileText(result) {
   return null;
 }
 
-// ---- Run a skill: a card that needs a ship skill starts a Claude cloud session on its repo with the
-// command as its first message. The commands are the skills' own (skills/<name>/SKILL.md argument-hint).
-// card: a toCards card. → { label, command }, or null when the card needs no skill.
-//   an open spec:draft spec        Resume spec   /ship:spec-me #n
-//   a design:ready design          Spec design   /ship:design-me #n
-// No "Send back": /ship:land approves every PR it is given, so there is no command that sends one PR back.
-// Landed cards are closed or merged: they need nothing.
+// ---- Run a skill: a Your move row that needs a ship skill (Finish a spec's Continue, Turn into specs'
+// Start) starts a Claude cloud session on its repo with the row's command as its first message. The
+// commands are the skills' own (skills/<name>/SKILL.md argument-hint). No "Send back": /ship:land
+// approves every PR it is given, so there is no command that sends one PR back.
 const SKILL_COMMAND = { specMe: (n) => `/ship:spec-me #${n}`, designMe: (n) => `/ship:design-me #${n}` };
-export function skillFor(card) {
-  if (!card || card.bucket === "landed") return null;
-  const l = new Set(card.labels ?? []);
-  const n = card.number;
-  if (card.kind === "spec" && l.has("spec:draft")) return { label: "Resume spec", command: SKILL_COMMAND.specMe(n) };
-  if (card.kind === "design") return { label: "Spec design", command: SKILL_COMMAND.designMe(n) };
-  return null;
-}
 
 // The environment a project's sessions run in, before the viewer picks: the one whose name equals the
 // repo's name (case-insensitive), else the first cloud environment listed, else the first listed. A
@@ -1067,7 +975,7 @@ export function sessionLink(result) {
 // A single-flight gate: at most one key holds it at a time. tryEnter(key) → true when it was free
 // (key now holds it), false otherwise (the holder included). leave(key) frees it only when key holds
 // it, so a late leave from someone else can't open it under the holder. holder() → the key or null.
-// The page holds it while a card's environment is being settled, so two clicks never share the picker.
+// The page holds it while a row's or Land's environment is being settled, so two clicks never share the picker.
 export function singleFlight() {
   let held = null;
   return {

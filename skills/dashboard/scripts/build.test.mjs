@@ -17,8 +17,8 @@ test("build inlines the bucketing module into the page, with no placeholder left
   const page = readFileSync(out, "utf8");
   assert.equal(printed.trim(), out);
   assert.match(page, /<title>Ship dashboard<\/title>/);
-  assert.ok(page.includes("function toCards(project, issues, prs, checks, now)"));
-  assert.ok(page.includes(board.match(/const PR_RULES = \[[^]*?\n\];/)[0]), "the rules arrive verbatim");
+  assert.ok(page.includes("function pipeline(project, issues, prs, checks, now, snapshot = null)"));
+  assert.ok(page.includes(board.match(/const PR_STAGE = \[[^]*?\n\];/)[0]), "the rules arrive verbatim");
   assert.doesNotMatch(page, /@@BOARD@@/);
   assert.doesNotMatch(page, /^export /m);
 });
@@ -88,7 +88,7 @@ test("the page writes only through callWrite (issue_write's update with labels) 
   const land = page.match(/function renderLand\([^]*?\n  \}\n/)?.[0];
   assert.ok(land, "renderLand is found");
   assert.match(land, /skillAction\(target, land\)/, "Confirm starts the session landFor maps");
-  assert.match(land, /landFor\(cardsOf\(full\)/);
+  assert.match(land, /landFor\(pipe\?\.prs\.approved,/, "Land's PRs are the Approved stage's");
   assert.match(land, /if \(!sessionsOn\(\)\) return \[\];/, "hidden without Claude Code Remote's session tools");
   assert.doesNotMatch(land, /callTool|callWrite/);
   assert.match(page, /const landTarget = \(full\) => \(\{ project: full,/, "Land's session is on the project's own repo");
@@ -118,20 +118,20 @@ test("Your move rows make no connector call of their own: Approve is the PR's re
   assert.ok(section, "the Your move section is found");
   assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce/);
   assert.match(section, /review: \(row\) => renderLabelAction\(row, "move-act"\)/);
-  assert.match(page, /function renderLabelAction\(card, prefix = "act"\)/);
+  assert.match(page, /function renderLabelAction\(card, prefix\)/);
   assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its row and its stage item");
 });
 
-test("Continue and Start are the item card's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
+test("Continue and Start are the row's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
   const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Pipeline panels:/)?.[0];
-  assert.match(section, /finish: \(row, cardOf\) => runSkill\(row, cardOf, "Continue", "Open spec"\)/);
-  assert.match(section, /turn: \(row, cardOf\) => runSkill\(row, cardOf, "Start", "Open design issue"\)/);
+  assert.match(section, /finish: \(row\) => runSkill\(row, "Continue", "Open spec"\)/);
+  assert.match(section, /turn: \(row\) => runSkill\(row, "Start", "Open design issue"\)/);
   assert.match(section, /unblock: \(row\) => \[moveLink\(`move-open:/);
-  assert.match(section, /renderSkill\(card, \{ prefix: "move-", label \}\)/);
-  assert.match(page, /function renderSkill\(card, \{ prefix = "", label \} = \{\}\) \{\n\s*const skill = skillFor\(card\);\n\s*if \(!skill \|\| !sessionsOn\(\)\) return \[\];/,
-    "the command is skillFor's, and the button hides without the session tools");
-  assert.match(page, /key: `skill:\$\{card\.project\}#\$\{card\.number\}`,/, "one action key per item, shared by its card and its row");
+  assert.match(section, /renderSkill\(row, "move-", label\)/);
+  assert.match(page, /function renderSkill\(row, prefix, label\) \{\n\s*const skill = row\.command \? \{ label, command: row\.command \} : null;\n\s*if \(!skill \|\| !sessionsOn\(\)\) return \[\];/,
+    "the command is the row's own, and the button hides without the session tools");
+  assert.match(page, /const skillTarget = \(row, prefix\) => \(\{ project: row\.project, label: `#\$\{row\.number\}`, key: `skill:\$\{row\.project\}#\$\{row\.number\}`,/, "one action key per item");
   const checks = page.match(/function readChecks\([^]*?\n  \}\n/)?.[0];
   assert.ok(checks, "readChecks is found");
   assert.deepEqual([...checks.matchAll(/one\("(\w+)"\)/g)].map((m) => m[1]), ["get_check_runs", "get_status", "get"]);
@@ -206,7 +206,9 @@ test("the repo filter makes no connector call: the pills only store the choice, 
   const paint = page.match(/function paint\(\) \{[^]*?\n  \}\n/)?.[0];
   assert.ok(paint, "paint is found");
   assert.match(paint, /const inView = filterRepo\(stored, list\);/);
-  for (const use of ["inView.map((full) => projectRow(full))", "inView.flatMap((full) => movesOf(", "inView.reduce(", "joinPipelines(inView.map("]) assert.ok(paint.includes(use), use);
+  for (const use of ["inView.map((full) => projectRow(full, pipes.get(full)))", "inView.flatMap((full) => movesOf(", "inView.reduce(", "joinPipelines(inView.map("]) assert.ok(paint.includes(use), use);
+  // Each project's pipeline is built once per paint.
+  assert.equal([...paint.matchAll(/pipelineOf\(/g)].length, 1, "one pipelineOf per project per paint");
   // Review links stay trusted: board.mjs's parsing, through outLink (Full report on claude.ai only).
   const facts = page.match(/function reviewFacts\(item, prefix\) \{[^]*?\n  \}\n/)?.[0];
   assert.match(facts, /link\(r\?\.reportUrl, "Full report", "report", CLAUDE_ONLY\)/);
