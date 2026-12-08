@@ -109,6 +109,22 @@ at once; without them it uses the values below.
 - **Day shift:** ≤200 lines, 1 behaviour
 - **Day shift builders:** 2
 
+## Build environment
+
+What a build of this project needs, in a cloud session or on a Mac. **Setup** installs the project's toolchains,
+**Check** proves each one works, and **Mac only** names the local checks a cloud session can't run (over 30 GB of disk,
+a single command over 10 minutes, a GUI or hardware, macOS-only tools); each one is also on the local checks line
+above. **Image** is a container image Setup pulls; commands that run in it carry their own `docker run …` prefix.
+**Builds** is where builds run, `cloud` or `mac`, and **Mac builds at once** how many run on a Mac at the same time.
+Commands are in backticks, separated by commas; "none" leaves a line empty. Re-run `/ship:setup-ship` to change them.
+
+- **Builds:** `cloud`
+- **Mac builds at once:** 1
+- **Image:** none
+- **Setup:** `command -v node >/dev/null || (apt-get update && apt-get install -y nodejs npm)`, `command -v python3 >/dev/null || (apt-get update && apt-get install -y python3)`, `command -v actionlint >/dev/null || GOBIN=/usr/local/bin go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.9`, `command -v claude >/dev/null || npm install -g @anthropic-ai/claude-code@2.1.330`
+- **Check:** `node --version`, `python3 --version`, `actionlint --version`, `claude --version`
+- **Mac only:** none
+
 ## Spec labels
 
 Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:building` → `spec:in-review`, or
