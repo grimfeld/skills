@@ -123,6 +123,8 @@ Sizes each `spec:ready` spec against prior PRs in the same areas. The rule is on
 
 ### `/ship:night-shift`
 
+**Deprecated:** [`/ship:shift`](#shipshift) replaces it. It still runs for a repository the shift doesn't manage. For one the shift manages (in `~/.ship/shift/config.json` on the machine it runs on), the evening refuses and points to `/ship:shift` (`/ship:shift remove <owner/repo>` hands the repository back); the morning still runs, to read the night shift's own builds, and leaves out the shift's.
+
 **Evening, with you.**
 1. It runs `/ship:design-me` on every `design:ready` design, then slices tonight's `spec:ready` specs.
 2. It compares their Touches, Data and decisions:
@@ -158,6 +160,8 @@ Each collected spec gets a comment linking the morning page, marked `<!-- ship:m
 
 ### `/ship:day-shift`
 
+**Deprecated:** [`/ship:shift`](#shipshift) replaces it. It still runs for a repository the shift doesn't manage; for one the shift manages, a pass refuses, points to `/ship:shift`, and ends the loop.
+
 The night shift for small things, while you're at your machine: a bug fix or a small adjustment specced in the morning is built within the hour instead of waiting for the evening.
 
 ```
@@ -179,7 +183,7 @@ Each pass:
 
 ### `/ship:shift`
 
-The one shift that will replace night-shift and day-shift: it runs on your Mac and looks after every repository you give it. This part manages that list of repositories.
+The one shift that will replace night-shift and day-shift: it runs on your Mac and looks after every repository you give it. This part manages that list of repositories. Once a repository is on it, `/ship:night-shift` (its evening) and `/ship:day-shift` refuse to run there, so two orchestrators never dispatch the same specs (`shift.mjs managed <owner/repo>` is the check).
 
 ```
 /ship:shift add acme/app       # manage this repository

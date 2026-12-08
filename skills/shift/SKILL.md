@@ -24,6 +24,7 @@ Everything is in `~/.ship/shift/` on the Mac (`$SHIP_HOME` moves `~/.ship`, as f
 - `config`: the config with its defaults, and the file's path. Name any `warnings` it prints to the owner.
 - `add <owner/repo>` / `remove <owner/repo>`: record or drop the repo. Prints `added` / `removed` (false: it was already there, or wasn't) and the `repos`.
 - `list --status <file>`: the lines to print, from what you gathered per repo.
+- `managed <owner/repo>`: `{"managed": true|false}`, whether the list has the repo, in any letter case. `/ship:night-shift` and `/ship:day-shift` run it first and refuse to dispatch for a managed repo.
 
 ## The shift's token
 
