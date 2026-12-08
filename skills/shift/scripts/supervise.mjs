@@ -8,7 +8,7 @@
 //     Every build in flight or just reported, by classifyBuilds below, from what the pass gathered
 //     per repo ({repo, issues: [spec:ready and spec:building issues, as queue takes them],
 //     stuck: [spec:stuck issues, the same fields], prs: [open PRs: {number, head, sha, draft,
-//     labels, checks?}]}, and optionally a top-level `sessions`: {"<cloud session id>": {state,
+//     labels, updated_at, checks?}]}, and optionally a top-level `sessions`: {"<cloud session id>": {state,
 //     updatedAt, reset?}}), shift.log, and the Mac runner's records, which it reads itself
 //     (gatherMac). Prints {now, builds: [{repo, number, kind, shift, host, since, source,
 //     session|record, pr, state, phase?, why, reset?, reportedAt?, checked}]}.
@@ -36,6 +36,9 @@ export const STALL_MS = 45 * 60_000;
 // A cloud build whose spec is still spec:ready this long after its dispatch never relabelled it:
 // its session may never have started building.
 export const START_GRACE_MS = 30 * 60_000;
+// A spec:building cloud build with no status and no push to its PR for this long is stalled: the
+// bounded fallback for a session the pass can't see, which may have crashed or stalled.
+export const CLOUD_QUIET_MS = 4 * 3600_000;
 // The states a build is classified in. The first four are in flight; the last three, its report.
 export const BUILD_STATES = Object.freeze(["running", "stalled", "limit", "crashed", "ready", "stuck", "environment"]);
 export const IN_FLIGHT = Object.freeze(["running", "stalled", "limit", "crashed"]);
@@ -90,10 +93,12 @@ function dispatchOf(statuses, logged) {
 //     its session may still run);
 //   crashed: its session or Mac process ended without a report;
 //   stalled: its output hasn't grown for STALL_MS and its PR isn't waiting on CI; or, in the cloud
-//     with no session state, it is still spec:ready START_GRACE_MS after its dispatch;
+//     with no session state, it is still spec:ready START_GRACE_MS after its dispatch, or
+//     spec:building with no status and no PR update for CLOUD_QUIET_MS (its PR not waiting on CI);
 //   running: none of these (phase `queued` on the Mac runner, `ci` waiting on its PR's checks).
-// `checked` false: nothing showed the build alive (a cloud session the pass can't see, a Mac
-// record not on this Mac): running is then a guess, and #328 never recovers on it.
+// `checked` false: nothing showed the build alive (a cloud session the pass can't see, quiet for
+// less than CLOUD_QUIET_MS; a Mac record not on this Mac): running is then a guess, and #328
+// never recovers on it.
 // → null when the issue has no build (no dispatch, a night-shift `not-started`, an uncertain start).
 export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, mac, session = null, limits = [], recoveredAt = null, now = new Date() }) {
   const statuses = trustedStatuses(issue);
@@ -147,6 +152,16 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
   if (stop) return { ...out, state: "limit", limitFrom: "log", reset: stop.reset ?? null, why: `the account hit its usage limit at ${stop.at} (shift.log)` };
   if (labels.includes("spec:ready") && now.getTime() - Date.parse(d.since) > START_GRACE_MS) {
     return { ...out, state: "stalled", why: `still spec:ready ${minutesSince(d.since, now)} min after its dispatch: its session may not have started` };
+  }
+  if (labels.includes("spec:building")) {
+    // Its last sign of life: the dispatch or the shift's latest recovery of it, a status since, or
+    // its PR's last update (a push
+    // updates it; so do a comment or a label, so this only ever reads a build as alive longer).
+    const seen = Math.max(after, ...d.after.map((s) => Date.parse(s.created_at) || -Infinity), Date.parse(pr?.updated_at ?? "") || -Infinity);
+    if (now.getTime() - seen > CLOUD_QUIET_MS) {
+      if (ci) return { ...out, phase: "ci", why: "waiting on CI" };
+      return { ...out, state: "stalled", why: `no status and no push for ${Math.floor((now.getTime() - seen) / 3600_000)} h: its session may have crashed or stalled` };
+    }
   }
   return { ...out, checked: false, why: "session not checked" };
 }

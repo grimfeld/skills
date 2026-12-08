@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
 import { isClaudeUsageLimit } from "./log.mjs";
-import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, gatherMac, STALL_MS, START_GRACE_MS } from "./supervise.mjs";
+import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, gatherMac, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 const NOW = new Date("2026-12-08T12:00:00Z");
@@ -134,7 +134,7 @@ test("supervise: a Mac build with no record on this Mac is unchecked, running", 
 // --- cloud builds
 
 test("supervise: a cloud build with no session state is running, unchecked: a pass has no route to its session", () => {
-  const b = classify(issue(11, ["spec:building"], [cloudDispatch(300)]));
+  const b = classify(issue(11, ["spec:building"], [cloudDispatch(120)]));
   assert.equal(b.state, "running");
   assert.equal(b.checked, false);
 });
@@ -145,6 +145,22 @@ test("supervise: a cloud build still spec:ready 30 minutes after its dispatch is
   const b = classify(issue(12, ["spec:ready"], [cloudDispatch(31)]));
   assert.equal(b.state, "stalled");
   assert.match(b.why, /still spec:ready/);
+});
+
+test("supervise: a spec:building cloud build with no status and no PR push for 4 hours is stalled, checked", () => {
+  assert.equal(CLOUD_QUIET_MS, 4 * 3600_000);
+  assert.equal(classify(issue(11, ["spec:building"], [cloudDispatch(239)])).checked, false);
+  const quiet = classify(issue(11, ["spec:building"], [cloudDispatch(241)]));
+  assert.equal(quiet.state, "stalled");
+  assert.equal(quiet.checked, true);
+  assert.match(quiet.why, /no status and no push for 4 h/);
+  // Its PR moved in the last 4 hours: still a guess, running.
+  const pr = { number: 40, head: "spec/11-x", updated_at: ago(60) };
+  assert.equal(classify(issue(11, ["spec:building"], [cloudDispatch(300)]), { pr }).state, "running");
+  assert.equal(classify(issue(11, ["spec:building"], [cloudDispatch(300)]), { pr: { ...pr, updated_at: ago(250) } }).state, "stalled");
+  // Waiting on CI is not stalled.
+  const ci = { ...pr, updated_at: ago(250), checks: [{ name: "test", status: "in_progress" }] };
+  assert.equal(classify(issue(11, ["spec:building"], [cloudDispatch(300)]), { pr: ci }).phase, "ci");
 });
 
 test("supervise: a cloud build dispatched before a usage-limit stop in shift.log, with no report since, is limit", () => {
@@ -308,7 +324,8 @@ test("supervise: gatherMac reads each record's process, its output's age (log or
 test("cli: classify prints the pass's builds; status prints the text, with no repos saying to add", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-supervise-cli-"));
   const env = { ...process.env, SHIP_HOME: home, HOME: home };
-  const pass = { repos: [{ repo: "acme/app", issues: [issue(3, ["spec:building"], [cloudDispatch(10)])], stuck: [], prs: [] }] };
+  // The command runs at the real time: dispatched 10 minutes before it.
+  const pass = { repos: [{ repo: "acme/app", issues: [issue(3, ["spec:building"], [marked({ status: "dispatched", shift: "shift", host: "cloud", session: "cse_1" }, new Date(Date.now() - 10 * 60_000).toISOString())])], stuck: [], prs: [] }] };
   const passFile = join(home, "pass.json");
   writeFileSync(passFile, JSON.stringify(pass));
   const c = spawnSync(process.execPath, [script, "classify"], { input: JSON.stringify(pass), env, encoding: "utf8" });

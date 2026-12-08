@@ -177,6 +177,16 @@ test("recover: repeated usage-limit recoveries are bounded: after 3, reported", 
   assert.equal(choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), two).action, "resume");
 });
 
+test("recover: a cloud build quiet for hours is nudged once, then reported; never a second session", () => {
+  const i = issue(7, ["spec:building"], [cloudDispatch(300)]);
+  const input = { repos: [{ repo: "acme/app", issues: [i], stuck: [], prs: [] }] };
+  assert.deepEqual(recoveryPlan(input, { now: NOW, free: 1 }).recover.map((r) => r.action), ["nudge"]);
+  const nudged = issue(7, ["spec:building"], [...i.comments, note({ recovery: "nudge", cause: "stalled", attempt: 1 }, ago(20))]);
+  const p = recoveryPlan({ repos: [{ ...input.repos[0], issues: [nudged] }] }, { now: NOW, free: 1 });
+  assert.deepEqual(p.recover, []);
+  assert.deepEqual(p.report.map((r) => r.action), ["report"]);
+});
+
 test("recover: a stalled build gets one nudge, then is reported; never a second session", () => {
   const i = issue(7, ["spec:ready"], [cloudDispatch(60)]);
   const first = choose(build({ state: "stalled" }), i);
