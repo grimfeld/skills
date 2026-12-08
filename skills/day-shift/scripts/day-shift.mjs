@@ -19,6 +19,11 @@
 //     relabelled it yet) and declined (said no to today). A dispatch followed by an
 //     `environment` status has ended: that build stopped at its environment check.
 //
+//   builds [--today YYYY-MM-DD] < specs.json
+//     The builds a new session takes over: [{number, title, dispatched_at}] for each
+//     spec whose in-flight dispatch (its latest, unless an `environment` status came
+//     after it) is a day one made today.
+//
 //   exclusion --side day|night [--since <iso>] < specs.json
 //     Whether the other shift is building. Prints {blocked, reason, specs}.
 //     side day: blocked by a spec:building spec whose latest dispatch is a night
@@ -254,6 +259,20 @@ export function exclusion(specs, side, { since } = {}) {
   return { blocked: false, reason: "", specs: [] };
 }
 
+// The builds a new day-shift session takes over: every spec whose in-flight dispatch
+// (inFlightDispatch) is a day one made on `today` (local date). A build that ended at
+// its environment check has no in-flight dispatch, so it isn't reported again.
+export function dayBuilds(specs, today = localDate()) {
+  const out = [];
+  for (const spec of specs) {
+    const d = inFlightDispatch(spec);
+    if (d?.shift === "day" && localDate(new Date(d.created_at)) === today) {
+      out.push({ number: spec.number, title: spec.title ?? "", dispatched_at: d.created_at });
+    }
+  }
+  return out;
+}
+
 export function readDeclined(file, today) {
   if (!existsSync(file)) return [];
   try {
@@ -313,6 +332,8 @@ function main(argv) {
       const declined = opts.declined ? readDeclined(opts.declined, today) : [];
       return print({ thresholds, ...classify(JSON.parse(stdin()), thresholds, { declined, now: opts.now }) });
     }
+    case "builds":
+      return print(dayBuilds(JSON.parse(stdin()), today));
     case "exclusion":
       return print(exclusion(JSON.parse(stdin()), opts.side, { since: opts.since ?? localMorning() }));
     case "declined": {
@@ -322,7 +343,7 @@ function main(argv) {
       throw new Error("declined takes list or add");
     }
     default:
-      throw new Error("usage: day-shift.mjs thresholds|environment|classify|exclusion|declined …");
+      throw new Error("usage: day-shift.mjs thresholds|environment|classify|builds|exclusion|declined …");
   }
 }
 
