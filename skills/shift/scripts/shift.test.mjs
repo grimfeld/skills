@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, manualTesting, copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, manualTesting, copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, greenChoice, greenMarker, parseGreen, greenComment, greenSection, greenPlan, greenArgv, GREEN_TOOLS, readGreenJobs } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -1239,4 +1239,196 @@ test("cli: prepare-copy puts the PR's branch in the copy and runs Setup and the 
   assert.deepEqual(JSON.parse(removed.stdout).remove.map((c) => [c.pr, c.why]), [[7, "closed"]]);
   assert.equal(existsSync(path), false);
   assert.deepEqual(readCopies(env), []);
+});
+
+// --- keeping ready PRs green (spec #317): the PR-green choice, the shift's marked comments, the job
+
+const SHA = (c) => c.repeat(40);
+const readyOf = (number, extra = {}) => ({
+  number, state: "open", draft: false, head: `spec/${number}-thing`, sha: SHA("a"), headRepo: "acme/app",
+  labels: ["pr-reviewed"], mergeableState: "clean", behindBy: 0, shift: [], ...extra,
+});
+const choiceOf = (pr, opts = {}) => greenChoice("acme/app", pr, { defaultSha: SHA("d"), ...opts });
+const shiftNote = (fields, extra = {}) => ({ marker: greenMarker(fields), created_at: "2026-12-08T10:00:00Z", author_association: "OWNER", ...extra });
+
+test("green: a ready build PR behind the default branch, or conflicting with it, gets the default branch merged in", () => {
+  assert.deepEqual(choiceOf(readyOf(7, { behindBy: 3 })), { action: "merge", why: "behind", reason: "3 commits behind the default branch" });
+  assert.equal(choiceOf(readyOf(7, { mergeableState: "dirty" })).why, "conflicting");
+  assert.equal(choiceOf(readyOf(7, { mergeableState: "dirty", behindBy: 2 })).why, "conflicting");
+  assert.equal(choiceOf(readyOf(7, { mergeableState: "behind", behindBy: null })).action, "merge");
+  assert.equal(choiceOf(readyOf(7, { head: "fix/7-crash", behindBy: 1 })).action, "merge");
+});
+
+test("green: up to date, or not known to be behind, is left alone, saying why", () => {
+  assert.deepEqual(choiceOf(readyOf(7)), { action: "none", why: "up-to-date", reason: "it contains the default branch and doesn't conflict" });
+  assert.equal(choiceOf(readyOf(7, { behindBy: null, mergeableState: "unknown" })).why, "unknown");
+  assert.equal(choiceOf(readyOf(7, { behindBy: "3" })).why, "unknown");
+});
+
+test("green: never anything but none for a PR carrying ship or changes-requested, however far behind", () => {
+  for (const label of ["ship", "changes-requested"]) {
+    for (const extra of [{ behindBy: 5 }, { mergeableState: "dirty" }, { mergeableState: "behind" }]) {
+      const c = choiceOf(readyOf(7, { labels: ["pr-reviewed", label], ...extra }));
+      assert.equal(c.action, "none", label);
+      assert.equal(c.why, label === "ship" ? "approved" : "changes-requested");
+    }
+  }
+  assert.equal(choiceOf(readyOf(7, { labels: [{ name: "ship" }], behindBy: 1 })).action, "none");
+});
+
+test("green: drafts, closed PRs, forks, unsafe branches and PRs ship didn't build are left alone", () => {
+  const whys = [
+    [{ draft: true }, "draft"], [{ state: "closed" }, "closed"], [{ headRepo: "eve/app" }, "fork"],
+    [{ head: "spec/7-$(x)" }, "branch"], [{ head: "-x" }, "branch"], [{ head: "feature/x" }, "not-build"],
+    [{ sha: "abc; ls" }, "branch"],
+  ];
+  for (const [extra, why] of whys) assert.deepEqual([choiceOf(readyOf(7, { behindBy: 4, ...extra })).action, choiceOf(readyOf(7, { behindBy: 4, ...extra })).why], ["none", why], why);
+  assert.equal(greenChoice("acme/app", null).why, "closed");
+});
+
+test("green: a stacked PR (based on another PR's branch) is left alone: land brings it up to date after its parent", () => {
+  assert.deepEqual(choiceOf(readyOf(7, { base: "spec/6-parent", behindBy: 3 }), { defaultBranch: "main" }).why, "stacked");
+  assert.equal(choiceOf(readyOf(7, { base: "main", behindBy: 3 }), { defaultBranch: "main" }).action, "merge");
+});
+
+test("green: a stop at this head and this default tip isn't tried again; once either moves, it is", () => {
+  const stop = shiftNote({ green: "merge", status: "stopped", reason: "contradiction", head: SHA("a"), default: SHA("d") });
+  assert.equal(choiceOf(readyOf(7, { behindBy: 2, shift: [stop] })).why, "stopped");
+  assert.equal(choiceOf(readyOf(7, { behindBy: 2, sha: SHA("b"), shift: [stop] })).action, "merge");
+  assert.equal(choiceOf(readyOf(7, { behindBy: 2, shift: [stop] }), { defaultSha: SHA("e") }).action, "merge");
+  // Only the shift's own comments, from someone with write access, count.
+  assert.equal(choiceOf(readyOf(7, { behindBy: 2, shift: [{ ...stop, author_association: "NONE" }] })).action, "merge");
+});
+
+test("green: the marker is the shift's JSON, its values checked, so a comment can't be forged through it", () => {
+  assert.equal(greenMarker({ green: "merge", status: "stopped", reason: "conflict", head: SHA("a"), default: SHA("d") }),
+    `<!-- ship:shift {"green":"merge","status":"stopped","reason":"conflict","head":"${SHA("a")}","default":"${SHA("d")}"} -->`);
+  assert.throws(() => greenMarker({ green: "merge", status: "done", head: SHA("a") }), /status/);
+  assert.throws(() => greenMarker({ green: "merge", status: "stopped", reason: "because", head: SHA("a") }), /reason/);
+  assert.throws(() => greenMarker({ green: "merge", status: "pushed", head: "abc --> x" }), /head/);
+  assert.throws(() => greenMarker({ green: "rebase", status: "pushed", head: SHA("a"), pushed: SHA("b") }), /green/);
+  const review = greenMarker({ green: "merge", status: "pushed", head: SHA("a"), pushed: SHA("b"), default: SHA("d"), review: "Ready --> <b>ok</b>\nnext" });
+  assert.equal((review.match(/-->/g) ?? []).length, 1);
+  assert.equal(review.includes("\n"), false);
+  assert.deepEqual(parseGreen(review).review, "Ready --&gt; &lt;b&gt;ok&lt;/b&gt; next");
+});
+
+test("green: the push comment carries the marker and says what was merged, what was pushed and the confirming review", () => {
+  const text = greenComment({ green: "merge", status: "pushed", why: "behind", head: SHA("a"), pushed: SHA("b"), default: SHA("d"), defaultBranch: "main", review: "No blockers" });
+  const [first, ...rest] = text.split("\n");
+  assert.deepEqual(parseGreen(first), { green: "merge", status: "pushed", why: "behind", head: SHA("a"), pushed: SHA("b"), default: SHA("d"), review: "No blockers" });
+  assert.match(rest.join("\n"), /shift: merged `main` into this PR, which was behind it, and pushed bbbbbbb\. Confirming review on bbbbbbb: No blockers\./);
+  assert.throws(() => greenComment({ green: "merge", status: "pushed", head: SHA("a"), pushed: SHA("b"), defaultBranch: "main; rm" }), /branch/);
+  assert.throws(() => greenComment({ green: "merge", status: "stopped", reason: "conflict", head: SHA("a"), defaultBranch: "main" }), /pushed/);
+});
+
+test("green: the section below the review lists each shift push, oldest first, from the shift's own comments", () => {
+  const push = (c, at, review = "No blockers") => shiftNote({ green: "merge", status: "pushed", why: "behind", head: SHA("a"), pushed: SHA(c), default: SHA("d"), review }, { created_at: at });
+  const comments = [
+    push("c", "2026-12-08T12:00:00Z"),
+    push("b", "2026-12-08T10:00:00Z", "1 major"),
+    shiftNote({ green: "merge", status: "stopped", reason: "conflict", head: SHA("a"), default: SHA("d") }),
+    { ...push("f", "2026-12-08T13:00:00Z"), author_association: "NONE" },
+    { marker: "<!-- ship:shift not json -->", created_at: "2026-12-08T14:00:00Z", author_association: "OWNER" },
+  ];
+  assert.equal(greenSection(comments), [
+    "<!-- ship:shift:start -->",
+    "**Kept up to date by the shift.** The review above is the confirming review of its latest push.",
+    "- 2026-12-08 10:00 UTC: merged the default branch in (behind), pushed bbbbbbb; confirming review: 1 major.",
+    "- 2026-12-08 12:00 UTC: merged the default branch in (behind), pushed ccccccc; confirming review: No blockers.",
+    "<!-- ship:shift:end -->",
+    "",
+  ].join("\n"));
+  assert.equal(greenSection([]), null);
+});
+
+const jobOf = (pr, extra = {}) => ({ repo: "acme/app", pr, head: SHA("a"), pid: 4242, path: `/h/worktrees/acme-app/green-pr-${pr}`, ...extra });
+const greenInput = (prs, extra = {}) => ({ repos: [{ repo: "acme/app", defaultSha: SHA("d"), green: prs, ...extra }] });
+
+test("green plan: one job per repo at a time, lowest PR first; the rest wait for the next pass", () => {
+  const plan = greenPlan(greenInput([readyOf(9, { behindBy: 1 }), readyOf(7, { behindBy: 1 }), readyOf(8)]), { jobs: [], alive: () => false, env: { SHIP_HOME: "/h" } });
+  assert.deepEqual(plan.start, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", head: SHA("a"), why: "behind", path: "/h/worktrees/acme-app/green-pr-7" }]);
+  assert.deepEqual(plan.waiting.map((w) => [w.pr, w.why]), [[9, "busy"]]);
+  assert.deepEqual(plan.none.map((w) => [w.pr, w.why]), [[8, "up-to-date"]]);
+});
+
+test("green plan: a live job holds its repo; a dead one's PR is chosen again from what was gathered", () => {
+  const input = greenInput([readyOf(7, { behindBy: 1 })]);
+  const live = greenPlan(input, { jobs: [jobOf(7)], alive: () => true });
+  assert.deepEqual([live.start, live.running.map((j) => j.pr), live.waiting.map((w) => w.pr)], [[], [7], [7]]);
+  const dead = greenPlan(input, { jobs: [jobOf(7)], alive: () => false, env: { SHIP_HOME: "/h" } });
+  assert.deepEqual(dead.start.map((s) => s.pr), [7]);
+});
+
+test("green plan: nothing starts before a usage limit's reset, or in a paused repo", () => {
+  const input = greenInput([readyOf(7, { behindBy: 1 })]);
+  assert.deepEqual(greenPlan(input, { jobs: [], alive: () => false, limitReset: "2026-12-08T15:00:00Z" }).waiting.map((w) => w.why), ["usage-limit"]);
+  const paused = greenPlan(greenInput([readyOf(7, { behindBy: 1 })], { shipping: "## Shift\n\n- **Shift:** paused\n" }), { jobs: [], alive: () => false });
+  assert.deepEqual([paused.start, paused.waiting.map((w) => w.why)], [[], ["paused"]]);
+});
+
+test("green job: runs /ship:shift green for one PR headless, never --bare, with the tools a merge and a review need and no web", () => {
+  const argv = greenArgv("acme/app", 7);
+  assert.deepEqual(argv.slice(0, 2), ["-p", "/ship:shift green acme/app#7"]);
+  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "dontAsk");
+  const tools = argv[argv.indexOf("--allowedTools") + 1].split(",");
+  assert.deepEqual(tools, GREEN_TOOLS);
+  for (const t of ["Bash", "Read", "Write", "Edit", "Agent"]) assert.ok(tools.includes(t), t);
+  for (const t of ["WebFetch", "WebSearch", "Skill"]) assert.equal(tools.includes(t), false, t);
+  assert.equal(argv.some((a) => /^--bare/.test(a)), false);
+  assert.throws(() => greenArgv("acme/app", "7;ls"), /pr/);
+});
+
+test("pass: the tools allow the green steps through shift.mjs, and still no git or claude", () => {
+  for (const cmd of ["node /p/skills/shift/scripts/shift.mjs green-plan", "node /p/skills/shift/scripts/shift.mjs green-start --repo acme/app --pr 7"]) assert.ok(passAllows(cmd), cmd);
+  for (const cmd of ["git push origin HEAD:refs/heads/spec/7-x", "claude -p /ship:shift green acme/app#7"]) assert.equal(passAllows(cmd), false, cmd);
+});
+
+test("cli: green-choice prints the choice for one PR read on stdin", () => {
+  const input = JSON.stringify({ repo: "acme/app", defaultSha: SHA("d"), pr: readyOf(7, { behindBy: 2, labels: ["ship"] }) });
+  const out = spawnSync("node", [script, "green-choice"], { encoding: "utf8", input });
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(JSON.parse(out.stdout).why, "approved");
+});
+
+test("cli: green-start makes the PR's worktree, starts the job there and records it; green-plan then sees it running", () => {
+  const env = homeEnv();
+  const g = (args, cwd) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const src = mkdtempSync(join(tmpdir(), "shift-green-src-"));
+  g(["init", "--quiet", "-b", "main", src]);
+  for (const kv of [["user.email", "t@example.com"], ["user.name", "t"]]) g(["config", ...kv], src);
+  writeFileSync(join(src, "a.txt"), "a");
+  g(["add", "."], src);
+  g(["commit", "--quiet", "-m", "main"], src);
+  g(["switch", "--quiet", "-c", "spec/7-thing"], src);
+  writeFileSync(join(src, "b.txt"), "b");
+  g(["add", "."], src);
+  g(["commit", "--quiet", "-m", "feature"], src);
+  const sha = g(["rev-parse", "HEAD"], src);
+  g(["switch", "--quiet", "main"], src);
+  const bin = mkdtempSync(join(tmpdir(), "shift-green-bin-"));
+  const fake = join(bin, "claude");
+  writeFileSync(fake, `#!/bin/sh\npwd > "${bin}/cwd"\nprintf '%s\\n' "$@" > "${bin}/args"\n`, { mode: 0o755 });
+  const full = { ...process.env, ...env, SHIP_COPY_REMOTE: src, SHIP_CLAUDE: fake };
+  const out = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha], { encoding: "utf8", env: full });
+  assert.equal(out.status, 0, out.stderr);
+  const started = JSON.parse(out.stdout);
+  assert.equal(started.started, true);
+  assert.equal(started.path, join(env.SHIP_HOME, "worktrees", "acme-app", "green-pr-7"));
+  assert.equal(readFileSync(join(started.path, "b.txt"), "utf8"), "b");
+  const [job] = readGreenJobs(env);
+  assert.deepEqual([job.repo, job.pr, job.head], ["acme/app", 7, sha]);
+  assert.equal(statSync(join(env.SHIP_HOME, "shift", "green")).mode & 0o777, 0o700);
+  // the detached job ran in the worktree with the job's arguments
+  for (let i = 0; i < 50 && !existsSync(join(bin, "args")); i++) spawnSync("sleep", ["0.1"]);
+  assert.equal(readFileSync(join(bin, "args"), "utf8").split("\n")[1], "/ship:shift green acme/app#7");
+  const moved = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", SHA("e")], { encoding: "utf8", env: full });
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.deepEqual(JSON.parse(moved.stdout).started, false);
+  const bad = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-$(x)", "--head", sha], { encoding: "utf8", env: full });
+  assert.equal(bad.status, 1);
 });
