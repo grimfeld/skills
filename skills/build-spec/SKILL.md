@@ -94,9 +94,13 @@ Before step 1, in an unattended run, write the builder marker ("The builder mark
 1. **Mark it:** the first thing you do for each spec, run `node ${CLAUDE_PLUGIN_ROOT}/skills/night-shift/scripts/token-usage.mjs mark <n>`. It prints one line; the night shift's token count splits your session by these marks.
 2. **Write the builder marker,** in an unattended run, for the first spec of the run only, as "The builder marker" above says, naming every spec of the chain.
 3. **Check the environment,** for the first spec of the run only, as "Check the environment" above says. An environment failure ends the run here.
-4. **Read the issue:** body, comments and labels. If it isn't `spec:building` or `spec:ready`, or it has no "Slicing" section, mark it stuck (step 6) with that reason and go to the next. If its body has no `## Problem` heading, mark it stuck with the reason "spec body has no Problem section; restore it from the issue's edit history": a wiped body is never built. Either way, the next spec in the chain is handled as for any stuck spec.
-5. **Relabel it:** `spec:ready` → `spec:building`.
-6. **Choose the base:**
+4. **Clean up `ship-media`,** for the first spec of a build only (not a resume or an adjust), from the clone: the folders of PRs merged or closed more than 30 days ago are removed from the repo's `ship-media` branch (step 3's screenshots) in one `[skip ci]` commit.
+   - List them: `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/ship-media.mjs folders` prints the PR numbers with a folder (`[]` when the repo has no `ship-media` branch: skip the rest).
+   - Read each one's state with `gh api repos/{owner}/{repo}/pulls/<pr> --jq '{number, state, closed_at, merged_at}'`, write them as a JSON array to `/tmp/build-spec-<n>/ship-media-prs.json`, and run `ship-media.mjs prune /tmp/build-spec-<n>/ship-media-prs.json`. It decides which go and prints `{"removed":[…]}`; with none, it commits nothing. A folder whose PR can't be read is left out of the file, and so kept.
+   - Note "ship-media cleanup: removed the folders of #<pr>, #<pr>" under the first PR's Environment notes when it removed any. When any part fails, note "ship-media cleanup failed: <its `ship-media:` or error line>" instead and go on: a cleanup never blocks the build or makes a spec stuck.
+5. **Read the issue:** body, comments and labels. If it isn't `spec:building` or `spec:ready`, or it has no "Slicing" section, mark it stuck (step 6) with that reason and go to the next. If its body has no `## Problem` heading, mark it stuck with the reason "spec body has no Problem section; restore it from the issue's edit history": a wiped body is never built. Either way, the next spec in the chain is handled as for any stuck spec.
+6. **Relabel it:** `spec:ready` → `spec:building`.
+7. **Choose the base:**
    - The spec's Depends on is in this chain: build on that spec's branch.
    - The dependency is already merged: build on the default branch.
    - The dependency is neither merged nor in this chain: stuck, "depends on #N, which isn't built".
