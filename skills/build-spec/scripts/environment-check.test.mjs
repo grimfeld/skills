@@ -189,6 +189,14 @@ test("environmentComment: the mode, build by default, adjust with --adjust; the 
   assert.throws(() => environmentComment(failed, { mode: "resume", adjust: 41 }), /adjust/);
 });
 
+test("environmentComment: a build's next step depends on its host (F3)", () => {
+  const sentence = (host) => environmentComment(failed, { host }).split("\n")[1];
+  assert.match(sentence("cloud"), /back to `spec:ready` and rebuilds on the Mac next\.$/);
+  assert.match(sentence(undefined), /rebuilds on the Mac next/);
+  assert.match(sentence("mac"), /back to `spec:ready`, and the next evening labels it `spec:stuck` with what to install on the Mac\.$/);
+  assert.doesNotMatch(sentence("mac"), /rebuilds/);
+});
+
 test("environmentComment refuses a result that didn't fail", () => {
   assert.throws(() => environmentComment({ result: "passed", failed: null }, {}), /failed/);
 });

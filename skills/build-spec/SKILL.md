@@ -61,7 +61,7 @@ Every run proves it has what the project's Build environment section (in `docs/a
 
      ```
      <!-- night-shift {"status":"environment","mode":"build|resume|adjust","host":"cloud|mac","pr":<n or null>,"reason":"<tool>: <command> failed","tool":"<tool>","command":"<command>","output":"<last output line>","decisions":0,"rounds":0} -->
-     night-shift: environment failure: `<command>` failed. Last output: <last output line>. <what happens next, for the mode>
+     night-shift: environment failure: `<command>` failed. Last output: <last output line>. <what happens next, for the mode (and, for a build, the host)>
      ```
 
    - End as step 7 says, with "environment failure: <reason>" for each spec.
