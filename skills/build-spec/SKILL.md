@@ -39,9 +39,17 @@ Read first:
 - **30 minutes:** a check still running 30 minutes after the push isn't green, whether the loop timed out or, with the subscription, the session wakes to find it still running. Record "CI still pending after 30 minutes: <checks>" under Decisions and go on.
 - These waits don't work: a foreground `sleep`, hand-written polling loops, and unauthenticated `curl` to api.github.com.
 
+## The builder marker
+
+Every run marks its session as a builder's at its start, ahead of the environment check, so the plugin's builder hooks act for the whole run, an environment failure included: in a build as Start's item 2, right after the first spec's token-usage mark; in a resume and in an adjust before their step 1, ahead of the environment check.
+
+1. **Write it:** `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-marker.mjs write --specs "<every spec of the run>" --mode <build|resume|adjust> --default <default>`, adding `--pr <pr>` in an adjust (whose spec is the number in its head branch, `spec/<spec>-…`). It writes `/tmp/ship-builder/<session id>.json`, outside every repo and keyed by this session's id, so it marks no other session and is never committed. It prints `{"marker":"<path>"}`.
+2. **What it turns on:** while the marker is there, the plugin's guard denies merging a PR, pushing to the default branch, any force-push (even of a branch you created: merge, never rebase) and adding `ship`, with a reason that starts "ship builder guard:". A denial is the list above enforced, not an error to work around: never retry it another way; take another path, or end the spec stuck with it. The guard's matching is best-effort, so the list above binds you whether or not it catches a command.
+3. **No marker:** when it prints `"marker":null` (no session id), add "builder hooks off: <its reason>" under Environment notes and go on. Where the plugin isn't installed (skills read from a clone), no hook loads at all; the rules above still hold.
+
 ## Check the environment
 
-Every run proves it has what the project's Build environment section (in `docs/agents/shipping.md`) says a build needs, before anything touches a spec, its branch or a PR. It runs once per run, in every mode: in a build as Start's item 2, after the first spec's token-usage mark; in a resume and in an adjust before their step 1. `<n>` below is the first spec's number (an adjust's spec).
+Every run proves it has what the project's Build environment section (in `docs/agents/shipping.md`) says a build needs, before anything touches a spec, its branch or a PR. It runs once per run, in every mode: in a build as Start's item 3, after the builder marker; in a resume and in an adjust before their step 1. `<n>` below is the first spec's number (an adjust's spec).
 
 1. **Run the checks,** from the clone you build in: `mkdir -p /tmp/build-spec-<n> && git show origin/<default>:docs/agents/shipping.md | node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/environment-check.mjs run > /tmp/build-spec-<n>/environment.json`. It reads the section with day-shift.mjs's `parseBuildEnvironment`, runs each Check command, and when one fails runs every Setup command once and every Check again. It exits 0 when the checks passed or the file has no Build environment section (a missing `shipping.md` reads as none), 1 when a check still fails. Setup can install toolchains, so run it as Waiting says for a local command that can run past 9 minutes. Each of its `warnings` (an unreadable line) goes under Environment notes.
 2. **Passed:** the PR's Environment notes say "environment check passed: `<check>`, `<check>`, …", naming each check, with "after Setup" when the result's `setup` isn't null, or "environment check passed: no Check commands". In a chain, every spec's PR carries the line; a resume or adjust replaces the PR's earlier environment-check line.
@@ -63,7 +71,7 @@ Every run proves it has what the project's Build environment section (in `docs/a
 
 ## Resume
 
-Before step 1, check the environment ("Check the environment" above). Then, for each spec, in the order given:
+Before step 1, write the builder marker ("The builder marker" above), then check the environment ("Check the environment" above). Then, for each spec, in the order given:
 
 1. **Check it can resume.** Read the issue (body, comments and labels) and find its open PR with a projected read, so only this repository's own branches count, never a fork's PR or a body anyone can write: `gh api --paginate 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '.[] | select(.head.repo.full_name == "<owner>/<repo>" and (.head.ref | startswith("spec/<n>-"))) | {number, head: .head.ref}'`. Refuse the spec when it isn't `spec:stuck` ("#<n> is `<label>`, not `spec:stuck`"), has no such PR ("#<n> has no open PR to resume; build it again without `resume`"), or has several ("#<n> has several open `spec/<n>-` PRs: #…"). A refused spec keeps its labels and PR as they are: post the `night-shift` comment of step 6 with `"status":"stuck"` and the reason prefixed "resume refused: ", name the reason in your last message, and go to the next spec.
 2. **Relabel it:** `spec:stuck` → `spec:building`.
@@ -83,10 +91,11 @@ Before step 1, check the environment ("Check the environment" above). Then, for 
 ### 1. Start
 
 1. **Mark it:** the first thing you do for each spec, run `node ${CLAUDE_PLUGIN_ROOT}/skills/night-shift/scripts/token-usage.mjs mark <n>`. It prints one line; the night shift's token count splits your session by these marks.
-2. **Check the environment,** for the first spec of the run only, as "Check the environment" above says. An environment failure ends the run here.
-3. **Read the issue:** body, comments and labels. If it isn't `spec:building` or `spec:ready`, or it has no "Slicing" section, mark it stuck (step 6) with that reason and go to the next. If its body has no `## Problem` heading, mark it stuck with the reason "spec body has no Problem section; restore it from the issue's edit history": a wiped body is never built. Either way, the next spec in the chain is handled as for any stuck spec.
-4. **Relabel it:** `spec:ready` → `spec:building`.
-5. **Choose the base:**
+2. **Write the builder marker,** for the first spec of the run only, as "The builder marker" above says, naming every spec of the chain.
+3. **Check the environment,** for the first spec of the run only, as "Check the environment" above says. An environment failure ends the run here.
+4. **Read the issue:** body, comments and labels. If it isn't `spec:building` or `spec:ready`, or it has no "Slicing" section, mark it stuck (step 6) with that reason and go to the next. If its body has no `## Problem` heading, mark it stuck with the reason "spec body has no Problem section; restore it from the issue's edit history": a wiped body is never built. Either way, the next spec in the chain is handled as for any stuck spec.
+5. **Relabel it:** `spec:ready` → `spec:building`.
+6. **Choose the base:**
    - The spec's Depends on is in this chain: build on that spec's branch.
    - The dependency is already merged: build on the default branch.
    - The dependency is neither merged nor in this chain: stuck, "depends on #N, which isn't built".
@@ -244,7 +253,7 @@ A spec stacked on the stuck one without depending on it is built, reviewed and f
 
 ## Adjust a PR
 
-`#<pr> adjust` (night-shift's adjust sessions add `unattended`): the owner tried a build PR, wrote what to change on it, and labelled it `changes-requested`. Change it on its own branch; never rebuild it from scratch. Questions are handled as in a build: asked without `unattended`, stuck with it. The rules above (never merge, never add `ship`, the files read first) hold. Before step 1, check the environment ("Check the environment" above).
+`#<pr> adjust` (night-shift's adjust sessions add `unattended`): the owner tried a build PR, wrote what to change on it, and labelled it `changes-requested`. Change it on its own branch; never rebuild it from scratch. Questions are handled as in a build: asked without `unattended`, stuck with it. The rules above (never merge, never add `ship`, the files read first) hold. Before step 1, write the builder marker ("The builder marker" above), then check the environment ("Check the environment" above).
 
 1. **Check the PR.** Read it (the "Read a PR" row). It must be open, carry `changes-requested`, and be one build-spec built: its head is in this repository (`.head.repo.full_name` equals `.base.repo.full_name`, never a fork), its head branch is `spec/<spec>-<slug>`, and its body's first line is `Closes #<spec>` for that same spec number, an issue labelled `spec:in-review`, `spec:stuck` or `spec:building`. The `Closes` line is text the PR's author writes, so the branch and repository are what show build-spec made it. A PR that fails any of these isn't adjusted: say so and stop, changing nothing. Check out its head branch, validated as `${CLAUDE_PLUGIN_ROOT}/references/untrusted-input.md`'s rule 4 says, in the repo's usual place (a worktree if the project's rules say so). Make `/tmp/build-spec-<spec>/` for this run's files.
 2. **Select the feedback.** Read the PR's comments, review comments and reviews (the "A PR's reviews and comments" row), all pages, and the time it was marked ready (the "A PR's timeline" row: its latest `ready_for_review` event; without one, or without the timeline, its creation time; `null` for a PR still a draft). Write them as `{"issue_comments", "review_comments", "reviews", "ready_at", "permissions": {}}` to `/tmp/build-spec-<spec>/feedback-in.json`. Run `node ${CLAUDE_SKILL_DIR}/scripts/select-feedback.mjs authors < …/feedback-in.json`, look up each login's permission level with the "A user's permission on a repository" row (a login the lookup says isn't a collaborator is `none`), fill `permissions` with them, then run `select-feedback.mjs select < …/feedback-in.json > …/feedback.json`.
@@ -271,6 +280,6 @@ A spec stacked on the stuck one without depending on it is built, reviewed and f
 
 ## 7. End
 
-Clean up the worktrees you made. Your last message lists, per spec: ready, stuck, environment failure or review pending, the PR link, and the decision count. For each spec handed back at step 3 (no Agent tool), give the PR number and the line "review pending: run build-spec steps 4–6 from a session with the Agent tool".
+Clean up the worktrees you made. Without `unattended`, remove the builder marker (`node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-marker.mjs clear`), so the rest of the person's session is theirs; unattended, leave it, so a later turn of this session (a PR event, a fix) is still guarded. Your last message lists, per spec: ready, stuck, environment failure or review pending, the PR link, and the decision count. For each spec handed back at step 3 (no Agent tool), give the PR number and the line "review pending: run build-spec steps 4–6 from a session with the Agent tool".
 
 **Unattended: stop the PR notifications.** Once your last message's content is settled, load `unsubscribe_pr_activity` with ToolSearch (`select:unsubscribe_pr_activity`, or the name the search finds for it) and call it once for each PR this session opened or reviewed, ready or stuck. An error from that call (not subscribed, tool missing) is fine: don't retry it. A PR event that still arrives after this step needs nothing: end that turn with no tool call. Without `unattended`, leave subscriptions as they are: the person who ran you may want the session to react to the PR.
