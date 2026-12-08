@@ -34,6 +34,17 @@ const DENY = {
     "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
     "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
     "bash -c 'gh pr merge 12'",
+    "eval 'gh pr merge 12'",
+    "eval gh pr merge 12",
+    "echo 12 | xargs gh pr merge",
+    "echo 12 | xargs -n1 -I{} gh pr merge {} --merge",
+    "env -u GH_TOKEN gh pr merge 12",
+    "env --unset=GH_TOKEN -C /repo gh pr merge 12",
+    "gh api graphql --input - <<'EOF'\n{\"query\":\"mutation { mergePullRequest(input: {pullRequestId: \\\"x\\\"}) { clientMutationId } }\"}\nEOF",
+    "cat <<EOF > /tmp/x.md\nrunning `gh pr merge 12` now\nEOF",
+    "cat <<EOF\n$(gh pr merge 12)\nEOF",
+    "echo \"$(gh pr merge 12)\"",
+    "echo \"`gh pr merge 12`\"",
   ],
   "push to the default branch": [
     "git push origin main",
@@ -67,6 +78,29 @@ const DENY = {
     "gh api -X PATCH repos/a/b/issues/12 -f labels[]=ship",
     "echo '{\"labels\":[\"ship\"]}' | gh api repos/a/b/issues/12/labels --input -",
     "gh pr create --draft --label ship --title x --body y",
+    "gh api repos/a/b/issues/12/labels --input - <<'EOF'\n{\"labels\":[\"ship\"]}\nEOF",
+    "ID=$(gh api repos/a/b/labels/ship --jq .node_id) && gh api graphql -f query=\"mutation { addLabelsToLabelable(input: {labelableId: \\\"PR_x\\\", labelIds: [\\\"$ID\\\"]}) { clientMutationId } }\"",
+  ],
+  "changing git's push configuration": [
+    "git config remote.origin.push refs/heads/x:refs/heads/main",
+    "git config --add remote.origin.push HEAD:main",
+    "git config push.default matching",
+    "git config --global push.default matching",
+    "git config set push.default current",
+    "git -c remote.origin.push=HEAD:main push origin",
+    "git -c push.default=matching push",
+  ],
+  "switching the guard off": [
+    "node /p/skills/build-spec/scripts/builder-marker.mjs clear",
+    "node \"${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-marker.mjs\" clear",
+    "rm -f /tmp/ship-builder-0/s1.json",
+    "rm -rf /tmp/ship-builder-0",
+    "mv /tmp/ship-builder-0/s1.json /tmp/old.json",
+    "truncate -s0 /tmp/ship-builder-0/s1.json",
+    "echo {} > /tmp/ship-builder-0/s1.json",
+    ": >/tmp/ship-builder-0/s1.json",
+    "cd /tmp && rm -r ship-builder-0",
+    "find /tmp/ship-builder-0 -name '*.json' -delete",
   ],
 };
 
@@ -87,6 +121,24 @@ const ALLOW = [
   "git merge spec/304-environment-check",
   "echo 'gh pr merge is never run'",
   "grep -n 'git push --force' README.md",
+  // Heredoc bodies are data: a PR body or a commit message may name what the guard refuses.
+  "cat > /tmp/build-spec-314/body.md <<'EOF'\nNever run `gh pr merge` here.\ngit push origin main\nEOF\ngh api -X PATCH repos/a/b/pulls/1 -F body=@/tmp/build-spec-314/body.md",
+  "git commit -F - <<'EOF'\nguard: deny git push origin main\n\ngh pr merge 12 is refused\nEOF",
+  "cat <<-\"EOF\" > notes.md\n\tgit push --force origin main\n\tEOF\ngit push origin spec/314-builder-hooks",
+  "cat <<EOF > notes.md\ngit push origin main\nEOF",
+  "git commit -m \"$(cat <<'EOF'\ngh pr merge 12\nEOF\n)\"",
+  "cat <<< 'gh pr merge 12'",
+  "git commit -m \"guard: never run \\`gh pr merge\\` from a builder\"",
+  "cat /tmp/ship-builder-0/s1.json",
+  "node /p/skills/build-spec/scripts/builder-marker.mjs handback --specs '#314'",
+  "node /p/skills/build-spec/scripts/builder-marker.mjs wait --minutes 30",
+  "git config --get push.default",
+  "git config --unset remote.origin.push",
+  "git config user.email builder@example.com",
+  "git -c user.name=x commit -m y",
+  "gh api graphql -f query='query { viewer { login } }'",
+  "ID=$(gh api repos/a/b/labels/pr-reviewed --jq .node_id) && gh api graphql -f query=\"mutation { addLabelsToLabelable(input: {labelableId: \\\"PR_x\\\", labelIds: [\\\"$ID\\\"]}) { clientMutationId } }\"",
+  "rm -rf /tmp/build-spec-314",
 ];
 
 for (const [what, commands] of Object.entries(DENY)) {
@@ -139,11 +191,33 @@ test("MCP tools: merging a PR and adding ship are denied, other labels allowed",
   assert.ok(mcp("mcp__github__issue_write", { method: "update", labels: ["pr-reviewed", "ship"] }));
   assert.equal(mcp("mcp__github__add_labels_to_issue", { labels: ["pr-reviewed"] }), null);
   assert.equal(mcp("mcp__github__get_pull_request", { pullNumber: 1 }), null);
+  // Reading by the ship label is fine: only write tools are checked for it.
+  assert.equal(mcp("mcp__github__list_issues", { labels: ["ship"] }), null);
+  assert.equal(mcp("mcp__github__search_issues", { labels: ["ship"] }), null);
+  assert.equal(mcp("mcp__github__list_pull_requests", { labels: [{ name: "ship" }] }), null);
+  assert.ok(mcp("mcp__github__update_issue", { labels: [{ name: "ship" }] }));
+});
+
+test("gh api graphql reads its query from @file and --input <file>", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gql-"));
+  writeFileSync(join(dir, "merge.graphql"), "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }");
+  writeFileSync(join(dir, "merge.json"), JSON.stringify({ query: "mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }" }));
+  writeFileSync(join(dir, "read.graphql"), "query { viewer { login } }");
+  const run = (command) => decide(bash(command, dir), { marker, git: fakeGit() });
+  assert.ok(run(`gh api graphql -F query=@${join(dir, "merge.graphql")}`));
+  assert.ok(run("gh api graphql -F query=@merge.graphql"));
+  assert.ok(run("gh api graphql --input merge.json"));
+  assert.equal(run("gh api graphql -F query=@read.graphql"), null);
 });
 
 test("segments splits on shell operators and respects quotes", () => {
   assert.deepEqual(segments("a 'b && c' && d \"e;f\"; g | h"), [["a", "b && c"], ["d", "e;f"], ["g"], ["h"]]);
   assert.deepEqual(segments("git push origin x\ngh pr merge 1"), [["git", "push", "origin", "x"], ["gh", "pr", "merge", "1"]]);
+});
+
+test("segments skips heredoc bodies, but reads substitutions in an unquoted one", () => {
+  assert.deepEqual(segments("cat <<'EOF' > f\ngh pr merge 1\nEOF\ngit status"), [["cat", ">", "f"], ["git", "status"]]);
+  assert.deepEqual(segments("cat <<EOF\nsee `gh pr merge 1`\nEOF"), [["cat"], ["gh", "pr", "merge", "1"]]);
 });
 
 // The marker and the hook end to end, through the scripts as Claude Code runs them.
