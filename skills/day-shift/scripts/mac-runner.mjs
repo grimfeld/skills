@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-// The Mac runner: builds a shift's Mac queue on the owner's Mac (spec #307). Reached as
-// `day-shift.mjs mac-runner …` or directly.
+// The Mac runner: builds a shift's Mac queue on the owner's Mac (spec #307).
 //
-//   start --repo <owner/name> --shift night|day [--remote <url>] < builds.json
-//     Queues the builds (one record each, state "queued") and starts the detached runner
-//     for the repo unless one is already running, which then picks them up. Returns at
-//     once. Prints {dir, records: [<path>...], runner: {pid, log, started}}.
-//   run --repo <owner/name> [--remote <url>]
-//     The runner itself, in the foreground (what `start` spawns).
-//   records --repo <owner/name>
-//     Prints every record of the repo, oldest first, each with "alive": whether its pid runs.
+//   start --repo <owner/name> --shift night|day [--remote <url>] [--no-run] < builds.json
+//     Queues the builds (one record each) and returns at once. Prints {dir, records:
+//     [<path>...], ids: [<id>...], runner}. With --no-run the records are "held": no runner
+//     builds them until `launch` releases them (runner null), so the caller can post its
+//     dispatch comments first. Without it, start launches them itself.
+//   launch --repo <owner/name> --records <id,id...> [--remote <url>]
+//     Releases held records (state "queued") and starts the detached runner for the repo
+//     unless one is already running, which then picks them up. Prints {records, runner:
+//     {pid, log, started}}.
+//   run --repo <owner/name> [--for <id,id...>] [--remote <url>]
+//     The runner itself, in the foreground (what launch spawns). It builds the queued records
+//     it was started for (--for) and those released since it took the lock (less 10 minutes);
+//     any other queued record is a dead runner's leftover, and ends unbuilt with error
+//     "runner gone before start".
 //
 // builds.json is an array, in build order. Each entry is one headless session:
 //   {"specs": [303, 305]}                 a chain, built in order in one session and worktree
@@ -132,6 +137,7 @@ export function buildTimeLimitMs(env = process.env) {
   return Math.round(hours * 3600_000);
 }
 const KILL_GRACE_MS = 30_000;
+const LAUNCH_GRACE_MS = 10 * 60_000;
 
 export const claudeArgs = (prompt, session) =>
   ["-p", prompt, "--allowedTools", BUILDER_ALLOWED_TOOLS.join(","), "--permission-mode", "dontAsk", "--session-id", session];
@@ -170,7 +176,7 @@ function createFile(file, text) {
 
 const stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
-export function queueBuilds(repo, shift, builds, { env = process.env, now = new Date() } = {}) {
+export function queueBuilds(repo, shift, builds, { env = process.env, now = new Date(), hold = false } = {}) {
   if (shift !== "night" && shift !== "day") throw new Error(`--shift must be night or day, not ${shift}`);
   const dirs = shipDirs(repo, env);
   const normal = normalizeBuilds(builds);
@@ -186,6 +192,7 @@ export function queueBuilds(repo, shift, builds, { env = process.env, now = new 
         pid: null, runner_pid: null, session: null, log: join(dirs.builds, `${id}.log`), worktree: null,
         exit_code: null, signal: null, error: null,
       };
+      if (hold) record.state = "held";
       const file = createFile(join(dirs.builds, `${id}.json`), JSON.stringify(record, null, 2) + "\n");
       if (file) return file;
     }
@@ -245,7 +252,7 @@ function lockRunner(dirs) {
   return false;
 }
 
-function runnerPid(dirs) {
+export function runnerPid(dirs) {
   try { return JSON.parse(readFileSync(join(dirs.builds, "runner.lock"), "utf8")).pid ?? null; } catch { return null; }
 }
 
@@ -275,6 +282,13 @@ export async function runQueue(repo, opts = {}) {
 
   privateDir(dirs.builds, dirs.home);
   if (!lockRunner(dirs)) return { skipped: "another runner is building this repo" };
+  // Its own: the records it was started for, and those released since it first took the lock
+  // (a later lock, after handing it back, keeps this time), less a few minutes for a launch
+  // whose own runner lost the lock to this one. Any other queued record waited for a runner
+  // that died before starting it: the morning reads it as crashed, so it never runs.
+  const since = Date.now() - LAUNCH_GRACE_MS;
+  const startedFor = new Set(opts.for ?? []);
+  const own = (r) => startedFor.has(r.id) || Date.parse(r.released_at ?? r.queued_at) >= since;
 
   const git = (args, cwd) => {
     const r = spawnSync(gitBin, args, { cwd, encoding: "utf8", env: childEnv });
@@ -364,8 +378,15 @@ export async function runQueue(repo, opts = {}) {
       }
     });
 
+    const queuedNow = () => readRecords(repo, env).filter((r) => {
+      if (r.state !== "queued" || running.has(r.id)) return false;
+      if (own(r)) return true;
+      updateRecord(dirs, r.id, { state: "ended", ended_at: new Date().toISOString(), error: "runner gone before start" });
+      log(`${r.id}: queued before this runner, by one gone before starting it; ended unbuilt`);
+      return false;
+    });
     for (;;) {
-      const queued = readRecords(repo, env).filter((r) => r.state === "queued" && !running.has(r.id));
+      const queued = queuedNow();
       while (running.size < atOnce && queued.length) {
         const record = queued.shift();
         const done = startBuild(record).then(() => { running.delete(record.id); ran++; });
@@ -379,7 +400,7 @@ export async function runQueue(repo, opts = {}) {
       // build queued meanwhile is either seen here or starts a runner of its own.
       release();
       unlock(dirs);
-      if (!readRecords(repo, env).some((r) => r.state === "queued") || !lockRunner(dirs)) break;
+      if (!readRecords(repo, env).some((r) => r.state === "queued" && own(r)) || !lockRunner(dirs)) break;
     }
   } finally {
     release();
@@ -389,30 +410,50 @@ export async function runQueue(repo, opts = {}) {
   return { ran };
 }
 
-// --- start: queue, then the detached runner
+// --- start: queue; launch: release, then the detached runner
 
-export function start(repo, shift, builds, { env = process.env, remote } = {}) {
+const RECORD_ID = /^[0-9]{8}T[0-9]{6}Z(-[0-9]+)+$/;
+
+export function start(repo, shift, builds, { env = process.env, remote, run = true } = {}) {
   const dirs = shipDirs(repo, env);
-  const records = queueBuilds(repo, shift, builds, { env });
+  const records = queueBuilds(repo, shift, builds, { env, hold: true });
+  const ids = records.map((f) => JSON.parse(readFileSync(f, "utf8")).id);
+  const runner = run ? launch(repo, ids, { env, remote }).runner : null;
+  return { dir: dirs.builds, records, ids, runner };
+}
+
+export function launch(repo, ids, { env = process.env, remote } = {}) {
+  const dirs = shipDirs(repo, env);
+  if (!Array.isArray(ids) || !ids.length) throw new Error("launch needs --records <id,id...>");
+  for (const id of ids) {
+    if (typeof id !== "string" || !RECORD_ID.test(id)) throw new Error(`not a record id: ${id}`);
+    if (!existsSync(recordFile(dirs, id))) throw new Error(`no record ${id} for ${repo}`);
+    if (JSON.parse(readFileSync(recordFile(dirs, id), "utf8")).state !== "held") throw new Error(`record ${id} is not held`);
+  }
+  const released_at = new Date().toISOString();
+  const records = ids.map((id) => { updateRecord(dirs, id, { state: "queued", released_at }); return recordFile(dirs, id); });
   const live = runnerPid(dirs);
   const runnerLog = join(dirs.builds, "runner.log");
-  if (pidAlive(live)) return { dir: dirs.builds, records, runner: { pid: live, log: runnerLog, started: false } };
+  if (pidAlive(live)) return { records, runner: { pid: live, log: runnerLog, started: false } };
   const fd = openSync(runnerLog, "a", PRIVATE_FILE);
-  const args = [fileURLToPath(import.meta.url), "run", "--repo", repo, ...(remote ? ["--remote", remote] : [])];
+  const args = [fileURLToPath(import.meta.url), "run", "--repo", repo, "--for", ids.join(","), ...(remote ? ["--remote", remote] : [])];
   const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], env });
   closeSync(fd);
   child.unref();
-  return { dir: dirs.builds, records, runner: { pid: child.pid, log: runnerLog, started: true } };
+  return { records, runner: { pid: child.pid, log: runnerLog, started: true } };
 }
 
+const FLAGS = new Set(["no-run"]);
 function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     if (!argv[i].startsWith("--")) throw new Error(`unexpected argument: ${argv[i]}`);
-    opts[argv[i].slice(2)] = argv[++i];
+    const name = argv[i].slice(2);
+    opts[name] = FLAGS.has(name) ? true : argv[++i];
   }
   return opts;
 }
+const list = (v) => String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 
 export async function main(argv) {
   const [cmd, ...rest] = argv;
@@ -420,13 +461,13 @@ export async function main(argv) {
   const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
   switch (cmd) {
     case "start":
-      return print(start(opts.repo, opts.shift, JSON.parse(readFileSync(0, "utf8")), { remote: opts.remote }));
+      return print(start(opts.repo, opts.shift, JSON.parse(readFileSync(0, "utf8")), { remote: opts.remote, run: !opts["no-run"] }));
+    case "launch":
+      return print(launch(opts.repo, list(opts.records), { remote: opts.remote }));
     case "run":
-      return print(await runQueue(checkRepo(opts.repo), { remote: opts.remote }));
-    case "records":
-      return print(readRecords(opts.repo).map((r) => ({ ...r, alive: pidAlive(r.pid) })));
+      return print(await runQueue(checkRepo(opts.repo), { remote: opts.remote, for: list(opts.for) }));
     default:
-      throw new Error("usage: mac-runner.mjs start|run|records --repo <owner/name> …");
+      throw new Error("usage: mac-runner.mjs start|launch|run --repo <owner/name> …");
   }
 }
 

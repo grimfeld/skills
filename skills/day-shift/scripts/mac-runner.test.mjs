@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   BUILDER_ALLOWED_TOOLS, RECORD_VERSION, normalizeBuilds, fillBuilderPrompt, shipDirs, queueBuilds,
-  readRecords, claudeArgs, runQueue, pidAlive, builderEnv, buildTimeLimitMs,
+  readRecords, claudeArgs, runQueue, pidAlive, builderEnv, buildTimeLimitMs, launch,
 } from "./mac-runner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -58,6 +58,8 @@ setInterval(() => {}, 1000);
   const read = () => existsSync(events) ? readFileSync(events, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { claude, caffeinate, read };
 }
+
+const idsOf = (env) => readRecords("acme/app", env).map((r) => r.id);
 
 const maxConcurrent = (events) => {
   let now = 0, max = 0;
@@ -187,7 +189,7 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
   const fake = standIns(home);
   queueBuilds("acme/app", "night", [{ specs: [303, 305] }, { specs: [310] }, { specs: [311] }, { specs: [99] }], { env });
   const result = await runQueue("acme/app", {
-    env, remote: remote(2), claude: fake.claude, caffeinate: fake.caffeinate, template,
+    env, for: idsOf(env), remote: remote(2), claude: fake.claude, caffeinate: fake.caffeinate, template,
     childEnv: { ...process.env, CLAUDE_CODE_SESSION_ID: "parent", CLAUDECODE: "1", AWS_SECRET_ACCESS_KEY: "secret" },
   });
   assert.equal(result.ran, 4);
@@ -247,7 +249,7 @@ test("runner: a missing claude ends its build with an error; a missing caffeinat
   const home = tmp();
   const env = { SHIP_HOME: home };
   queueBuilds("acme/app", "day", [{ specs: [5] }], { env });
-  await runQueue("acme/app", { env, remote: remote(1), claude: join(home, "no-claude"), caffeinate: join(home, "no-caffeinate"), template, log: () => {} });
+  await runQueue("acme/app", { env, for: idsOf(env), remote: remote(1), claude: join(home, "no-claude"), caffeinate: join(home, "no-caffeinate"), template, log: () => {} });
   const [r] = readRecords("acme/app", env);
   assert.equal(r.state, "ended");
   assert.match(r.error, /ENOENT/);
@@ -259,7 +261,7 @@ test("runner: a build past its time limit is stopped and its record says so", as
   const fake = standIns(home);
   queueBuilds("acme/app", "night", [{ specs: [98] }, { specs: [310] }], { env });
   const t0 = Date.now();
-  const result = await runQueue("acme/app", { env, remote: remote(1), claude: fake.claude, caffeinate: fake.caffeinate, template, timeLimitMs: 400, log: () => {} });
+  const result = await runQueue("acme/app", { env, for: idsOf(env), remote: remote(1), claude: fake.claude, caffeinate: fake.caffeinate, template, timeLimitMs: 400, log: () => {} });
   assert.ok(Date.now() - t0 < 20000, "the stuck build doesn't hold the queue");
   assert.equal(result.ran, 2);
   const [stuck, next] = readRecords("acme/app", env);
@@ -300,15 +302,64 @@ test("start: returns at once with the runner detached; the runner builds the que
   assert.equal(mode(out.runner.log), 0o600);
   for (let i = 0; i < 50 && pidAlive(out.runner.pid); i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(pidAlive(out.runner.pid), false, "the runner ends with its queue");
-  // records: the reader's view, with whether each pid is alive.
-  const listed = JSON.parse(execFileSync(process.execPath, [runner, "records", "--repo", "acme/app"], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home } }));
-  assert.equal(listed[0].alive, false);
-  assert.equal(listed[0].id, r.id);
 });
 
-test("day-shift.mjs mac-runner passes through to the runner", () => {
+test("runner: a queued record older than the runner's start, and not one it was started for, ends unbuilt", async () => {
   const home = tmp();
-  const out = JSON.parse(execFileSync(process.execPath, [join(here, "day-shift.mjs"), "mac-runner", "records", "--repo", "acme/app"],
-    { encoding: "utf8", env: { ...process.env, SHIP_HOME: home } }));
-  assert.deepEqual(out, []);
+  const env = { SHIP_HOME: home };
+  const fake = standIns(home);
+  // A dead runner's leftover: queued two days ago, never started.
+  queueBuilds("acme/app", "night", [{ specs: [301] }], { env, now: new Date(Date.now() - 2 * 86400_000) });
+  const [old] = idsOf(env);
+  queueBuilds("acme/app", "day", [{ specs: [302] }], { env });
+  const mine = idsOf(env).filter((id) => id !== old);
+  const result = await runQueue("acme/app", { env, for: mine, remote: remote(1), claude: fake.claude, caffeinate: fake.caffeinate, template, log: () => {} });
+  assert.equal(result.ran, 1);
+  const [stale, built] = readRecords("acme/app", env);
+  assert.equal(stale.id, old);
+  assert.equal(stale.state, "ended");
+  assert.equal(stale.started_at, null);
+  assert.equal(stale.error, "runner gone before start");
+  assert.ok(stale.ended_at);
+  assert.equal(built.exit_code, 0);
+  assert.deepEqual(fake.read().filter((e) => e.e === "start").map((e) => e.id), ["#302"]);
+});
+
+test("runner: a build queued while it runs is its own, and is built", async () => {
+  const home = tmp();
+  const env = { SHIP_HOME: home };
+  const fake = standIns(home);
+  queueBuilds("acme/app", "night", [{ specs: [97] }], { env });
+  const running = runQueue("acme/app", { env, for: idsOf(env), remote: remote(1), claude: fake.claude, caffeinate: fake.caffeinate, template, log: () => {} });
+  for (let i = 0; i < 100 && readRecords("acme/app", env)[0].state !== "running"; i++) await new Promise((r) => setTimeout(r, 20));
+  queueBuilds("acme/app", "night", [{ specs: [310] }], { env });
+  assert.equal((await running).ran, 2);
+  assert.deepEqual(readRecords("acme/app", env).map((r) => [r.specs[0], r.exit_code]), [[97, 0], [310, 0]]);
+});
+
+test("start --no-run holds the records; launch releases them and starts the runner", async () => {
+  const home = tmp();
+  const fake = standIns(home);
+  const env = { ...process.env, SHIP_HOME: home, SHIP_CLAUDE: fake.claude, SHIP_CAFFEINATE: fake.caffeinate };
+  const origin = remote(1);
+  const queued = JSON.parse(execFileSync(process.execPath, [runner, "start", "--repo", "acme/app", "--shift", "night", "--no-run", "--remote", origin], {
+    input: JSON.stringify([{ specs: [303] }, { bugs: [20] }]), encoding: "utf8", env,
+  }));
+  assert.equal(queued.runner, null);
+  assert.equal(queued.ids.length, 2);
+  assert.deepEqual(readRecords("acme/app", { SHIP_HOME: home }).map((r) => r.state), ["held", "held"]);
+  // A runner that starts meanwhile (another shift's) leaves held records alone.
+  await runQueue("acme/app", { env: { SHIP_HOME: home }, remote: origin, claude: fake.claude, caffeinate: fake.caffeinate, template, log: () => {} });
+  assert.deepEqual(readRecords("acme/app", { SHIP_HOME: home }).map((r) => r.state), ["held", "held"]);
+  assert.equal(fake.read().length, 0);
+  const out = JSON.parse(execFileSync(process.execPath, [runner, "launch", "--repo", "acme/app", "--records", queued.ids.join(","), "--remote", origin], { encoding: "utf8", env }));
+  assert.equal(out.runner.started, true);
+  for (let i = 0; i < 100 && readRecords("acme/app", { SHIP_HOME: home }).some((r) => r.state !== "ended"); i++) await new Promise((r) => setTimeout(r, 100));
+  const records = readRecords("acme/app", { SHIP_HOME: home });
+  assert.deepEqual(records.map((r) => [r.state, r.exit_code]), [["ended", 0], ["ended", 0]]);
+  for (const r of records) assert.ok(Date.parse(r.released_at) >= Date.parse(r.queued_at));
+  // Only held records of this repo are released, and only once.
+  assert.throws(() => launch("acme/app", queued.ids, { env: { SHIP_HOME: home } }), /not held/);
+  assert.throws(() => launch("acme/app", ["20990101T000000Z-0-1"], { env: { SHIP_HOME: home } }), /no record/);
+  assert.throws(() => launch("acme/app", ["../x"], { env: { SHIP_HOME: home } }), /record id/);
 });
