@@ -82,6 +82,11 @@
 //     The dispatched comment to post (Markdown): <!-- night-shift {"status":"dispatched",
 //     "shift":"shift","host":…,"reason":…,"session"|"record":…} --> and a line.
 //
+//   manual-testing < <spec body>
+//     The spec's Manual testing flag, by manualTesting below: prints {needed, reason}. A spec
+//     without the line under its UI states reads as not needed. /ship:build-spec reads it for
+//     the PR's Try it section.
+//
 //   log < {"event": "<name>", …}
 //     Appends the event to ~/.ship/shift/shift.log (0600), with its time, and prints it. Events
 //     the shift reads: dispatched {repo, number, host, session|record: {id, log}}, uncertain
@@ -184,6 +189,24 @@ export function isManaged(config, repo) {
 export function shiftPaused(shippingMd) {
   const m = String(shippingMd ?? "").match(/^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?shift:(?:\*\*)?[ \t]*(.*?)[ \t]*$/im);
   return !!m && m[1].toLowerCase() === "paused";
+}
+
+// The spec's Manual testing flag: the `Manual testing: needed (<reason>)` line under its
+// `## UI states` heading (bold or not, in a list or not, any letter case), as spec-me writes
+// it. Absent, outside UI states, or anything but `needed`: not needed. The reason is the
+// text in brackets after the answer, or "".
+export function manualTesting(specBody) {
+  const lines = String(specBody ?? "").split(/\r?\n/);
+  const start = lines.findIndex((l) => /^##[ \t]+UI states[ \t]*$/i.test(l));
+  if (start === -1) return { needed: false, reason: "" };
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,2}[ \t]/.test(line)) break;
+    const m = line.replace(/\*\*/g, "").match(/^[ \t]*(?:[-*][ \t]+)?manual testing[ \t]*:[ \t]*(.*?)[ \t]*$/i);
+    if (!m) continue;
+    const [, answer, reason = ""] = m[1].match(/^(.*?)[ \t]*(?:\((.*)\))?[ \t]*\.?$/);
+    return { needed: answer.toLowerCase() === "needed", reason: reason.trim() };
+  }
+  return { needed: false, reason: "" };
 }
 
 // The list's text: one line per repo, flagged from what the skill gathered for it
@@ -885,6 +908,8 @@ function main(argv) {
     }
     case "log":
       return print(appendLog(shiftDirs(), JSON.parse(readFileSync(0, "utf8") || "null")));
+    case "manual-testing":
+      return print(manualTesting(readFileSync(0, "utf8")));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
     case "start-cloud": {
@@ -894,7 +919,7 @@ function main(argv) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|start-cloud --repo <owner/repo> --spec <n>|--bug <n>");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|manual-testing|start-cloud --repo <owner/repo> --spec <n>|--bug <n>");
   }
 }
 

@@ -39,6 +39,8 @@
 
 <Empty, loading, error, longest content, phone width, for each screen. Or "No UI".>
 
+Manual testing: <needed (<reason>) | not needed>
+
 ## Implementation decisions
 
 - <Decision, and why, when it isn't obvious. No file paths.>
