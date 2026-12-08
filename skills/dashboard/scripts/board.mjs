@@ -28,14 +28,25 @@ const isSpec = (labels) => names(labels).some((n) => n.startsWith("spec:"));
 // spec/<n>-…. An open PR first, else the latest merged one; a PR closed unmerged never. Among
 // several, the spec/<n>- branch first. → { number, url } or null.
 function specPr(project, n, prs) {
-  const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\\s+#${n}(?!\\d)`, "i");
-  const branch = new RegExp(`^spec/${n}-`);
-  const own = (prs ?? []).filter((p) => isOwnPr(project, p));
-  const byBranch = own.filter((p) => branch.test(p.head?.ref ?? ""));
-  const byBody = own.filter((p) => closes.test(String(p.body ?? "")));
+  const { byBranch, byBody } = specPrs(project, n, prs);
   const newestMerged = (list) => list.filter((p) => p.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0];
   const hit = byBranch.find(isOpenPr) ?? byBody.find(isOpenPr) ?? newestMerged(byBranch) ?? newestMerged(byBody);
   return hit ? { number: hit.number, url: `https://github.com/${project}/pull/${hit.number}` } : null;
+}
+
+// The PRs from the project itself that build spec n: those on its spec/<n>- branch, and those whose
+// description closes it. → { byBranch, byBody } (a PR may be in both).
+function specPrs(project, n, prs) {
+  const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\\s+#${n}(?!\\d)`, "i");
+  const branch = new RegExp(`^spec/${n}-`);
+  const own = (prs ?? []).filter((p) => isOwnPr(project, p));
+  return { byBranch: own.filter((p) => branch.test(p.head?.ref ?? "")), byBody: own.filter((p) => closes.test(String(p.body ?? ""))) };
+}
+
+// A spec's builders' draft PRs: its own-repo open drafts (specPrs'), each once.
+function draftPrs(project, n, prs) {
+  const { byBranch, byBody } = specPrs(project, n, prs);
+  return [...new Set([...byBranch, ...byBody])].filter((p) => p.draft && isOpenPr(p));
 }
 
 // The specs whose comments are read for the latest morning page: spec issues, open or closed,
@@ -506,14 +517,15 @@ const sortStages = (p) => {
   return p;
 };
 
-// A spec item's notes: its PR (a builder's draft PR as "draft PR #n" in any stage; a ready one as
-// "→ PR #n" while Building or In review), then the host the shift builds it on, when the snapshot has it.
+// A spec item's notes: its builders' draft PRs as a count, in any stage ("2 draft PRs", linked when it is
+// one), its PR when that isn't one of them as "→ PR #n" while Building or In review, then the host the
+// shift builds it on, when the snapshot has it.
 function specNotes(project, issue, stage, prs, snapshot) {
   const out = [];
+  const drafts = draftPrs(project, issue.number, prs);
+  if (drafts.length) out.push(stageNote(plural(drafts.length, "draft PR"), drafts.length === 1 ? prLink(project, drafts[0].number).url : null));
   const found = specPr(project, issue.number, prs);
-  const pr = found && prs.find((p) => p.number === found.number);
-  if (pr && pr.draft && isOpenPr(pr)) out.push(stageNote(`draft PR #${found.number}`, found.url));
-  else if (found && (stage === "building" || stage === "inReview")) out.push(stageNote(`→ PR #${found.number}`, found.url));
+  if (found && !drafts.some((p) => p.number === found.number) && (stage === "building" || stage === "inReview")) out.push(stageNote(`→ PR #${found.number}`, found.url));
   const build = snapshot?.builds.find((b) => b.spec === issue.number && b.repo.toLowerCase() === project.toLowerCase());
   if (build) out.push(stageNote(build.host));
   return out;

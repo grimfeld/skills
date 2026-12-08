@@ -1437,11 +1437,25 @@ test("pipeline: stages list what has waited longest first", () => {
   assert.deepEqual(p.specs.ready.map((i) => i.number), [2, 1]);
 });
 
-test("pipeline: a builder's draft PR is no PR stage item, only a note on its spec", () => {
+test("pipeline: a builder's draft PR is no PR stage item, only a count on its spec, linked when it is one", () => {
   const prs = [ownPr(40, [], { draft: true, head: "spec/4-thing" })];
   const p = pipeline("acme/app", [issue(4, ["spec:building"])], prs, {}, NOW);
   assert.deepEqual(stageOf(p, "prs"), { toReview: [], approved: [], adjusting: [], blocked: [] });
-  assert.deepEqual(p.specs.building[0].notes, [{ text: "draft PR #40", url: "https://github.com/acme/app/pull/40" }]);
+  assert.deepEqual(p.specs.building[0].notes, [{ text: "1 draft PR", url: "https://github.com/acme/app/pull/40" }]);
+});
+
+test("pipeline: a spec counts its own-repo open draft PRs, by spec/<n>- branch or closing keyword; forks, closed and other specs' drafts don't count", () => {
+  const prs = [
+    ownPr(40, [], { draft: true, head: "spec/4-thing" }),
+    { ...ownPr(41, [], { draft: true, head: "feature/x" }), body: "Closes #4" },
+    { ...pr(42, [], { draft: true }), head: ref("spec/4-fork", "mallory/app") },
+    ownPr(43, [], { draft: true, head: "spec/4-old", state: "closed" }),
+    ownPr(44, [], { draft: true, head: "spec/44-other" }),
+    { ...ownPr(45, [], { draft: true, head: "feature/y" }), body: "Closes #44" },
+  ];
+  const p = pipeline("acme/app", [issue(4, ["spec:ready"]), issue(5, ["spec:draft"])], prs, {}, NOW);
+  assert.deepEqual(p.specs.ready[0].notes, [{ text: "2 draft PRs", url: null }]);
+  assert.deepEqual(p.specs.draft[0].notes, [], "no draft PR, no note");
 });
 
 test("pipeline: Building and In review name their spec's ready PR; other stages don't", () => {
