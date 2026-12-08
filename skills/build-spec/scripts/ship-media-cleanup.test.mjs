@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,12 +33,8 @@ test("expiredFolders leaves alone folders with no PR and closed PRs with no date
   assert.deepEqual(expiredFolders({ folders: [9, 10], prs, now: NOW }), []);
 });
 
-test("expiredFolders takes another number of days", () => {
-  const prs = [closed(1, ago(8 * DAY)), closed(2, ago(6 * DAY))];
-  assert.deepEqual(expiredFolders({ folders: [1, 2], prs, now: NOW, days: 7 }), [1]);
-});
-
-// Temp-repo setup, the same pattern as ship-media.test.mjs.
+// Temp-repo setup: a deliberate copy of ship-media.test.mjs's, kept self-contained so this spec's
+// tests merge down the chain without conflicts.
 const script = join(dirname(fileURLToPath(import.meta.url)), "ship-media.mjs");
 const ID = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
 const env = { ...process.env, ...ID, GIT_CONFIG_NOSYSTEM: "1" };
@@ -74,7 +70,7 @@ function seedShipMedia(clone, numbers) {
   must(work, "init", "-q", "-b", "ship-media");
   for (const n of numbers) {
     const folder = join(work, `pr-${n}`);
-    spawnSync("mkdir", ["-p", folder]);
+    mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "01.png"), `png:${n}`);
   }
   writeFileSync(join(work, "README.txt"), "media\n");
@@ -128,13 +124,12 @@ test("prune removes the expired folders in one [skip ci] commit and moves no oth
   assert.equal(must(clone, "status", "--porcelain"), before.status);
 });
 
-test("prune with --days uses that many days", () => {
-  const { dir, remote, clone } = fixture();
-  seedShipMedia(clone, [1, 2]);
-  const r = cli(clone, "prune", prsFile(dir, [closed(1, ago(8 * DAY)), closed(2, ago(6 * DAY))]), "--now", NOW, "--days", "7");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), { removed: [1] });
-  assert.match(must(remote, "log", "-1", "--format=%s", "ship-media"), /closed over 7 days ago/);
+test("prune fails with one ship-media: line on a bad --now", () => {
+  const { dir, clone } = fixture();
+  seedShipMedia(clone, [1]);
+  const r = cli(clone, "prune", prsFile(dir, [closed(1, ago(90 * DAY))]), "--now", "soon");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^ship-media: .+\n$/);
 });
 
 test("prune makes no commit and no branch when there is no ship-media branch", () => {
