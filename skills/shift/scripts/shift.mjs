@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// The deterministic rules behind /ship:shift. The skill makes every GitHub call and keeps
-// the dialogue; this script reads and writes the shift's own files and never calls GitHub.
+// The deterministic rules behind /ship:shift. The skill makes dispatch's GitHub calls and keeps
+// the dialogue; this script reads and writes the shift's own files and makes no GitHub API call,
+// except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
+// `gh api` and fetches PR branches into ship's clone with git.
 //
 //   config
 //     The shift's config, from ~/.ship/shift/config.json ($SHIP_HOME moves ~/.ship), read by
