@@ -27,14 +27,16 @@
 //     passes its claude process's pid), created whole by a hard link that fails if one is there.
 //     lock prints {acquired, pid}: acquired false, with the holder's pid, while a live pass holds
 //     it (or a lock under 5 seconds old has no pid yet: pid null), and the pass exits at once; a
-//     lock whose pid is dead is taken over atomically (rename). unlock removes it only for the pid that holds
+//     lock whose pid is dead is taken over atomically (rename). Acquired, it also prints `tmp`,
+//     ~/.ship/shift/tmp (0700): the only folder a pass may write files in. unlock removes it only for the pid that holds
 //     it, and prints {released, pid}. Both exit 0; read the JSON.
 //
 //   install-files --claude <absolute path to claude>
 //     Writes the job's two files and prints {label, dir, plist, wrapper, launchdLog}:
 //     ~/.ship/shift/pass.sh (0700), the wrapper launchd runs, which reads the token from the
 //     Keychain (service ship-shift, account github) into GH_TOKEN and runs one pass,
-//     `claude -p /ship:shift --permission-mode dontAsk --allowedTools …`, never --bare; and
+//     `claude -p /ship:shift --permission-mode dontAsk --allowedTools …` (passTools: this plugin's
+//     scripts by their absolute paths, so run install again after a plugin update), never --bare; and
 //     ~/Library/LaunchAgents/ship.shift.plist, from templates/launchd.plist, running the wrapper
 //     every 600 seconds and at load, with this process's PATH and HOME, its output in
 //     ~/.ship/shift/launchd.log. Loading and unloading the job (launchctl) and the Keychain are
@@ -85,7 +87,7 @@
 // repo. Errors print `shift: <message>` on stderr and exit 1.
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
@@ -564,17 +566,36 @@ function startFailure(r, text) {
 
 // --- the pass's command line
 
-// What a pass may run without asking: dontAsk denies everything else. Dispatch needs nothing more:
-// it runs node (this script, mac-runner.mjs, day-shift.mjs) and gh api; `claude --cloud` is spawned
-// by `shift.mjs start-cloud` with a fixed argument list, so the pass itself is never allowed claude.
-export const PASS_TOOLS = Object.freeze([
-  "Bash(node:*)", "Bash(gh api:*)", "Bash(security find-generic-password:*)", "Bash(mktemp:*)", "Read", "Write",
-]);
+// The plugin's root, three folders up from this script: install renders the pass's tools from it.
+export const PLUGIN_ROOT = resolve(HERE, "..", "..", "..");
+// The scripts a pass runs, under the plugin's root.
+const PASS_SCRIPTS = Object.freeze(["skills/shift/scripts/shift.mjs", "skills/day-shift/scripts/mac-runner.mjs", "skills/day-shift/scripts/day-shift.mjs"]);
+// A path an --allowedTools rule can hold, matched as a prefix of the command the pass writes:
+// absolute, with no space, comma, parenthesis or quote.
+const RULE_PATH = /^\/[^\s,()'"`\\]*$/;
+
+// What a pass may run without asking: dontAsk denies everything else. node runs only the plugin's
+// three scripts the pass uses (shift.mjs, mac-runner.mjs, day-shift.mjs), by their absolute paths
+// at `root`, so a plugin update (a new install path) needs `/ship:shift install` again; gh api;
+// Read; and file edits only in the shift's tmp folder. `claude --cloud` is spawned by
+// `shift.mjs start-cloud` with a fixed argument list, so the pass itself is never allowed claude,
+// and it never reads the Keychain: the wrapper does, before claude starts.
+export function passTools({ root = PLUGIN_ROOT, tmp = shiftDirs().tmp } = {}) {
+  for (const [what, path] of [["plugin root", root], ["tmp folder", tmp]]) {
+    if (typeof path !== "string" || !RULE_PATH.test(path)) {
+      throw new Error(`the ${what} must be an absolute path with no space, comma, parenthesis or quote for the pass's tool rules: ${JSON.stringify(path)}`);
+    }
+  }
+  return [
+    ...PASS_SCRIPTS.map((script) => `Bash(node ${join(root, script)}:*)`),
+    "Bash(gh api:*)", "Read", `Edit(/${join(tmp, "**")})`,
+  ];
+}
 
 // claude's arguments for one headless pass. Never --bare: it skips hooks and the Keychain login.
-export function passArgv(extra = []) {
+export function passArgv(extra = [], tools = passTools()) {
   if (extra.some((a) => /^--bare(=|$)/.test(a))) throw new Error("a pass never runs with --bare");
-  return ["-p", "/ship:shift", "--permission-mode", "dontAsk", "--allowedTools", PASS_TOOLS.join(","), ...extra];
+  return ["-p", "/ship:shift", "--permission-mode", "dontAsk", "--allowedTools", tools.join(","), ...extra];
 }
 
 // --- the launchd job
@@ -614,7 +635,7 @@ const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 // The script launchd runs: the token goes from the Keychain into GH_TOKEN and nowhere else,
 // then claude runs one pass from the shift's directory. No token: it says so and starts nothing.
-export function renderWrapper({ claude, dir }) {
+export function renderWrapper({ claude, dir, tools = passTools() }) {
   for (const [what, path] of [["claude", claude], ["dir", dir]]) {
     if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`${what} must be an absolute path: ${JSON.stringify(path)}`);
   }
@@ -627,7 +648,7 @@ export function renderWrapper({ claude, dir }) {
     "}",
     "export GH_TOKEN",
     `cd ${shq(dir)} || exit 1`,
-    `exec ${[claude, ...passArgv()].map(shq).join(" ")}`,
+    `exec ${[claude, ...passArgv([], tools)].map(shq).join(" ")}`,
     "",
   ].join("\n");
 }
@@ -643,14 +664,14 @@ export function shiftDirs(env = process.env) {
   const dir = join(home, "shift");
   return {
     home, dir, config: join(dir, "config.json"), log: join(dir, "shift.log"), lock: join(dir, "pass.lock"),
-    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"),
+    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"), tmp: join(dir, "tmp"),
     plist: join(env.HOME || homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
   };
 }
 
-// ~/.ship and ~/.ship/shift, created readable by the owner alone.
+// ~/.ship, ~/.ship/shift and its tmp folder (a pass's working files), created readable by the owner alone.
 function privateDirs(dirs) {
-  for (const d of [dirs.home, dirs.dir]) {
+  for (const d of [dirs.home, dirs.dir, dirs.tmp]) {
     mkdirSync(d, { recursive: true, mode: PRIVATE_DIR });
     chmodSync(d, PRIVATE_DIR);
   }
@@ -773,7 +794,7 @@ export function installFiles(claude, env = process.env) {
   }
   const dirs = privateDirs(shiftDirs(env));
   const wrapperTmp = `${dirs.wrapper}.${process.pid}.tmp`;
-  writeFileSync(wrapperTmp, renderWrapper({ claude, dir: dirs.dir }), { mode: PRIVATE_EXECUTABLE });
+  writeFileSync(wrapperTmp, renderWrapper({ claude, dir: dirs.dir, tools: passTools({ tmp: dirs.tmp }) }), { mode: PRIVATE_EXECUTABLE });
   renameSync(wrapperTmp, dirs.wrapper);
   mkdirSync(dirname(dirs.plist), { recursive: true });
   const plistTmp = `${dirs.plist}.${process.pid}.tmp`;
@@ -824,8 +845,11 @@ function main(argv) {
       const status = i === -1 ? {} : JSON.parse(readFileSync(rest[i + 1], "utf8"));
       return process.stdout.write(listLines(readConfig(), status));
     }
-    case "lock":
-      return print(acquireLock(shiftDirs(), pidFlag(cmd, rest)));
+    case "lock": {
+      const dirs = shiftDirs();
+      const got = acquireLock(dirs, pidFlag(cmd, rest));
+      return print(got.acquired ? { ...got, tmp: dirs.tmp } : got);
+    }
     case "unlock":
       return print(releaseLock(shiftDirs(), pidFlag(cmd, rest)));
     case "install-files":

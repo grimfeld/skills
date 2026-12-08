@@ -7,7 +7,7 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, parseConfig as parse, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, parseConfig as parse, lastDispatchedRepo, cloudPrompt, startedSession, passTools } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -190,8 +190,11 @@ test("pass: claude runs the skill headless in dontAsk mode, never with --bare", 
   assert.ok(!argv.some((a) => /--bare/.test(a)));
 });
 
+// The pass's tools for a plugin at /p and a shift directory under /h, as install renders them.
+const TOOLS = passTools({ root: "/p", tmp: "/h/.ship/shift/tmp" });
+
 // Whether a Bash command matches one of the pass's Bash(<prefix>:*) rules.
-const passAllows = (cmd) => PASS_TOOLS.some((t) => {
+const passAllows = (cmd, tools = TOOLS) => tools.some((t) => {
   const m = t.match(/^Bash\((.*):\*\)$/);
   return m && (cmd === m[1] || cmd.startsWith(`${m[1]} `));
 });
@@ -204,12 +207,30 @@ test("pass: the tools allow every command dispatch runs, and claude only through
     "node /p/skills/day-shift/scripts/day-shift.mjs stuck-comment --spec 12",
     "gh api repos/acme/app/issues?labels=spec:ready",
     "gh api repos/acme/app/labels -f name=priority:high",
-    "mktemp -d",
   ]) assert.ok(passAllows(cmd), cmd);
-  for (const tool of ["Read", "Write"]) assert.ok(PASS_TOOLS.includes(tool), tool);
+  assert.ok(TOOLS.includes("Read"));
   // A pass never runs claude itself: start-cloud spawns `claude --cloud` with a fixed argument list.
   assert.equal(passAllows("claude --cloud x"), false);
   assert.equal(passAllows("claude -p x"), false);
+});
+
+test("pass: no Keychain, no other node code, and files written only in the shift's tmp folder", () => {
+  for (const cmd of [
+    "security find-generic-password -s ship-shift -a github -w",
+    "node -e 1",
+    "node /p/skills/other/scripts/x.mjs",
+    "node /elsewhere/skills/shift/scripts/shift.mjs queue",
+    "mktemp -d",
+  ]) assert.equal(passAllows(cmd), false, cmd);
+  assert.ok(TOOLS.includes("Edit(//h/.ship/shift/tmp/**)"));
+  for (const tool of ["Write", "Edit", "Bash(node:*)"]) assert.equal(TOOLS.includes(tool), false, tool);
+  // The installed plugin's own scripts, by default.
+  assert.ok(passAllows(`node ${join(dirname(script), "shift.mjs")} queue`, passTools({ tmp: "/h/tmp" })));
+});
+
+test("pass: refuses a plugin or tmp path a rule can't hold", () => {
+  for (const root of ["/my plugins/ship", "/a,b", "/a(b)", "relative"]) assert.throws(() => passTools({ root, tmp: "/h/tmp" }), /path/, root);
+  assert.throws(() => passTools({ root: "/p", tmp: "/h a/tmp" }), /path/);
 });
 
 test("pass: an extra argument can't add --bare", () => {
@@ -389,7 +410,8 @@ test("cli: lock and unlock by pid, as JSON", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   let out = cli(home, "lock", "--pid", String(process.pid));
   assert.equal(out.status, 0, out.stderr);
-  assert.deepEqual(JSON.parse(out.stdout), { acquired: true, pid: process.pid });
+  assert.deepEqual(JSON.parse(out.stdout), { acquired: true, pid: process.pid, tmp: join(home, "shift", "tmp") });
+  assert.equal(statSync(join(home, "shift", "tmp")).mode & 0o777, 0o700);
   out = cli(home, "lock", "--pid", "1");
   assert.deepEqual(JSON.parse(out.stdout), { acquired: false, pid: process.pid });
   out = cli(home, "unlock", "--pid", String(process.pid));
