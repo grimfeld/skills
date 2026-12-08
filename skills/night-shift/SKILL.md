@@ -8,7 +8,7 @@ argument-hint: "[morning]"
 # Night shift
 
 **Evening** (no argument): turn every `spec:ready` spec into a cloud build, and every PR the user sent back with feedback (`changes-requested`) into a cloud adjust, so that by morning each is a PR that has been reviewed by `pr-review` and is waiting for the user.
-You run locally, with the user present. The builds themselves run in Claude Code cloud sessions, one per spec or per chain of dependent specs, each running `/ship:build-spec`.
+You run locally, with the user present. The builds themselves run in Claude Code cloud sessions, one per spec or per chain of dependent specs, each running `/ship:build-spec`; for a project whose Build environment says **Builds** `mac`, in headless sessions on the owner's Mac instead (step 4a).
 
 **Morning** (`morning`): gather the results into one page, then take the user's answers to its decisions.
 
@@ -20,7 +20,7 @@ Before each step, read `docs/agents/shipping.md` and `docs/agents/issue-tracker.
 
 The day shift (`/ship:day-shift`) builds on the same builder pool, and the two never run at once. Before anything else, list the `spec:building` issues and read each one's latest dispatch comment (a `night-shift` comment with `"status":"dispatched"`). One with `"shift":"day"` is a day build; a dispatch comment without a `shift` field is a night one.
 
-While any day build is `spec:building`, dispatch nothing tonight: name those specs, tell the user to wait for them to finish or stop their sessions, and to stop the day loop (the session running `/loop /ship:day-shift`), then run `/ship:night-shift` again. Check again just before step 4, and stop the same way if a day build started meanwhile.
+A day build queued on the Mac counts too: a `spec:ready` spec whose latest `night-shift` comment is a day dispatch with `"host":"mac"` (the Mac runner hasn't started it yet). While any day build is `spec:building` or queued on the Mac, dispatch nothing tonight: name those specs, tell the user to wait for them to finish or stop their sessions, and to stop the day loop (the session running `/loop /ship:day-shift`), then run `/ship:night-shift` again. Check again just before step 4, and stop the same way if a day build started meanwhile.
 
 ### 1. Tonight's specs
 
@@ -65,13 +65,15 @@ Done when every pair is classified and no conflict is open.
 
 ### 3. The night plan
 
+**The host.** Read where builds run from the default branch's `shipping.md`: `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/day-shift.mjs environment < shipping.md` prints its Build environment, `builds` (`cloud` or `mac`) and `macBuildsAtOnce`; name any `warnings` it prints. With `mac`, every session tonight goes to the Mac; with `cloud`, or no Build environment section, every session goes to the cloud as before. Mac sessions run on this machine, so with `mac` check it is the Mac: `uname -s` printing anything but `Darwin` means this session can't start them. Then the plan marks the Mac sessions "not dispatched: this session isn't on your Mac", their specs, bugs and adjusts stay as they are (`spec:ready`, `changes-requested`), and the hand-off tells the user to run `/ship:night-shift` on their Mac. Cloud sessions are never put on the Mac, nor Mac ones on the cloud.
+
 Show the plan and ask for one yes:
 
-- one row per **session**: the spec or chain, in build order, with each spec's estimate, then its bugs (the shared bugs session lists only bugs); each adjust is its own session, "adjust #<pr> (spec #<spec>)"
-- the builder routine each session goes to
+- one row per **session**: the spec or chain, in build order, with each spec's estimate, then its bugs (the shared bugs session lists only bugs); each adjust is its own session, "adjust #<pr> (spec #<spec>)"; each row names its host, `cloud` or `mac`
+- the builder routine each cloud session goes to; for Mac sessions, one line: "Mac: one runner, <macBuildsAtOnce> at a time, in ship's own clone (`~/.ship`), with this Mac's `claude` and its default model"
 - the model (`claude-opus-5-5` unless `shipping.md` names another)
 - for each pair of ADR or migration specs left unchained, the numbering command it relied on
-- the cloud environment the builders run in: the "Cloud environment" line of `shipping.md`'s "Night builds" section (`` `env_…` (<name>) ``). With no such line, or "none chosen", list the user's cloud environments (`list_environments` from the Claude Code remote tools) and ask which one tonight's builds run in, recommending the one named like the repository. Say that a `/ship:setup-ship` re-run records it in `shipping.md`. Never fall back to the default environment, and don't write the line yourself: `shipping.md` changes go through setup-ship's PR.
+- the cloud environment the cloud builders run in (left out when every session goes to the Mac): the "Cloud environment" line of `shipping.md`'s "Night builds" section (`` `env_…` (<name>) ``). With no such line, or "none chosen", list the user's cloud environments (`list_environments` from the Claude Code remote tools) and ask which one tonight's builds run in, recommending the one named like the repository. Say that a `/ship:setup-ship` re-run records it in `shipping.md`. Never fall back to the default environment, and don't write the line yourself: `shipping.md` changes go through setup-ship's PR.
 
 - a **Load** line: tonight's session and spec counts beside the last line of `.scratch/night-shift/nights.jsonl` (morning step 2), e.g. "tonight: 7 sessions, 14 specs · last night: 6 sessions, 12 specs, ≈ $163, 3 stopped at the 5-hour limit from 21:13 UTC". With no file, or one that can't be read, it says "no earlier night recorded".
   - When that night had a limit stop (`limit_stops` not empty) and tonight has at least as many sessions or as many specs, add a warning naming that night, and recommend holding specs back or chaining more of them into fewer sessions. It's a warning only: the user's one yes still starts the plan as shown.
@@ -79,6 +81,8 @@ Show the plan and ask for one yes:
 Specs the user wants to hold back stay `spec:ready`.
 
 ### 4. Builder routines
+
+This step is for the cloud sessions; with none (every session goes to the Mac), skip to step 4a.
 
 Builds run on a fixed **pool** of routines, reused every night: `ship-builder-<repo>-1`, `-2`, and so on. A routine can't be deleted through the API, so never create one per spec.
 
@@ -119,10 +123,29 @@ Builds run on a fixed **pool** of routines, reused every night: `ship-builder-<r
 
 `build-spec` relabels the specs `spec:building` itself, once its session has started.
 
+### 4a. Mac runner
+
+For the Mac sessions, on a Mac only (step 3). One detached runner builds tonight's whole Mac queue, `macBuildsAtOnce` at a time, in ship's own clone of the repository (`~/.ship/clones/`, never the user's checkout), one worktree per session, each a headless `claude -p` with the routines' `allowed_tools`, `--permission-mode dontAsk` and the builder prompt with `{{HOST}}` `mac`. It keeps the Mac awake (`caffeinate`) until the queue is done, and goes on after this session ends. It reads `build-spec` from the plugin installed on the Mac.
+
+1. **The queue.** Write `.scratch/night-shift/mac-queue.json` with the file tool: an array, one entry per Mac session, in the plan's order. A build is `{"specs":[<n>, …]}` in chain order, plus `"bugs":[{"number":<n>,"base":"spec/<m>-…"}, …]` for its stacked bugs; the shared bugs session is `{"bugs":[<n>, …]}`; a resume adds `"resume":true`; an adjust is `{"adjust":<pr>,"spec":<n>}`. Check each `base` as step 4.4 does.
+2. **Start it:** `node ${CLAUDE_PLUGIN_ROOT}/skills/day-shift/scripts/mac-runner.mjs start --repo <owner>/<repo> --shift night < .scratch/night-shift/mac-queue.json`. It writes one record per entry (state `queued`) under `~/.ship/builds/<owner>-<repo>/`, starts the runner unless one is already running for this repository (which then takes the new records), and returns at once with `{dir, records, runner:{pid, log, started}}`. Read each record file it lists for its `id` and `log`.
+   - **It fails** (exit 1, its error on stderr): post nothing; the Mac sessions' specs keep their labels. Tell the user the error.
+3. **Comment** on each spec and bug of each Mac session (an adjust's spec too), with its record's `id` and its `log` with the home folder written `~`:
+
+   ```
+   <!-- night-shift {"status":"dispatched","shift":"night","host":"mac","record":{"id":"<id>","log":"~/.ship/builds/<owner>-<repo>/<id>.log"}} -->
+   night-shift: queued tonight on the Mac (record <id>).
+   ```
+
+   A Mac dispatch carries `host` and `record` where a cloud one carries `routine` and `session`; a dispatch without `host` is a cloud one. Its spec stays `spec:ready` until the runner starts its session and `build-spec` relabels it.
+
+There is no two-minute check for Mac sessions: the runner may hold them queued for hours. Whether one ran, reported or crashed is read from its record in the morning.
+
 ### 5. Hand off
 
 Tell the user:
 - what's building, and where
+- for Mac sessions: the runner's pid and log (`runner.log`), whether this call started it or an earlier runner took the queue (`started: false`), each session's record `log`, and that the Mac must stay on and online until the queue is done (the runner holds `caffeinate`; closing this session doesn't stop it)
 - apart from that, each dead session and what was done about it (restarted and now running, or not started, with its specs back to `spec:ready`), and any session that finished early
 - "If a builder stops at the 5-hour limit, open its session link after the reset and send `Try again`. Running its routine again starts a fresh session and doesn't resume."
 - that `/ship:night-shift morning` gathers the results
