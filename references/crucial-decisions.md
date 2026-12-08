@@ -1,6 +1,6 @@
 # Crucial decisions
 
-A builder decides every open choice itself, picking the option it would recommend and recording it as a numbered decision with its alternatives, except a **crucial** one: only a person settles that. `build-spec` (its questions, its adjusts, its fix rounds) and `pr-review` (when a finding with options is `needs-person`) both go by this page.
+A builder decides every open choice itself, picking the option it would recommend and recording it as a numbered decision with its alternatives, except a **crucial** one: only a person settles that. `build-spec` (its questions, its adjusts, its fix rounds) and `pr-review` (when a finding with options, or a sign-off finding, is `needs-person`) both go by this page.
 
 **The test:** would a wrong choice be expensive or impossible to undo after the PR lands? The categories below are where the answer is yes, and they are binding: a choice in one is crucial even when a later PR could change it back, because the harm (data lost, access granted, a message sent) happens while it is live. The test only sorts a choice that falls in no category.
 

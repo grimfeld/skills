@@ -34,7 +34,7 @@ The argument `unattended` means no person is present, for example during a night
 - **Page (step 8.4):** publish it only if the Artifact tool is available. Otherwise the PR description is the review.
 - **Approval (step 9):**
   - Every blocker and major still `pending` (or `needs-person`) is `approved`, with the reason "unattended: fix before merge", except:
-    - **A sign-off finding** (category `needs-approval`, with or without `options`): `needs-person`, with `decision.reason` "crucial (security and access): needs sign-off".
+    - **A sign-off finding** (category `needs-approval`, with or without `options`): `needs-person`, with `decision.reason` "crucial (<its category>): needs sign-off" (security and access for an auth or permission change, money or the outside world for a new external integration).
     - **One with `options`:**
       - **Crucial** (it has a `spec_line`, since contradicting the spec is crucial, or its choice falls in another category of `${CLAUDE_PLUGIN_ROOT}/references/crucial-decisions.md`): `needs-person`, and `decision.reason` is "contradicts the spec's '<spec_line>'" when it has a `spec_line`, otherwise "crucial (<category>): a choice for a person".
       - **Not crucial:** `approved` with its first (recommended) option, as a person's chosen option is recorded: `decision.reason` is the option's `name` and `what`. The hand-off lists its other options with it, for the caller to record as alternatives, each with a one-line trade-off you write from the option's `what` and the finding's `why`.
@@ -269,7 +269,7 @@ Done when every blocker and major is `confirmed` or `refuted` with a reason, and
 
 Use the human `title` and `why` in every question.
 
-- **Fix-before-merge findings, one by one.** `AskUserQuestion`, up to 4 findings per call, options Approve / Reject / Defer. A rejection carries a reason (the user types it via Other, or you ask).
+- **Fix-before-merge findings, one by one.** `AskUserQuestion`, up to 4 findings per call, options Approve / Reject / Defer. A sign-off finding carried over as `needs-person` (no `options`) is asked here too: Approve signs off on the change. A rejection carries a reason (the user types it via Other, or you ask).
 - **Findings with `options`, each in its own question,** never in a batch, including one carried over as `needs-person` from an unattended run (that state waits for this question; it is not a decision): its `title` and `why` (and the `spec_line` it contradicts, if any), with its options as the choices, plus Reject and Defer. When options, Reject and Defer don't fit the question's four choices, offer Reject and Defer through Other and say so in the question. A chosen option records `approved` with the option's `name` and `what` as `decision.reason`.
 - **Smaller improvements, as a batch.** List them by theme with their ids, then one question: approve all, reject all, or pick by id.
 
