@@ -122,6 +122,25 @@ test("Your move rows make no connector call of their own: Approve is the PR's re
   assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its row and its stage item");
 });
 
+test("Approve selected writes nothing of its own: it runs each selected PR's labelAction in turn, Approve's one callWrite", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const bulk = page.match(/async function approveSelected\([^]*?\n  \}\n/)?.[0];
+  assert.ok(bulk, "approveSelected is found");
+  assert.doesNotMatch(bulk, /callTool|callWrite|startSession|readOnce|use\(|issue_write/);
+  assert.match(bulk, /for \(const row of queue\) \{[^]*?await labelAction\(row\);/, "one PR at a time, awaiting each");
+  assert.match(bulk, /approveQueue\(approveSelection, rows\)/, "only the selected rows board.mjs still lets it run");
+  // labelAction: two callers, a PR's Approve or Un-approve button and Approve selected; it still
+  // writes through its one callWrite, after labelWrite's check of the PR's current head.
+  assert.deepEqual([...page.matchAll(/(?<!function )labelAction\((\w+)\)/g)].map((m) => m[1]), ["card", "row"],
+    "labelAction is called from renderLabelAction and approveSelected only");
+  const label = page.match(/function labelAction\(card\) \{[^]*?\n  \}\n/)?.[0];
+  assert.match(label, /return runAction\(`pr:/, "its run can be awaited");
+  assert.match(label, /const write = labelWrite\(card, fresh\);/);
+  assert.equal([...page.matchAll(/await callWrite\(/g)].length, 1, "still one GitHub write call site");
+  // The rows it may run: only those whose Approve is on (its gate), never a row it would refuse.
+  assert.match(page, /selectableReviews\(rows\.filter\(\(r\) => gateOf\(r\.project, "issue_write"\)\.ok\)\)/);
+});
+
 test("Continue and Start are the row's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
   const section = page.match(/\/\/ ---- Your move: the main column\.[^]*?\/\/ ---- Pipeline panels:/)?.[0];
