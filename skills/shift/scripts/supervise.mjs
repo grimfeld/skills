@@ -82,7 +82,8 @@ function dispatchOf(statuses, logged) {
 // (none today: see the skill); limits: shift.log's usage-limit events; recoveredAt: its latest
 // recovery in shift.log (recover.mjs: a stop before it was recovered); now: the pass's time.
 //   ready / stuck / environment: a later status comment reported it (no-feedback reads ready),
-//     or a label set since says so (spec:in-review, spec:stuck);
+//     or a label set since says so (spec:in-review, spec:stuck; but spec:stuck on a dispatch after a
+//     stuck status is a resume not relabelled yet: running, then stalled after START_GRACE_MS);
 //   limit:   stopped at the account's usage limit (a Mac build's output ends on it; a cloud build
 //     dispatched before a usage-limit stop in shift.log, with no report since), with its `reset`;
 //   crashed: its session or Mac process ended without a report;
@@ -109,6 +110,14 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
     return { ...out, state, why: oneLine(ending.reason), reportedAt: ending.created_at };
   }
   const labels = labelNames(issue);
+  // A dispatch after a stuck status is a resume, which runs under spec:stuck until its builder
+  // relabels it spec:building: the label is the resume's start, not a report. Still spec:stuck
+  // START_GRACE_MS after it, its session may never have started.
+  const stuckBefore = statuses.some((s) => s.status === "stuck" && Date.parse(s.created_at) <= Date.parse(d.since));
+  if (labels.includes("spec:stuck") && stuckBefore) {
+    if (now.getTime() - Date.parse(d.since) > START_GRACE_MS) return { ...out, state: "stalled", why: `still spec:stuck ${minutesSince(d.since, now)} min after its resume's dispatch: its session may not have started` };
+    return { ...out, why: "resumed, not relabelled yet" };
+  }
   if (labels.includes("spec:stuck")) return { ...out, state: "stuck", why: "labelled spec:stuck with no status after its dispatch" };
   if (labels.includes("spec:in-review")) return { ...out, state: "ready", why: "labelled spec:in-review with no status after its dispatch" };
   const ci = waitingOnCi(pr);

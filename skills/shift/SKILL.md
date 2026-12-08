@@ -196,10 +196,10 @@ After Dispatch, the pass classifies every build in flight or just reported, in e
    - A cloud session's state: a pass has no route to it (its tools are `gh api` and the plugin's scripts), so gather none. The script then classifies a cloud build from its comments, labels and the log alone, and marks it `checked: false`.
 2. **Classify:** `shift.mjs classify < <tmp>/pass.json`. It reads the log and the Mac runner's records itself (is the build's process alive, when its output or its session's transcript last grew, whether its output ends on the usage limit), and prints `builds`, each with its `repo`, `number`, `host`, `since` (its dispatch), `pr`, `state` and `why`:
    - `running` (`phase` `queued` on the Mac runner, or `ci` waiting on its PR's checks); `checked: false` when nothing showed it alive (a cloud session, a Mac record not on this Mac);
-   - `stalled`: its output hasn't grown for 45 minutes and its PR isn't waiting on CI; or, in the cloud, still `spec:ready` 30 minutes after its dispatch;
+   - `stalled`: its output hasn't grown for 45 minutes and its PR isn't waiting on CI; or, in the cloud, still `spec:ready` 30 minutes after its dispatch (still `spec:stuck` after a resume's);
    - `limit`: stopped at the usage limit, with its `reset`;
    - `crashed`: its session or Mac process ended without a status comment;
-   - `ready`, `stuck` or `environment`: a status comment after its dispatch reported it (or a label set since: `spec:in-review`, `spec:stuck`).
+   - `ready`, `stuck` or `environment`: a status comment after its dispatch reported it (or a label set since: `spec:in-review`, `spec:stuck`). A resume runs under `spec:stuck` until its builder relabels it, so `spec:stuck` on a dispatch newer than the stuck status is that resume starting, `running`.
 3. **Notify:** `shift.mjs notify < <tmp>/pass.json`. For each `spec:stuck` spec whose latest trusted stuck status names a decision for a person (a crucial question, a `needs-person` finding, a sign-off), it raises one desktop notification, once per stuck comment: not again on later passes, and again only when the spec is stuck anew. It answers nothing. It prints `sent` and how many are `waiting`.
 4. **Report** one line per build not `running` (`<repo>#<n> <host>: <state> (<why>)`), how many run, and each notification sent.
 

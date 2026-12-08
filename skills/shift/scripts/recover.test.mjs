@@ -183,6 +183,23 @@ test("recover: a mechanically stuck build is resumed once per cause with the shi
   assert.equal(choose(build({ state: "stuck" }), decision).action, "owner");
 });
 
+test("recover: a resumed build not relabelled yet (still spec:stuck) is running, not given up", () => {
+  const comments = [cloudDispatch(200), stuck(150, "red check after the fix rounds: lint"), note({ recovery: "resume", cause: "red-check", attempt: 1, pr: 40 }, ago(6)), cloudDispatch(5, "cse_2")];
+  const i = issue(7, ["spec:stuck"], comments);
+  const b = classifyBuild({ repo: "acme/app", issue: i, now: NOW });
+  assert.equal(b.state, "running");
+  assert.equal(b.session, "cse_2");
+  const input = { repos: [{ repo: "acme/app", issues: [], stuck: [i], prs: [{ number: 40, head: "spec/7-x", draft: true, labels: [] }] }] };
+  const p = recoveryPlan(input, { now: NOW, free: 1 });
+  assert.deepEqual([...p.recover, ...p.owner, ...p.report].map((e) => e.action), []);
+  // Still spec:stuck long after its resume's dispatch: its session never started building; a nudge, never given up.
+  const late = issue(7, ["spec:stuck"], [cloudDispatch(300), stuck(250, "red check after the fix rounds: lint"), note({ recovery: "resume", cause: "red-check", attempt: 1, pr: 40 }, ago(200)), cloudDispatch(199, "cse_2")]);
+  assert.equal(classifyBuild({ repo: "acme/app", issue: late, now: NOW }).state, "stalled");
+  assert.equal(recoveryPlan({ repos: [{ ...input.repos[0], stuck: [late] }] }, { now: NOW, free: 1 }).recover[0]?.action, "nudge");
+  // Read as stuck anyway, the resume newer than its stuck status is pending: wait.
+  assert.equal(choose(build({ state: "stuck" }), i).action, "wait");
+});
+
 test("recover: a build waiting on a dependency is re-dispatched once the dependency is built", () => {
   const i = issue(7, ["spec:stuck"], [cloudDispatch(120), stuck(30, "depends on #5, which isn't built", null)]);
   const b = build({ state: "stuck", pr: null });

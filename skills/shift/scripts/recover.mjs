@@ -189,6 +189,11 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
   }
 
   if (b.state === "stuck") {
+    // A resume newer than the stuck status hasn't shown in a status yet: its build is starting.
+    const resumed = state.attempts.filter((a) => a.recovery === "resume").at(-1);
+    if (resumed && Date.parse(resumed.at) > (Date.parse(state.latestStuck?.created_at ?? "") || -Infinity)) {
+      return out("wait", resumed.cause, { why: `resumed at ${resumed.at}: waiting for its build` });
+    }
     const reason = state.latestStuck?.reason ?? "";
     const c = stuckCause(reason);
     if (ownersCause(c)) return out("owner", null, { why: oneLine(reason) || "stuck" });
