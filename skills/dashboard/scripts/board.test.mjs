@@ -1454,3 +1454,14 @@ test("answeredText: what was answered, as the option's words or the free text", 
   assert.equal(answeredText({ option: "zz" }, ask), "zz");
   assert.equal(answeredText({ text: "keep it" }, ask), "keep it");
 });
+
+import { answerWriteError } from "./board.mjs";
+
+test("answerWriteError: the database's refusals in words; an unknown or transient code may have saved", () => {
+  assert.match(answerWriteError({ code: "invalid_argument" }), /Only the dashboard's owner and editors can answer here/);
+  assert.match(answerWriteError({ code: "quota_exceeded" }), /database is full/);
+  assert.match(answerWriteError({ code: "resource_exhausted" }), /wait a minute/);
+  for (const code of ["not_granted", "capability_disabled", "capability_removed", "revoked"]) assert.match(answerWriteError({ code }), /can't reach its database/);
+  assert.equal(answerWriteError({ code: "unavailable", message: "x" }), "No clear answer from the dashboard's database (unavailable: x): it may have saved. Reload the page before answering again.");
+  assert.match(answerWriteError(undefined), /\(unavailable\)/);
+});

@@ -558,7 +558,7 @@ export function commentSpecs(project, issues, prs, now) {
 }
 
 // ---- The Shift panel: the always-on shift (#292) writes one snapshot per pass into the dashboard's
-// database, at SHIFT_DOC; the page only reads it. The shape is the spec's (#302, Data):
+// database, at SHIFT_DOC; the page only reads it (its own writes are answers, below). The shape is the spec's (#302, Data):
 //   { passAt, nextPassAt, cap: { now, day, night, dayHours: [start, end] }, token: { ok, expiresAt, unreachable: [repo] },
 //     builds: [{ repo, spec, title, host: "cloud"|"mac", startedAt, state: "running"|"stalled"|"limit", resumesAt? }],
 //     recoveries: [{ repo, spec, at, cause, action, outcome }],
@@ -738,6 +738,23 @@ export function answersFrom(docs) {
     if (answer) out.set(`${ANSWERS}/${d.id}`, answer);
   }
   return out;
+}
+
+// The words for a failed answer write, by the database's error code (db.d.ts's DbErrorCode). The
+// answers rule is admin, so a viewer below it is refused invalid_argument. Codes not listed (unavailable,
+// one added later) may have saved: reload before answering again.
+const ANSWER_REFUSED = {
+  invalid_argument: "Only the dashboard's owner and editors can answer here. Nothing was saved.",
+  quota_exceeded: "The dashboard's database is full, so the answer wasn't saved. Answer on the PR instead.",
+  resource_exhausted: "Too many saves just now: wait a minute, then answer again.",
+  not_granted: "This page can't reach its database: reload it, then answer again.",
+  capability_disabled: "This page can't reach its database: reload it, then answer again.",
+  capability_removed: "This page can't reach its database: reload it, then answer again.",
+  revoked: "This page can't reach its database: reload it, then answer again.",
+};
+export function answerWriteError(e) {
+  const code = e?.code ?? "unavailable";
+  return Object.hasOwn(ANSWER_REFUSED, code) ? ANSWER_REFUSED[code] : `No clear answer from the dashboard's database (${code}${e?.message ? `: ${e.message}` : ""}): it may have saved. Reload the page before answering again.`;
 }
 
 // What was answered, in words: the option's text (its key when the snapshot no longer lists it), or the free text.
