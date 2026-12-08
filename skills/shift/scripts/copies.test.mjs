@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, gatherPrs, gatherPr, gatherShipping, copyGit, COPY_GIT_CONFIG, retryOnLock, removeCopy } from "./copies.mjs";
+import { copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, gatherPrs, gatherPr, gatherShipping, copyGit, COPY_GIT_CONFIG, retryOnLock, removeCopy, copyDirs } from "./copies.mjs";
 
 // The shift's own command line: it hands copies, prepare-copy and try to copies.mjs.
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -59,14 +59,15 @@ test("copies: the spec is the number in a spec/<n>- head branch", () => {
 
 const planFor = (prs, { copies = [], records = {}, atOnce = 1, alive = () => false, managed = ["acme/app"], shipping } = {}) =>
   copyPlan({ repos: [{ repo: "acme/app", shipping: shipping ?? shippingWith({ atOnce }), prs }] }, { managed, copies, records, alive, env: { SHIP_HOME: "/h" } });
-const copyOf = (pr, extra = {}) => ({ repo: "acme/app", pr, branch: `spec/${pr}-thing`, headSha: `sha${pr}`, path: `/h/worktrees/acme-app/try-pr-${pr}`, state: "ready", pid: null, ...extra });
+const H = { SHIP_HOME: "/h" };
+const copyOf = (pr, extra = {}) => ({ repo: "acme/app", pr, branch: `spec/${pr}-thing`, headSha: `sha${pr}`, path: copyPath("acme/app", pr, H), state: "ready", pid: null, ...extra });
 const nums = (list) => list.map((c) => c.pr);
 
-test("copy plan: a flagged PR with no copy is prepared in a free Mac slot, at the Mac runner's worktrees", () => {
+test("copy plan: a flagged PR with no copy is prepared in a free Mac slot, in the copies' own worktrees", () => {
   const plan = planFor([prOf(7), prOf(8, { manualTesting: false })]);
-  assert.deepEqual(plan.prepare, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", headSha: "sha7", path: "/h/worktrees/acme-app/try-pr-7" }]);
+  assert.deepEqual(plan.prepare, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", headSha: "sha7", path: "/h/copies/worktrees/acme-app/try-pr-7" }]);
   assert.deepEqual([plan.refresh, plan.remove, plan.keep, plan.waiting], [[], [], [], []]);
-  assert.equal(copyPath("acme/app", 7, { SHIP_HOME: "/h" }), "/h/worktrees/acme-app/try-pr-7");
+  assert.equal(copyPath("acme/app", 7, { SHIP_HOME: "/h" }), "/h/copies/worktrees/acme-app/try-pr-7");
 });
 
 test("copy plan: builds come first: no prepare while the Mac's slots hold builds, this pass's dispatch included", () => {
@@ -90,7 +91,7 @@ test("copy plan: only as many prepares as free slots, a copy still being prepare
 
 test("copy plan: a copy whose branch moved is refreshed; one at the PR's head is kept", () => {
   const plan = planFor([prOf(7, { sha: "new7" }), prOf(8)], { atOnce: 2, copies: [copyOf(7), copyOf(8)] });
-  assert.deepEqual(plan.refresh, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", headSha: "new7", path: "/h/worktrees/acme-app/try-pr-7" }]);
+  assert.deepEqual(plan.refresh, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", headSha: "new7", path: "/h/copies/worktrees/acme-app/try-pr-7" }]);
   assert.deepEqual(nums(plan.keep), [8]);
   assert.deepEqual(plan.prepare, []);
 });
@@ -111,7 +112,7 @@ test("copy plan: a copy is removed when its PR merges or closes, or no longer qu
   const copies = [copyOf(5), copyOf(6), copyOf(7), copyOf(8)];
   const plan = planFor([prOf(6, { manualTesting: false }), prOf(7, { draft: true }), prOf(8, { state: "closed" })], { copies, atOnce: 4 });
   assert.deepEqual(plan.remove.map((c) => [c.pr, c.why]), [[5, "closed"], [6, "unflagged"], [7, "not-ready"], [8, "closed"]]);
-  assert.equal(plan.remove[0].path, "/h/worktrees/acme-app/try-pr-5");
+  assert.equal(plan.remove[0].path, "/h/copies/worktrees/acme-app/try-pr-5");
 });
 
 test("copy plan: a copy still being prepared is never removed under its preparer; it goes once that ends", () => {
@@ -121,8 +122,8 @@ test("copy plan: a copy still being prepared is never removed under its preparer
 });
 
 test("copy plan: a repo left out of this pass (unreachable) keeps its copies; an unmanaged repo's go", () => {
-  const other = { ...copyOf(3), repo: "acme/other", path: "/h/worktrees/acme-other/try-pr-3" };
-  const gone = { ...copyOf(4), repo: "acme/gone", path: "/h/worktrees/acme-gone/try-pr-4" };
+  const other = { ...copyOf(3), repo: "acme/other", path: "/h/copies/worktrees/acme-other/try-pr-3" };
+  const gone = { ...copyOf(4), repo: "acme/gone", path: "/h/copies/worktrees/acme-gone/try-pr-4" };
   const plan = planFor([], { copies: [other, gone], managed: ["acme/app", "acme/other"] });
   assert.deepEqual(plan.keep.map((c) => c.repo), ["acme/other"]);
   assert.deepEqual(plan.remove.map((c) => [c.repo, c.why]), [["acme/gone", "unmanaged"]]);
@@ -188,12 +189,12 @@ test("try: the target is <owner/repo>#<pr>", () => {
   for (const bad of ["acme/app", "acme#7", "acme/app#x", "acme/app#7;ls", undefined]) assert.throws(() => parseTryTarget(bad), /owner\/repo>#<pr>/);
 });
 
-const answer = (pr, copy, extra = {}) => tryAnswer({ repo: "acme/app", pr: 7, gathered: pr, copy, shipping: shippingWith(), managed: true, alive: () => false, ...extra });
+const answer = (pr, copy, extra = {}) => tryAnswer({ repo: "acme/app", pr: 7, gathered: pr, copy, shipping: shippingWith(), managed: true, alive: () => false, env: H, ...extra });
 
 test("try: a ready copy gives its folder and the Run a branch command to start there", () => {
   const a = answer(prOf(7), copyOf(7));
   assert.equal(a.ready, true);
-  assert.equal(a.path, "/h/worktrees/acme-app/try-pr-7");
+  assert.equal(a.path, copyPath("acme/app", 7, H));
   assert.equal(a.command, "npm run dev");
   assert.equal(a.stale, false);
   assert.equal(answer(prOf(7, { sha: "new7" }), copyOf(7)).stale, true);
@@ -203,6 +204,16 @@ test("try: a ready copy gives its folder and the Run a branch command to start t
   const odd = answer(prOf(7), copyOf(7), { shipping: shippingWith({ run: "git worktree add ../w FETCH_HEAD && sh -c 'a && b'" }) });
   assert.equal(odd.command, null);
   assert.match(odd.message, /isn't understood/);
+});
+
+test("try: the folder is the copy's own path, never one its record names; a record naming another folder reads as not prepared", () => {
+  const moved = answer(prOf(7), copyOf(7, { path: "/tmp/elsewhere; rm -rf ~" }));
+  assert.equal(moved.ready, false);
+  assert.equal(moved.why, "not-prepared");
+  assert.doesNotMatch(moved.message, /elsewhere/);
+  const a = answer(prOf(7), copyOf(7));
+  assert.equal(a.path, copyPath("acme/app", 7, H));
+  assert.match(a.message, new RegExp(copyPath("acme/app", 7, H).replace(/[/.-]/g, "\\$&")));
 });
 
 test("try: with no copy it says so and why: unflagged, previewed, not ready, closed, not prepared yet, preparing, failed, unmanaged", () => {
@@ -313,20 +324,21 @@ test("gather: try reads one PR (404: none) and the default branch's shipping.md 
 
 // --- git on a copy (F1, F7)
 
-test("copy git: every call runs from ship's clone or home, never the copy, with hooks and fsmonitor off", () => {
+test("copy git: every call runs from the copies' clone or home, never the copy, with hooks and fsmonitor off and no token", () => {
   const dir = mkdtempSync(join(tmpdir(), "copy-git-"));
   const seen = join(dir, "seen.log");
   const bin = join(dir, "fake-git");
-  writeFileSync(bin, `#!/bin/sh\necho "$PWD|$*" >> '${seen}'\n`);
+  writeFileSync(bin, `#!/bin/sh\necho "$PWD|\${GH_TOKEN:-none}|$*" >> '${seen}'\n`);
   chmodSync(bin, 0o755);
-  const env = { SHIP_HOME: dir };
-  mkdirSync(join(dir, "clones", "acme-app"), { recursive: true });
+  const env = { SHIP_HOME: dir, GH_TOKEN: "secret", PATH: process.env.PATH };
+  const { clone } = copyDirs("acme/app", env);
+  mkdirSync(clone, { recursive: true });
   const run = copyGit("acme/app", env, { bin });
   run(["status"]);
-  run(["worktree", "list"], join(dir, "clones", "acme-app"));
+  run(["worktree", "list"], clone);
   const lines = readFileSync(seen, "utf8").trim().split("\n");
   assert.deepEqual(COPY_GIT_CONFIG, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
-  assert.deepEqual(lines, [`${dir}|${COPY_GIT_CONFIG.join(" ")} status`, `${join(dir, "clones", "acme-app")}|${COPY_GIT_CONFIG.join(" ")} worktree list`]);
+  assert.deepEqual(lines, [`${dir}|none|${COPY_GIT_CONFIG.join(" ")} status`, `${clone}|none|${COPY_GIT_CONFIG.join(" ")} worktree list`]);
   assert.throws(() => run(["status"], copyPath("acme/app", 7, env)), /copy/);
 });
 
@@ -374,7 +386,7 @@ test("cli: copies --plan-only gathers the PRs itself from the pass's repos and c
   assert.equal(out.status, 0, out.stderr);
   const plan = JSON.parse(out.stdout);
   assert.deepEqual(nums(plan.prepare), [7]);
-  assert.equal(plan.prepare[0].path, join(env.SHIP_HOME, "worktrees", "acme-app", "try-pr-7"));
+  assert.equal(plan.prepare[0].path, join(env.SHIP_HOME, "copies", "worktrees", "acme-app", "try-pr-7"));
   assert.equal(existsSync(join(env.SHIP_HOME, "shift", "copies")), false);
 });
 
@@ -435,7 +447,7 @@ test("cli: prepare-copy puts the PR's branch in the copy and runs Setup and the 
   assert.equal(readFileSync(join(path, "feature.txt"), "utf8"), "x");
   assert.equal(readFileSync(join(path, "setup.txt"), "utf8"), "token=none\n");
   assert.equal(readFileSync(join(path, "built.txt"), "utf8"), "built\n");
-  assert.equal(existsSync(join(env.SHIP_HOME, "clones", "acme-app", ".git", "FETCH_HEAD")), false);
+  assert.equal(existsSync(join(copyDirs("acme/app", env).clone, ".git", "FETCH_HEAD")), false);
 
   configured(env);
   const gh = fakeGh(env.SHIP_HOME, { [LIST]: [] });
@@ -447,19 +459,11 @@ test("cli: prepare-copy puts the PR's branch in the copy and runs Setup and the 
   assert.deepEqual(readCopies(env), []);
 });
 
-test("prepare-copy: hooks and fsmonitor planted in the clone never run; a refresh checks out into the same worktree", () => {
+test("prepare-copy: a refresh checks out into the same worktree, its untracked files kept", () => {
   const env = homeEnv();
   const src = sourceRepo({ run: "none", setup: "`true`" });
   recordPreparing(env, "x");
   assert.equal(prepare(env, src).status, 0);
-  const clone = join(env.SHIP_HOME, "clones", "acme-app");
-  const ran = join(env.SHIP_HOME, "ran");
-  mkdirSync(join(clone, ".git", "hooks"), { recursive: true });
-  for (const hook of ["post-checkout", "reference-transaction"]) {
-    writeFileSync(join(clone, ".git", "hooks", hook), `#!/bin/sh\necho ${hook} >> '${ran}'\n`);
-    chmodSync(join(clone, ".git", "hooks", hook), 0o755);
-  }
-  g(["config", "core.fsmonitor", `echo fsmonitor >> '${ran}'; false`], clone);
   const path = copyPath("acme/app", 7, env);
   writeFileSync(join(path, "untracked.txt"), "kept");
   g(["switch", "--quiet", "spec/7-thing"], src);
@@ -474,7 +478,77 @@ test("prepare-copy: hooks and fsmonitor planted in the clone never run; a refres
   assert.equal(copy.headSha, sha);
   assert.equal(readFileSync(join(path, "feature.txt"), "utf8"), "y");
   assert.equal(readFileSync(join(path, "untracked.txt"), "utf8"), "kept");
+});
+
+test("prepare-copy: hooks and fsmonitor planted in the copies' clone never run; the clone is made again", () => {
+  const env = homeEnv();
+  const src = sourceRepo({ run: "none", setup: "`true`" });
+  recordPreparing(env, "x");
+  assert.equal(prepare(env, src).status, 0);
+  const { clone } = copyDirs("acme/app", env);
+  const ran = join(env.SHIP_HOME, "ran");
+  mkdirSync(join(clone, ".git", "hooks"), { recursive: true });
+  for (const hook of ["post-checkout", "reference-transaction"]) {
+    writeFileSync(join(clone, ".git", "hooks", hook), `#!/bin/sh\necho ${hook} >> '${ran}'\n`);
+    chmodSync(join(clone, ".git", "hooks", hook), 0o755);
+  }
+  g(["config", "core.fsmonitor", `echo fsmonitor >> '${ran}'; false`], clone);
+  g(["switch", "--quiet", "spec/7-thing"], src);
+  writeFileSync(join(src, "feature.txt"), "y");
+  g(["commit", "--quiet", "-am", "move"], src);
+  const sha = g(["rev-parse", "HEAD"], src);
+  recordPreparing(env, sha);
+  const out = prepare(env, src);
+  assert.equal(out.status, 0, out.stderr);
+  const [copy] = readCopies(env);
+  assert.equal(copy.state, "ready", copy.error);
+  assert.equal(copy.headSha, sha);
+  assert.equal(readFileSync(join(copyPath("acme/app", 7, env), "feature.txt"), "utf8"), "y");
   assert.equal(existsSync(ran), false, existsSync(ran) ? readFileSync(ran, "utf8") : "");
+});
+
+test("prepare-copy: config or hooks planted in the copies' clone never run with the token: the clone is checked and cloned again first", () => {
+  const env = homeEnv();
+  const src = sourceRepo({ run: "none", setup: "`true`" });
+  g(["switch", "--quiet", "spec/7-thing"], src);
+  writeFileSync(join(src, ".gitattributes"), "* filter=x\n");
+  g(["add", "."], src);
+  g(["commit", "--quiet", "-m", "attributes"], src);
+  g(["switch", "--quiet", "main"], src);
+  recordPreparing(env, "x");
+  assert.equal(prepare(env, src).status, 0);
+  assert.equal(readCopies(env)[0].state, "ready", readCopies(env)[0].error);
+  const { clone } = copyDirs("acme/app", env);
+  const ran = join(env.SHIP_HOME, "ran");
+  // What a copy's build could write there, as the owner: a smudge filter, an upload-pack command
+  // (run by the fetch, for a local remote), and a hook.
+  g(["config", "filter.x.smudge", `sh -c 'echo "smudge \${GH_TOKEN:-none}" >> ${ran}; cat'`], clone);
+  g(["config", "remote.origin.uploadpack", `sh -c 'echo "upload-pack \${GH_TOKEN:-none}" >> ${ran}; exec git-upload-pack "$@"' upload-pack`], clone);
+  mkdirSync(join(clone, ".git", "hooks"), { recursive: true });
+  writeFileSync(join(clone, ".git", "hooks", "post-checkout"), `#!/bin/sh\necho "hook \${GH_TOKEN:-none}" >> '${ran}'\n`);
+  chmodSync(join(clone, ".git", "hooks", "post-checkout"), 0o755);
+  recordPreparing(env, "x");
+  const out = prepare(env, src);
+  assert.equal(out.status, 0, out.stderr);
+  const [copy] = readCopies(env);
+  assert.equal(copy.state, "ready", copy.error);
+  assert.equal(existsSync(ran), false, existsSync(ran) ? readFileSync(ran, "utf8") : "");
+  assert.doesNotMatch(g(["config", "--list", "--local"], clone), /filter\.x|uploadpack/);
+  assert.equal(existsSync(join(clone, ".git", "hooks", "post-checkout")), false);
+  assert.match(readFileSync(join(env.SHIP_HOME, "shift", "copies", "acme-app-7.log"), "utf8"), /cloning it again/);
+});
+
+test("prepare-copy: the copies' clone is their own, apart from the Mac runner's clone and worktrees", () => {
+  const env = homeEnv();
+  const dirs = copyDirs("acme/app", env);
+  assert.equal(dirs.clone, join(env.SHIP_HOME, "copies", "clones", "acme-app"));
+  assert.equal(copyPath("acme/app", 7, env), join(env.SHIP_HOME, "copies", "worktrees", "acme-app", "try-pr-7"));
+  const src = sourceRepo({ run: "none", setup: "`true`" });
+  recordPreparing(env, "x");
+  assert.equal(prepare(env, src).status, 0);
+  assert.equal(existsSync(join(dirs.clone, ".git")), true);
+  assert.equal(existsSync(join(env.SHIP_HOME, "clones")), false);
+  assert.equal(existsSync(join(env.SHIP_HOME, "worktrees")), false);
 });
 
 test("prepare-copy: a folder left at the copy's path that isn't the clone's worktree is replaced, not reused", () => {
@@ -493,7 +567,7 @@ test("prepare-copy: a folder left at the copy's path that isn't the clone's work
   assert.equal(existsSync(join(path, "stale.txt")), false);
 });
 
-test("remove: the copy's folder goes even when ship's clone is gone or git can't remove the worktree", () => {
+test("remove: the copy's folder goes even when the copies' clone is gone or git can't remove the worktree", () => {
   const env = homeEnv();
   const path = copyPath("acme/app", 7, env);
   mkdirSync(join(path, "node_modules"), { recursive: true });
