@@ -68,7 +68,7 @@ export function parseConfig(text) {
   };
   const count = (v) => Number.isInteger(v) && v >= 0;
   const time = (v) => typeof v === "string" && HHMM.test(v);
-  const dashboard = raw.dashboard == null || isDashboardUrl(raw.dashboard) ? raw.dashboard ?? null : null;
+  const dashboard = isDashboardUrl(raw.dashboard) ? raw.dashboard : null;
   if (raw.dashboard != null && !dashboard) warnings.push("dashboard is not a claude.ai artifact link: no snapshot is written");
   return {
     version: 1,
