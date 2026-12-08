@@ -206,5 +206,51 @@ class CI(unittest.TestCase):
                 self.assertIn(text, render(state(ci={"status": status, "failing": []}))["pr"])
 
 
+def screens_block(out) -> str:
+    return out["pr"].split("### Screens\n\n", 1)[1].split("\n\n", 1)[0]
+
+
+def with_screens(screens):
+    st = state()
+    st["brief"]["screens"] = screens
+    return st
+
+
+class Screens(unittest.TestCase):
+    IMG = "https://github.com/o/r/raw/ship-media/pr-1/01.png"
+
+    def test_images_only_render_inline(self):
+        out = render(with_screens([{"url": self.IMG, "caption": "Step one", "kind": "image"},
+                                   {"url": self.IMG.replace("01", "02"), "kind": "image"}]))
+        self.assertEqual(screens_block(out),
+                         f"![Step one]({self.IMG})  \n_Step one_\n![]({self.IMG.replace('01', '02')})")
+
+    def test_gif_renders_inline_after_images(self):
+        gif = "https://github.com/o/r/raw/ship-media/pr-1/demo.gif"
+        out = render(with_screens([{"url": self.IMG, "caption": "Step one"},
+                                   {"url": gif, "caption": "The flow", "kind": "gif"}]))
+        self.assertEqual(screens_block(out), f"![Step one]({self.IMG})  \n_Step one_\n![The flow]({gif})  \n_The flow_")
+
+    def test_video_renders_as_link_after_inline_entries(self):
+        mp4 = "https://github.com/o/r/raw/ship-media/pr-1/demo.mp4"
+        out = render(with_screens([{"url": mp4, "caption": "The flow", "kind": "video"},
+                                   {"url": self.IMG, "caption": "Step one"}]))
+        self.assertEqual(screens_block(out), f"![Step one]({self.IMG})  \n_Step one_\n[Full video (MP4)]({mp4})  \n_The flow_")
+        self.assertNotIn(f"![The flow]({mp4})", out["pr"])
+
+    def test_video_without_caption_is_a_bare_link(self):
+        mp4 = "https://github.com/o/r/raw/ship-media/pr-1/demo.mp4"
+        out = render(with_screens([{"url": mp4, "kind": "video"}]))
+        self.assertEqual(screens_block(out), f"[Full video (MP4)]({mp4})")
+
+    def test_old_entry_without_kind_renders_as_before(self):
+        out = render(with_screens([{"url": self.IMG, "caption": "The hours view"}, {"url": self.IMG}]))
+        self.assertIn(f"### Screens\n\n![The hours view]({self.IMG})  \n_The hours view_\n![]({self.IMG})\n\n", out["pr"])
+
+    def test_unknown_kind_renders_as_image(self):
+        out = render(with_screens([{"url": self.IMG, "caption": "x", "kind": "hologram"}]))
+        self.assertEqual(screens_block(out), f"![x]({self.IMG})  \n_x_")
+
+
 if __name__ == "__main__":
     unittest.main()
