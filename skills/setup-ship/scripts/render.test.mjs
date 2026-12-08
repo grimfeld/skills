@@ -27,15 +27,27 @@ function templateFile(text) {
   return file;
 }
 
-test("this repo's ship.yml is the template rendered with this repo's values", () => {
-  const out = render(join(templates, "ship.yml"), thisRepo);
+// This repo upgrades through /ship:setup-ship like any other, after the PR that bumps the
+// template lands: its files are checked against the template of the version they declare.
+const installedVersion = () =>
+  Number(/^# ship\.yml version: (\d+)/.exec(readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8"))?.[1]);
+const currentVersion = () => Number(/^# ship\.yml version: (\d+)/.exec(readFileSync(join(templates, "ship.yml"), "utf8"))[1]);
+const installedTemplate = (file) => {
+  const v = installedVersion();
+  if (v === currentVersion()) return join(templates, file);
+  const [name, ext] = file.split(".");
+  return join(templates, "history", `${name}.v${v}.${ext}`);
+};
+
+test("this repo's ship.yml is its installed version's template rendered with this repo's values", () => {
+  const out = render(installedTemplate("ship.yml"), thisRepo);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout, readFileSync(join(repo, ".github", "workflows", "ship.yml"), "utf8"),
     "re-render .github/workflows/ship.yml, or fix skills/setup-ship/scripts/this-repo.values.json");
 });
 
-test("this repo's shipping.md is the template rendered with this repo's values", () => {
-  const out = render(join(templates, "shipping.md"), thisRepo);
+test("this repo's shipping.md is its installed version's template rendered with this repo's values", () => {
+  const out = render(installedTemplate("shipping.md"), thisRepo);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout, readFileSync(join(repo, "docs", "agents", "shipping.md"), "utf8"),
     "re-render docs/agents/shipping.md, or fix skills/setup-ship/scripts/this-repo.values.json");
@@ -177,7 +189,7 @@ test("a values file without the Serve value fails on shipping.md", () => {
 
 test("ship.yml version 8 changes only its version line from version 7", () => {
   const yml7 = readFileSync(join(templates, "history", "ship.v7.yml"), "utf8");
-  const yml8 = readFileSync(join(templates, "ship.yml"), "utf8");
+  const yml8 = readFileSync(join(templates, "history", "ship.v8.yml"), "utf8");
   assert.equal(yml7.split("\n")[0], "# ship.yml version: 7");
   assert.equal(yml8.split("\n")[0], "# ship.yml version: 8");
   assert.equal(yml7.split("\n").slice(1).join("\n"), yml8.split("\n").slice(1).join("\n"));
@@ -185,7 +197,7 @@ test("ship.yml version 8 changes only its version line from version 7", () => {
 
 test("version 7 renders from history as released: version 8 without its Serve line", () => {
   const values = JSON.parse(readFileSync(thisRepo, "utf8"));
-  const v8 = render(join(templates, "shipping.md"), valuesFile({ ...values, TRY_SERVE: "none" }));
+  const v8 = render(join(templates, "history", "shipping.v8.md"), valuesFile({ ...values, TRY_SERVE: "none" }));
   assert.equal(v8.status, 0, v8.stderr);
   const v7 = render(join(templates, "history", "shipping.v7.md"), valuesFile(v7Values()));
   assert.equal(v7.status, 0, v7.stderr);
@@ -218,4 +230,33 @@ test("version 6 renders from history as released: version 7 without its Build en
   assert.equal(yml6.stdout.split("\n")[0], "# ship.yml version: 6");
   assert.equal(yml7.stdout.split("\n")[0], "# ship.yml version: 7");
   assert.equal(yml6.stdout.split("\n").slice(1).join("\n"), yml7.stdout.split("\n").slice(1).join("\n"));
+});
+
+test("shipping.md version 9 has the Shift section, its line reading running", () => {
+  const out = render(join(templates, "shipping.md"), thisRepo);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /\n## Shift\n[\s\S]*`paused` makes it skip this repository[\s\S]*\n- \*\*Shift:\*\* running\n\n## Spec labels\n/);
+});
+
+test("ship.yml version 9 changes only its version line from version 8", () => {
+  const yml8 = readFileSync(join(templates, "history", "ship.v8.yml"), "utf8");
+  const yml9 = readFileSync(join(templates, "ship.yml"), "utf8");
+  assert.equal(yml8.split("\n")[0], "# ship.yml version: 8");
+  assert.equal(yml9.split("\n")[0], "# ship.yml version: 9");
+  assert.equal(yml8.split("\n").slice(1).join("\n"), yml9.split("\n").slice(1).join("\n"));
+});
+
+test("version 8 renders from history as released: version 9 without its Shift section", () => {
+  const v9 = render(join(templates, "shipping.md"), thisRepo);
+  assert.equal(v9.status, 0, v9.stderr);
+  const v8 = render(join(templates, "history", "shipping.v8.md"), thisRepo);
+  assert.equal(v8.status, 0, v8.stderr);
+  assert.ok(!v8.stdout.includes("**Shift:**"));
+  const withoutShift = v9.stdout.replace(/\n## Shift\n[\s\S]*?(?=\n## )/, "");
+  assert.notEqual(withoutShift, v9.stdout);
+  assert.equal(v8.stdout, withoutShift);
+
+  const yml8 = render(join(templates, "history", "ship.v8.yml"), thisRepo);
+  assert.equal(yml8.status, 0, yml8.stderr);
+  assert.equal(yml8.stdout.split("\n")[0], "# ship.yml version: 8");
 });
