@@ -159,9 +159,15 @@ export function renderDecisions(entries) {
 
 // The owner's picks: `D<n>: <letter or text>` lines in their feedback, read only when the Decisions
 // section is numbered (on older PRs such lines are ordinary feedback). `a` keeps the current choice;
-// b, c, d pick that alternative; anything else is the new choice, verbatim. A later line wins.
+// b, c, d pick that alternative; a value starting with a letter and a separator (`b, cheaper`) is that
+// letter; free text equal to the current choice is `a`, equal to an alternative is that letter (trimmed,
+// case-insensitive, trailing "." ignored); other text is the new choice, verbatim, unless it holds
+// `<!--`, `-->`, `**` or a newline (unknown, "unsafe text"). A later line wins.
 const PICK = /^\s*D(\d+)\s*:\s*(.+?)\s*$/i;
 const LETTER = /^([a-d])[.)]?$/i;
+const LEADING_LETTER = /^([a-d])(?:\s*[,;:]|\s+[—-]|\s+(?=\S))/i;
+const UNSAFE = /<!--|-->|\*\*|[\r\n]/;
+const norm = (t) => String(t).trim().replace(/\.$/, "").trim().toLowerCase();
 
 export function ownerPicks(feedback, entries) {
   const decisions = new Map((entries ?? []).filter((e) => e && e.n != null).map((e) => [e.n, e]));
@@ -176,16 +182,24 @@ export function ownerPicks(feedback, entries) {
       const value = m[2];
       const entry = decisions.get(n);
       if (!entry) { unknown.push({ n, value, feedback_id: f.id, reason: `no D${n}` }); continue; }
-      const l = value.match(LETTER);
-      const letter = l ? l[1].toLowerCase() : null;
+      const l = value.match(LETTER) ?? value.match(LEADING_LETTER);
+      let letter = l ? l[1].toLowerCase() : null;
+      if (!letter) {
+        const v = norm(value);
+        if (v === norm(entry.choice)) letter = "a";
+        else letter = (entry.alternatives ?? []).find((a) => norm(a.text) === v)?.letter ?? null;
+      }
       let choice = value;
       if (letter === "a") choice = entry.choice;
       else if (letter) {
         const alt = (entry.alternatives ?? []).find((a) => a.letter === letter);
         if (!alt) { unknown.push({ n, value, feedback_id: f.id, reason: `no alternative ${letter}` }); continue; }
         choice = alt.text;
+      } else if (UNSAFE.test(value)) {
+        unknown.push({ n, value, feedback_id: f.id, reason: "unsafe text" });
+        continue;
       }
-      picks.delete(n);
+      picks.delete(n); // re-insert so picks follow the order of their winning lines
       picks.set(n, { n, value, choice, letter, same: letter === "a", feedback_id: f.id, url: f.url ?? null });
     }
   }
