@@ -163,7 +163,9 @@ test("make fails with one line when the GIF is still over 10 MB, and leaves no d
 });
 
 test("make fails with one line when ffmpeg is missing", () => {
-  oneLine(cli({ fake: false }), /^demo-video: ffmpeg missing\n$/);
+  const r = cli({ fake: false });
+  oneLine(r, /^demo-video: ffmpeg missing\n$/);
+  assert.equal(existsSync(r.out), false, "it fails before the output folder is made");
 });
 
 test("make fails with one line when ffmpeg fails, naming its last error line", () => {
@@ -175,7 +177,9 @@ test("make fails with one line on a missing video, bad steps or bad usage, befor
   oneLine(missing, /no video at/);
   assert.equal(missing.calls.length, 0);
   oneLine(cli({ steps: "{" }), /can't read the steps/);
-  oneLine(cli({ steps: [{ caption: "a", start: 3, end: 1 }] }), /step 1/);
+  const badSteps = cli({ steps: [{ caption: "a", start: 3, end: 1 }] });
+  oneLine(badSteps, /step 1/);
+  assert.equal(existsSync(badSteps.out), false, "bad steps fail before the output folder is made");
   const usage = spawnSync(process.execPath, [script, "make", "a.webm"], { encoding: "utf8" });
   assert.equal(usage.status, 1);
   assert.match(usage.stderr, /^demo-video: usage/);

@@ -94,7 +94,6 @@ export function mp4Args({ video, steps, out }) {
 
 function ffmpeg(args, name) {
   const r = spawnSync("ffmpeg", args, { encoding: "utf8", maxBuffer: 1 << 24 });
-  if (r.error?.code === "ENOENT") fail("ffmpeg missing");
   if (r.status !== 0) {
     const last = String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n").pop();
     fail(`ffmpeg failed making ${name}: ${last}`);
@@ -103,13 +102,15 @@ function ffmpeg(args, name) {
 
 // Makes demo.gif and demo.mp4 in outdir; returns their paths. Removes both when it fails.
 export function make({ video, steps, outdir }) {
-  checkSteps(steps);
+  const gif = resolve(outdir, "demo.gif");
+  const mp4 = resolve(outdir, "demo.mp4");
+  // mp4Args checks the steps, so bad steps fail here, before any side effect.
+  const mp4Command = mp4Args({ video, steps, out: mp4 });
   if (!existsSync(video) || !statSync(video).isFile()) fail(`no video at ${video}`);
+  // The one ffmpeg-missing check: it fails fast, before outdir is touched.
   const r = spawnSync("ffmpeg", ["-version"], { encoding: "utf8" });
   if (r.error?.code === "ENOENT") fail("ffmpeg missing");
   mkdirSync(outdir, { recursive: true });
-  const gif = resolve(outdir, "demo.gif");
-  const mp4 = resolve(outdir, "demo.mp4");
   try {
     for (let attempt = 0; ; attempt++) {
       ffmpeg(gifArgs({ video, steps, out: gif, ...GIF_ATTEMPTS[attempt] }), "demo.gif");
@@ -117,7 +118,7 @@ export function make({ video, steps, outdir }) {
       if (verdict === "ok") break;
       if (verdict === "too big") fail(`demo.gif is over ${GIF_MAX_BYTES / 1024 / 1024} MB even at ${GIF_ATTEMPTS[attempt].fps} fps and ${GIF_ATTEMPTS[attempt].width} wide`);
     }
-    ffmpeg(mp4Args({ video, steps, out: mp4 }), "demo.mp4");
+    ffmpeg(mp4Command, "demo.mp4");
   } catch (e) {
     for (const f of [gif, mp4]) rmSync(f, { force: true });
     throw e;
