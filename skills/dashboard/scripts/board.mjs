@@ -216,23 +216,27 @@ function section(text, heading) {
 // Top-level list items ("- ", "* ", "1. "), sub-items left out.
 const topItems = (lines) => lines.filter((l) => /^ ?([-*+]|\d+[.)])\s+\S/.test(l)).map((l) => l.replace(/^ ?([-*+]|\d+[.)])\s+/, ""));
 
+// The text between a section's "<!-- <name>:start -->" and "<!-- <name>:end -->" markers, or null without both.
+function marked(body, name) {
+  const text = String(body ?? "");
+  const start = `<!-- ${name}:start -->`;
+  const from = text.indexOf(start);
+  const to = from < 0 ? -1 : text.indexOf(`<!-- ${name}:end -->`, from);
+  return to < 0 ? null : text.slice(from + start.length, to);
+}
+
 // pr-review's section in a PR description (skills/pr-review/scripts/render-report.py, render_pr):
-// between its markers, "**<Verdict>.** <headline>", "[Preview](…) · [Full report](…)",
+// between its markers (marked's "pr-review"), "**<Verdict>.** <headline>", "[Preview](…) · [Full report](…)",
 // "### Risks" bullets, where the single "None found: …" bullet means no risks, and a closing
 // "<sub>pr-review · head `<sha>` · <date> · …</sub>" naming the commit it reviewed.
 // → { verdict, tone, line, risks (null without a Risks heading), head, reportUrl, previewUrl },
 // or null without the section. Anyone who can edit the description can write this section:
 // trustedReview decides whether to believe it.
-const REVIEW_START = "<!-- pr-review:start -->";
-const REVIEW_END = "<!-- pr-review:end -->";
 // render-report.py's view(): each verdict and the tone its report colours it with.
 const VERDICT_TONE = { "Approve": "good", "Approve with suggestions": "warn", "Changes requested": "bad" };
 export function parseReview(body) {
-  const text = String(body ?? "");
-  const from = text.indexOf(REVIEW_START);
-  const to = text.indexOf(REVIEW_END, from);
-  if (from < 0 || to < 0) return null;
-  const review = text.slice(from + REVIEW_START.length, to);
+  const review = marked(body, "pr-review");
+  if (review === null) return null;
   // The verdict's bold ends in a period; render_pr's "**N decisions made**, see Decisions" line above it doesn't.
   const bold = review.match(/^\*\*(.+?)\.\*\*\s*(.*)$/m) ?? review.match(/^\*\*(?!\d+ decisions? made\*\*)(.+?)\.?\*\*\s*(.*)$/m);
   const items = section(review, /^###\s+Risks\b/i);
@@ -328,15 +332,6 @@ export function statusComment(comments) {
 }
 
 // ---- A Review row's evidence (#309): what the owner needs to judge a PR before approving it.
-
-// The text between a section's start and end markers, or null without both.
-function marked(body, name) {
-  const text = String(body ?? "");
-  const start = `<!-- ${name}:start -->`;
-  const from = text.indexOf(start);
-  const to = from < 0 ? -1 : text.indexOf(`<!-- ${name}:end -->`, from);
-  return to < 0 ? null : text.slice(from + start.length, to);
-}
 
 // build-spec's Decisions section (skills/build-spec/scripts/select-feedback.mjs, parseDecisions): its
 // numbered "- D<n>: **<choice>**" lines, each number once. → the count, or null when none is numbered.
@@ -543,7 +538,7 @@ export function groupMoves(rows) {
 // ---- Approve selected: with two or more Review rows Approve can run on (action "approve": reviewed
 // at their current head), each gets a checkbox, and the selected ones are approved one at a time
 // through the page's single-PR Approve. Keys are the PR's action key (pr:<project>#<n>).
-const prKey = (row) => `pr:${row.project}#${row.number}`;
+export const prKey = (row) => `pr:${row.project}#${row.number}`;
 // rows: Your move's rows (the page passes only those its Approve is on for). → the keys that get a checkbox.
 export function selectableReviews(rows) {
   const keys = (rows ?? []).filter((r) => r.group === "review" && r.action === "approve").map(prKey);
@@ -556,16 +551,29 @@ export function approveQueue(selected, rows) {
   return (rows ?? []).filter((r) => open.has(prKey(r)) && selected.has(prKey(r)));
 }
 // results: one per PR run, { key, number, status, text } from its action state after its Approve
-// ("done": approved or already; "error": refused or failed; anything else: it was already running).
-// → { ok, text (the count), errors ("#n: why", shown under Approve selected), keep (the keys left selected: the ones not approved) }.
+// ("done": approved or already; "error": refused or failed, with why; "running": it was already
+// running; none: no outcome). → { ok, text (the count), errors ("#n: why", shown under Approve
+// selected), keep (the keys left selected: the ones not approved) }.
+const NOT_APPROVED = {
+  error: (r) => r.text,
+  running: () => "still approving: try again once it's done",
+};
 export function approveSummary(results) {
   const failed = results.filter((r) => r.status !== "done");
   return {
     ok: !failed.length,
     text: `Approved ${results.length - failed.length} of ${results.length}`,
-    errors: failed.map((r) => `#${r.number}: ${r.status === "error" ? r.text : "still approving: try again once it's done"}`),
+    errors: failed.map((r) => `#${r.number}: ${NOT_APPROVED[r.status]?.(r) ?? "no outcome: try again"}`),
     keep: failed.map((r) => r.key),
   };
+}
+// selected: the checked keys; picks: the keys the Review group offers a checkbox now (selectableReviews');
+// outcome: Approve selected's last ({ status, ... }) or null. With no checkbox offered, nothing is left
+// to choose: the selection empties and a failed run's outcome goes (a success expires after its
+// minute; a run in progress is left alone). → { selected, outcome }.
+export function settleApprove(selected, picks, outcome) {
+  if (picks.size || outcome?.status === "running") return { selected, outcome };
+  return { selected: new Set(), outcome: outcome?.status === "error" ? null : outcome };
 }
 
 // Open spec:building specs, for the empty column's "N building".

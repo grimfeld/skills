@@ -119,7 +119,8 @@ test("Your move rows make no connector call of their own: Approve is the PR's re
   assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce/);
   assert.match(section, /review: \(row\) => renderLabelAction\(row, "move-act"\)/);
   assert.match(page, /function renderLabelAction\(card, prefix\)/);
-  assert.match(page, /runAction\(`pr:\$\{card\.project\}#\$\{card\.number\}`/, "one action state per PR, shared by its row and its stage item");
+  assert.match(page, /runAction\(prKey\(card\), /, "one action state per PR, shared by its row and its stage item");
+  assert.doesNotMatch(page, /`pr:\$\{/, "every PR action key is board.mjs's prKey");
 });
 
 test("Approve selected writes nothing of its own: it runs each selected PR's labelAction in turn, Approve's one callWrite", () => {
@@ -134,11 +135,25 @@ test("Approve selected writes nothing of its own: it runs each selected PR's lab
   assert.deepEqual([...page.matchAll(/(?<!function )labelAction\((\w+)\)/g)].map((m) => m[1]), ["card", "row"],
     "labelAction is called from renderLabelAction and approveSelected only");
   const label = page.match(/function labelAction\(card\) \{[^]*?\n  \}\n/)?.[0];
-  assert.match(label, /return runAction\(`pr:/, "its run can be awaited");
+  assert.match(label, /return runAction\(prKey\(card\), /, "its run can be awaited");
   assert.match(label, /const write = labelWrite\(card, fresh\);/);
   assert.equal([...page.matchAll(/await callWrite\(/g)].length, 1, "still one GitHub write call site");
   // The rows it may run: only those whose Approve is on (its gate), never a row it would refuse.
   assert.match(page, /selectableReviews\(rows\.filter\(\(r\) => gateOf\(r\.project, "issue_write"\)\.ok\)\)/);
+  // On the run path too: Approve selected is handed the group's rows, so labelAction checks the gate
+  // for every caller before its read and write, and refuses a project whose Approve is off.
+  assert.match(label, /runAction\([^]*?if \(!gateOf\(card\.project, "issue_write"\)\.ok\) throw \{ shown: [^]*?readOnce\("pull_request_read"/,
+    "the gate is checked inside the run, before the read");
+});
+
+test("Approve selected's bar shows only on the Review group, and its outcome settles when nothing is offered", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const moves = page.match(/function renderMoves\([^]*?\n  \}\n/)?.[0];
+  assert.ok(moves, "renderMoves is found");
+  const bars = [...page.matchAll(/(?<!function )bulkBar\(/g)];
+  assert.equal(bars.length, 1, "one bulkBar call");
+  assert.match(moves, /g\.id === "review" && \(picks\.size \|\| bulkApprove\) \? bulkBar\(g\.rows, picks\) : null/, "guarded by the Review group");
+  assert.match(moves, /settleApprove\(approveSelection, reviewPicks, bulkApprove\)/, "a stale failure and selection go when no checkbox is offered");
 });
 
 test("Continue and Start are the row's renderSkill under move- data-keys; Unblock links the PR; the conflict read is the checks' own get", () => {

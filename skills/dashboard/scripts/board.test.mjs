@@ -1645,6 +1645,7 @@ test("pipeline: a spec waiting on open specs notes each, linked in its repo; a c
 
 // ---- Review row evidence (#309): what a Review row shows to judge the PR.
 import { reviewEvidence } from "./board.mjs";
+import { renderDecisions } from "../../build-spec/scripts/select-feedback.mjs";
 
 // A build PR's body as build-spec and pr-review write it: Try it, then Decisions, then the review.
 const DECISIONS = `<!-- build:decisions:start -->
@@ -1721,6 +1722,16 @@ test("reviewEvidence: a fork's PR shows nothing from its body; the status commen
   assert.deepEqual(ev.links, { decisions: null, tryIt: null, review: null });
 });
 
+test("reviewEvidence: counts the decisions build-spec's renderDecisions writes", () => {
+  const section = renderDecisions([
+    { n: 1, choice: "Count from the PR body", why: "the status comment can lag", alternatives: [{ letter: "b", text: "the status comment only", tradeoff: "stale after an adjust" }] },
+    { n: 2, choice: "Escape every string", was: "raw text", alternatives: [] },
+    { line: "Resumed from step 4." },
+  ]);
+  const ev = reviewEvidence("acme/app", evidencePr(buildBody(TRY_IT(), section.trimEnd(), REVIEW)), status(5), null);
+  assert.equal(ev.decisions, 2);
+});
+
 test("reviewEvidence: links to the PR's Decisions and Try it headings, and to the Full report", () => {
   const ev = reviewEvidence("acme/app", evidencePr(buildBody(TRY_IT(), DECISIONS, REVIEW)), null, null);
   assert.deepEqual(ev.links, {
@@ -1761,7 +1772,7 @@ test("parseReview: the 'N decisions made' line render_pr writes above the verdic
 });
 
 // ---- Approve selected (#309): checkboxes on Review rows, approved one at a time.
-import { selectableReviews, approveQueue, approveSummary } from "./board.mjs";
+import { selectableReviews, approveQueue, approveSummary, settleApprove, prKey } from "./board.mjs";
 
 const move = (number, action, { group = "review", project = "acme/app" } = {}) => ({ group, project, number, action });
 
@@ -1806,4 +1817,32 @@ test("approveSummary: a failed or refused Approve is listed with its error, and 
 test("approveSummary: a PR with no outcome (its Approve was already running) counts as not approved and stays selected", () => {
   const s = approveSummary([{ key: "pr:acme/app#5", number: 5, status: "running", text: undefined }]);
   assert.deepEqual(s, { ok: false, text: "Approved 0 of 1", errors: ["#5: still approving: try again once it's done"], keep: ["pr:acme/app#5"] });
+});
+
+test("approveSummary: a PR with no action state at all counts as not approved, with no outcome, and stays selected", () => {
+  const s = approveSummary([{ key: "pr:acme/app#5", number: 5, status: undefined, text: undefined }]);
+  assert.deepEqual(s, { ok: false, text: "Approved 0 of 1", errors: ["#5: no outcome: try again"], keep: ["pr:acme/app#5"] });
+});
+
+test("prKey: a PR's action key, shared by its Approve, its checkbox and Approve selected", () => {
+  assert.equal(prKey({ project: "acme/app", number: 5 }), "pr:acme/app#5");
+  assert.deepEqual(selectableReviews([move(5, "approve"), move(6, "approve")]), [prKey(move(5)), prKey(move(6))]);
+});
+
+test("settleApprove: with checkboxes still offered, the selection and the last outcome stay", () => {
+  const selected = new Set(["pr:acme/app#5"]);
+  const outcome = { status: "error", text: "Approved 0 of 1", errors: ["#5: no"] };
+  assert.deepEqual(settleApprove(selected, new Set(["pr:acme/app#5", "pr:acme/app#6"]), outcome), { selected, outcome });
+});
+
+test("settleApprove: with no checkbox offered, the selection empties and a failed run's outcome goes", () => {
+  const selected = new Set(["pr:acme/app#5"]);
+  const error = { status: "error", text: "Approved 0 of 1", errors: ["#5: no"] };
+  assert.deepEqual(settleApprove(selected, new Set(), error), { selected: new Set(), outcome: null });
+  // A success stays for its minute (renderMoves expires it); a run in progress is left alone.
+  const done = { status: "done", text: "Approved 2 of 2", errors: [], at: 1 };
+  assert.deepEqual(settleApprove(selected, new Set(), done), { selected: new Set(), outcome: done });
+  const running = { status: "running", text: "Approving 1 of 2…", errors: [] };
+  assert.deepEqual(settleApprove(selected, new Set(), running), { selected, outcome: running });
+  assert.deepEqual(settleApprove(selected, new Set(), null), { selected: new Set(), outcome: null });
 });
