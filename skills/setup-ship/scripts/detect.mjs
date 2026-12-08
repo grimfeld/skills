@@ -17,6 +17,9 @@
 //   else a project with UI           -> Playwright pinned to PLAYWRIGHT_VERSION, to capture its screens:
 //                                       `npx --yes playwright@<version> install --with-deps`; check `npx --yes playwright@<version> --version`.
 //                                       A UI_PACKAGES package in package.json, or a Tauri app with a package.json
+//   a UI_PACKAGES package in package.json -> also ffmpeg, to record demo videos of interaction steps (not for a
+//                                       Tauri-only app: desktop apps get no media): `command -v ffmpeg >/dev/null ||
+//                                       (apt-get update && apt-get install -y ffmpeg)`; check `ffmpeg -version`
 //   a devcontainer, else a Dockerfile -> Image: the devcontainer's image, or the (final stage's) base image, when it is an image name
 //   a Tauri config or dependency     -> Mac only: the package.json script running `tauri build`, else `cargo tauri build`
 //   a desktop GUI crate (no Tauri)   -> Mac only: `cargo build --release`
@@ -52,6 +55,8 @@ const UI_PACKAGES = ["react", "react-dom", "vue", "svelte", "@sveltejs/kit", "ne
 // command runs as root, non-interactively, at every cloud session start: an unpinned `npx playwright`
 // would run whatever is newest on npm. A project that depends on Playwright keeps its lockfile's version.
 const PLAYWRIGHT_VERSION = "1.63.0";
+// For a project with a web UI: build-spec records its interaction steps and converts them to a GIF and an MP4.
+const FFMPEG = "command -v ffmpeg >/dev/null || (apt-get update && apt-get install -y ffmpeg)";
 const DESKTOP_CRATES = ["eframe", "egui", "iced", "gtk", "gtk4", "slint", "druid", "winit", "wry", "dioxus-desktop", "fltk", "relm4"];
 const TAURI_CONFIGS = ["tauri.conf.json", "tauri.conf.json5", "Tauri.toml"].flatMap((f) => [f, `src-tauri/${f}`]);
 
@@ -150,17 +155,20 @@ export function detect(dir) {
   const playwright = ["npx playwright install --with-deps"], playwrightCheck = ["npx playwright --version"];
   const tauriConfig = TAURI_CONFIGS.find((p) => read(dir, p) !== null);
   const tauri = tauriConfig ?? (crates.has("tauri") ? "tauri in Cargo.toml" : "@tauri-apps/cli" in deps ? "@tauri-apps/cli in package.json" : null);
+  // A web UI package: a project with UI that build-spec can capture and record.
+  const ui = UI_PACKAGES.find((name) => name in deps);
   if ("playwright" in deps || "@playwright/test" in deps) {
     add("playwright in package.json", playwright, playwrightCheck);
   } else if (pkg) {
     // A project with UI: Playwright, to capture its screens. Needs a package.json, since npx comes with Node.
-    const ui = UI_PACKAGES.find((name) => name in deps);
     const from = ui ? `\`${ui}\` in package.json` : tauri;
     if (from) {
       add(`${from} (a project with UI)`, [`npx --yes playwright@${PLAYWRIGHT_VERSION} install --with-deps`],
         [`npx --yes playwright@${PLAYWRIGHT_VERSION} --version`], " (Playwright, pinned, to capture its screens)");
     }
   }
+  // A web UI only (a Tauri-only desktop app gets no media): ffmpeg, to record demo videos.
+  if (ui) add(`\`${ui}\` in package.json (a project with UI)`, [FFMPEG], ["ffmpeg -version"], " (ffmpeg, to record demo videos of interaction steps)");
 
   // Image: a devcontainer says what the project develops in; else the Dockerfile's base.
   const docker = read(dir, "Dockerfile");
