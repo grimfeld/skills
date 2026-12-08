@@ -63,11 +63,13 @@ test("playwright in package.json proposes its browsers' install", () => {
 });
 
 const PLAYWRIGHT = { setup: ["npm ci", "npx playwright install --with-deps"], check: ["node --version", "npx playwright --version"] };
+// A project with UI that doesn't depend on Playwright gets the pinned commands.
+const PINNED = { setup: ["npm ci", "npx --yes playwright@1.63.0 install --with-deps"], check: ["node --version", "npx --yes playwright@1.63.0 --version"] };
 
 test("a project with UI proposes Playwright, to capture its screens", () => {
   for (const name of ["react", "vue", "svelte", "next", "@angular/core", "vite", "lit"]) {
     const { reasons, ...proposal } = propose({ "package.json": pkg({ [name]: "^1" }), "package-lock.json": "{}" });
-    assert.deepEqual(proposal, { ...NONE, ...PLAYWRIGHT }, name);
+    assert.deepEqual(proposal, { ...NONE, ...PINNED }, name);
     assert.ok(reasons.some((r) => r.startsWith(`\`${name}\` in package.json (a project with UI)`) && r.includes("capture its screens")), reasons.join("\n"));
   }
 });
@@ -89,7 +91,7 @@ test("a Tauri app with a package.json is a project with UI", () => {
     "package-lock.json": "{}",
     "src-tauri/tauri.conf.json": "{}",
   });
-  assert.deepEqual(proposal, { ...NONE, ...PLAYWRIGHT, macOnly: ["cargo tauri build"] });
+  assert.deepEqual(proposal, { ...NONE, ...PINNED, macOnly: ["cargo tauri build"] });
   assert.ok(reasons.some((r) => r.includes("(a project with UI)")), reasons.join("\n"));
 });
 
@@ -168,8 +170,8 @@ test("a Tauri app with a package.json script proposes that script as Mac only", 
     "src-tauri/Cargo.toml": '[dependencies]\ntauri = { version = "2" }\n',
   }), {
     ...NONE,
-    setup: [RUSTUP, "npm ci", "npx playwright install --with-deps"],
-    check: ["cargo --version", "node --version", "npx playwright --version"],
+    setup: [RUSTUP, "npm ci", "npx --yes playwright@1.63.0 install --with-deps"],
+    check: ["cargo --version", "node --version", "npx --yes playwright@1.63.0 --version"],
     macOnly: ["npm run build:desktop"],
   });
 });
