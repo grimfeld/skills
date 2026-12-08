@@ -756,6 +756,19 @@ export function answersFrom(docs) {
   return out;
 }
 
+// The answers to show after a read of the answers collection. saved: Map(answerKey → { doc, at }), the
+// answers this tab wrote, at (ms) when each write finished; read: answersFrom's Map, or null when the
+// read failed; readStartedAt (ms): when that read began. A saved answer is kept until a read that
+// succeeded and started after its write no longer has it (the shift took it); a failed read, or one
+// begun before the write, keeps it. → { shown: Map(answerKey → answer), the read's with the kept saved
+// ones over it, keptSaved: saved without the dropped ones }.
+export function mergeAnswers(saved, read, readStartedAt) {
+  const keptSaved = new Map([...(saved ?? [])].filter(([key, { at }]) => !read || readStartedAt <= at || read.has(key)));
+  const shown = new Map(read ?? []);
+  for (const [key, { doc }] of keptSaved) shown.set(key, doc);
+  return { shown, keptSaved };
+}
+
 // The words for a failed answer write, by the database's error code (db.d.ts's DbErrorCode). The
 // answers rule is admin, so a viewer below it is refused invalid_argument. Codes not listed (unavailable,
 // one added later) may have saved: reload before answering again.

@@ -995,7 +995,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
         if (e?.reread) loadAnswers();
         throw e;
       }
-      answered.set(key, made.doc);
+      answersSaved.set(key, { doc: made.doc, at: Date.now() });
+      answersShown.set(key, made.doc);
       return { text: "Answered", said: `Answered #${row.number}: waiting for the shift` };
     }, { refetch: false });
   }
@@ -1391,19 +1392,21 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     }
   }
 
-  // answersRead: the last read's answers; answered: the ones this page wrote since it loaded (shown at once,
-  // and kept when a later read fails). A Decide row with either is answered.
-  let answersRead = new Map();
-  const answered = new Map();
+  // answersShown: what the Decide rows show as answered; answersSaved: the answers this page wrote, { doc, at },
+  // shown at once and kept until a read begun after the write no longer has them (board.mjs's
+  // mergeAnswers), so a spec whose answer the shift took asks again when it gets a new question.
+  let answersShown = new Map();
+  let answersSaved = new Map();
   let answersSeq = 0;
   async function loadAnswers() {
     const seq = ++answersSeq;
+    const startedAt = Date.now();
     const read = await readAnswers();
     if (seq !== answersSeq) return;
-    answersRead = read ?? new Map();
+    ({ shown: answersShown, keptSaved: answersSaved } = mergeAnswers(answersSaved, read, startedAt));
     scheduleRender();
   }
-  const answerOf = (key) => answered.get(key) ?? answersRead.get(key) ?? null;
+  const answerOf = (key) => answersShown.get(key) ?? null;
 
   // Reads it again; until the answer, the panel keeps what it shows (the skeleton only on the first load).
   async function loadShift() {

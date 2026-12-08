@@ -1516,3 +1516,37 @@ test("Decide tried twice: the cause is the what line, the row keeps its own PR, 
   assert.equal(answeredText({ text: "skip the flaky test" }, row.ask), "skip the flaky test");
   assert.ok(validAnswer(answerDoc({ option: "retry" }, NOW, "u_1").doc));
 });
+
+// The answers this tab saved stay shown until a read that started after the write no longer has them (#306).
+import { mergeAnswers } from "./board.mjs";
+const saved1 = (at) => new Map([["answers/acme~app~7", { doc: { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" }, at }]]);
+const otherRead = new Map([["answers/acme~app~8", { text: "skip it", answeredAt: "2026-11-23T11:00:00.000Z", by: "u_2" }]]);
+
+test("mergeAnswers: a read that started after the write and no longer has the answer drops it (the shift took it)", () => {
+  const { shown, keptSaved } = mergeAnswers(saved1(1000), otherRead, 2000);
+  assert.deepEqual([...shown.keys()], ["answers/acme~app~8"]);
+  assert.equal(keptSaved.size, 0);
+});
+
+test("mergeAnswers: a read that started before the write (or at the same moment) keeps it", () => {
+  for (const startedAt of [500, 1000]) {
+    const { shown, keptSaved } = mergeAnswers(saved1(1000), otherRead, startedAt);
+    assert.deepEqual(shown.get("answers/acme~app~7"), { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" });
+    assert.ok(shown.has("answers/acme~app~8"));
+    assert.equal(keptSaved.size, 1);
+  }
+});
+
+test("mergeAnswers: a failed read keeps what this tab saved and shows only that", () => {
+  const { shown, keptSaved } = mergeAnswers(saved1(1000), null, 2000);
+  assert.deepEqual([...shown.keys()], ["answers/acme~app~7"]);
+  assert.equal(keptSaved.size, 1);
+});
+
+test("mergeAnswers: a later read that still has it keeps it shown", () => {
+  const read = new Map([...otherRead, ["answers/acme~app~7", { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" }]]);
+  const { shown, keptSaved } = mergeAnswers(saved1(1000), read, 2000);
+  assert.deepEqual([...shown.keys()].sort(), ["answers/acme~app~7", "answers/acme~app~8"]);
+  assert.equal(keptSaved.size, 1);
+  assert.deepEqual(mergeAnswers(new Map(), read, 2000).shown, read, "nothing saved: the read as it is");
+});
