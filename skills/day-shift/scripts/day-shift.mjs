@@ -525,28 +525,28 @@ export function exclusion(specs, side, { since } = {}) {
   const mac = [];
   const records = [];
   const dispatchedToday = [];
-  let byOther = false;
+  const blockers = [];
+  // The always-on shift's builds block both: it builds on the same account.
+  const blocks = (shift) => shift === other || shift === "shift";
   for (const spec of specs) {
-    const last = latestDispatch(spec);
     const labels = labelsOf(spec);
-    // The always-on shift's builds block both: it builds on the same account.
-    const blocks = (shift) => {
-      if (shift === other) byOther = true;
-      return shift === other || shift === "shift";
-    };
-    if (labels.includes("spec:building") && blocks(last?.shift)) building.push(spec.number);
-    else if (labels.includes("spec:ready") && blocks(queuedOnMac(spec)?.shift)) {
+    const last = labels.includes("spec:building") ? latestDispatch(spec) : null;
+    const queued = labels.includes("spec:ready") ? queuedOnMac(spec) : null;
+    if (blocks(last?.shift)) {
       building.push(spec.number);
+      blockers.push(last.shift);
+    } else if (blocks(queued?.shift)) {
+      building.push(spec.number);
+      blockers.push(queued.shift);
       mac.push(spec.number);
-      const id = queuedOnMac(spec).record;
-      if (id && !records.includes(id)) records.push(id);
+      if (queued.record && !records.includes(queued.record)) records.push(queued.record);
     }
     if (side === "day" && since && dispatches(spec).some((d) => d.shift === "night" && Date.parse(d.created_at) >= Date.parse(since))) {
       dispatchedToday.push(spec.number);
     }
   }
   if (building.length) {
-    return { blocked: true, reason: byOther ? `${other} shift is building` : "the shift is building", specs: building, mac, records };
+    return { blocked: true, reason: blockers.includes(other) ? `${other} shift is building` : "the shift is building", specs: building, mac, records };
   }
   if (dispatchedToday.length) {
     return { blocked: true, reason: "tonight's evening run has dispatched", specs: dispatchedToday, mac: [], records: [] };

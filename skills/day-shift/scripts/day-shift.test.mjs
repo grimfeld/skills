@@ -281,6 +281,14 @@ test("exclusion: a build the always-on shift dispatched (\"shift\":\"shift\") bl
   assert.deepEqual(dayBuilds(building, "2026-11-23"), []);
 });
 
+test("exclusion: with the shift's and the other shift's builds, the reason names the other shift, in either order", () => {
+  const shift = spec(46, ["spec:building"], "", [dispatch("shift", "2026-11-23T22:00:00Z")]);
+  const day = spec(47, ["spec:building"], "", [dispatch("day", "2026-11-23T12:00:00Z")]);
+  for (const specs of [[shift, day], [day, shift]]) {
+    assert.deepEqual(exclusion(specs, "night"), { blocked: true, reason: "day shift is building", specs: specs.map((x) => x.number), mac: [], records: [] });
+  }
+});
+
 test("exclusion: the latest dispatch decides", () => {
   const specs = [spec(43, ["spec:building"], "", [dispatch("night", "2026-11-22T22:00:00Z"), dispatch("day", "2026-11-23T09:00:00Z")])];
   assert.equal(exclusion(specs, "night").blocked, true);
