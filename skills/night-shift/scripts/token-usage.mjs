@@ -33,10 +33,11 @@
 //     clone's own; --from reads <dir>/<n>.json instead, an array of comments
 //     with id, created_at, author_association and body, as GitHub returns them).
 //     Only comments by an OWNER, MEMBER or COLLABORATOR count. The session is the
-//     newest `dispatched` night-shift comment's; tokens (and session_shared) come
+//     newest `dispatched` night-shift comment's ("mac:<record id>" for a Mac one); tokens (and session_shared) come
 //     from the newest night-shift comment after it whose JSON has "tokens",
 //     passed through as written; none gives null. A spec whose newest night-shift
-//     comment since dispatched isn't ready, stuck or environment also gets
+//     comment since dispatched isn't a report (ready, stuck, environment or no-feedback,
+//     day-shift.mjs's REPORT_STATUSES) also gets
 //     "status": "building": no report yet. Comments can't tell a running
 //     session from one that crashed or stopped; the morning step decides that.
 //
@@ -54,6 +55,7 @@ import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { REPORT_STATUSES } from "../../day-shift/scripts/day-shift.mjs";
 
 const FIELDS = ["in", "out", "cache_read", "cache_write_5m", "cache_write_1h"];
 
@@ -310,8 +312,13 @@ function nightShiftNotes(n, opts) {
     .sort((a, b) => String(a.c.created_at).localeCompare(String(b.c.created_at)) || (a.c.id ?? 0) - (b.c.id ?? 0));
 }
 
-// The statuses that end a build: anything else after a dispatch is still building.
-const REPORTS = new Set(["ready", "stuck", "environment"]);
+// The statuses that end a build, one list with day-shift's: anything else after a dispatch is still building.
+const REPORTS = new Set(REPORT_STATUSES);
+
+// A cloud dispatch names its session; a Mac one ("host":"mac") names the runner's
+// record instead, one record per headless session, so it stands in as "mac:<id>".
+const dispatchSession = (json) =>
+  json.session ?? (typeof json.record?.id === "string" ? `mac:${json.record.id}` : null);
 
 // One row per spec for price, from its night-shift comments after its newest
 // `dispatched` one (all of them when it has none).
@@ -322,7 +329,7 @@ function rows(opts) {
     const notes = nightShiftNotes(n, opts);
     const lastDispatch = notes.findLastIndex((x) => x.json.status === "dispatched");
     const tonight = notes.slice(lastDispatch + 1); // all of them when there is no dispatched (-1)
-    const row = { spec: Number(n), session: lastDispatch >= 0 ? (notes[lastDispatch].json.session ?? null) : null, tokens: null };
+    const row = { spec: Number(n), session: lastDispatch >= 0 ? dispatchSession(notes[lastDispatch].json) : null, tokens: null };
     const counted = tonight.findLast((x) => Object.hasOwn(x.json, "tokens"));
     // tokens pass through as the builder wrote them, null and {} included.
     if (counted) {

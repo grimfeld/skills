@@ -240,3 +240,23 @@ test("rows reads an environment failure as a report, not as building", () => {
 test("rows fails clearly without specs", () => {
   assert.throws(() => execFileSync("node", [script, "rows"], { stdio: "pipe" }), /rows needs --specs/);
 });
+
+test("rows takes a Mac dispatch's session from its record, so a Mac chain prices as one session", () => {
+  const dir = mkdtempSync(join(tmpdir(), "token-usage-rows-"));
+  const rec = { id: "20261208T230102Z-0-670-671", log: "~/.ship/builds/o-r/20261208T230102Z-0-670-671.log" };
+  writeFileSync(join(dir, "670.json"), JSON.stringify([c(60, "24T20:00:00", ns({ status: "dispatched", shift: "night", host: "mac", record: rec }))]));
+  writeFileSync(join(dir, "671.json"), JSON.stringify([c(61, "24T20:00:00", ns({ status: "dispatched", shift: "night", host: "mac", record: rec }))]));
+  assert.deepEqual(run(["rows", "--specs", "670,671", "--from", dir]), [
+    { spec: 670, session: `mac:${rec.id}`, tokens: null, status: "building" },
+    { spec: 671, session: `mac:${rec.id}`, tokens: null, status: "building" },
+  ]);
+});
+
+test("rows reads an adjust that found no feedback as a report, as day-shift does", () => {
+  const dir = mkdtempSync(join(tmpdir(), "token-usage-rows-"));
+  writeFileSync(join(dir, "680.json"), JSON.stringify([
+    c(70, "24T20:00:00", ns({ status: "dispatched", shift: "day", host: "mac", record: { id: "20261208T230102Z-0-680", log: "~/x.log" } })),
+    c(71, "24T20:04:00", ns({ status: "no-feedback", pr: 412 })),
+  ]));
+  assert.deepEqual(run(["rows", "--specs", "680", "--from", dir]), [{ spec: 680, session: "mac:20261208T230102Z-0-680", tokens: null }]);
+});

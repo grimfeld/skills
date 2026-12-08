@@ -1,12 +1,12 @@
 // node --test skills/day-shift/scripts/day-shift.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, dayBuilds, readDeclined, addDeclined, localDate, localMorning, DEFAULTS } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, dayBuilds, readDeclined, addDeclined, localDate, localMorning, DEFAULTS, macBuildStates, logTail } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -256,13 +256,13 @@ const since = "2026-11-24T06:00:00Z";
 
 test("exclusion: a day build blocks the night", () => {
   const specs = [spec(40, ["spec:building"], "", [dispatch("day", "2026-11-24T10:00:00Z")])];
-  assert.deepEqual(exclusion(specs, "night"), { blocked: true, reason: "day shift is building", specs: [40] });
+  assert.deepEqual(exclusion(specs, "night"), { blocked: true, reason: "day shift is building", specs: [40], mac: [], records: [] });
   assert.equal(exclusion(specs, "day", { since }).blocked, false);
 });
 
 test("exclusion: a night build blocks the day", () => {
   const specs = [spec(41, ["spec:building"], "", [dispatch("night", "2026-11-23T22:00:00Z")])];
-  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "night shift is building", specs: [41] });
+  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "night shift is building", specs: [41], mac: [], records: [] });
   assert.equal(exclusion(specs, "night").blocked, false);
 });
 
@@ -289,7 +289,7 @@ test("exclusion: a stale spec:stuck spec blocks neither shift", () => {
 
 test("exclusion: tonight's evening run having dispatched blocks the day, even once its builds are done", () => {
   const specs = [spec(46, ["spec:in-review"], "", [dispatch("night", "2026-11-24T19:30:00Z")])];
-  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "tonight's evening run has dispatched", specs: [46] });
+  assert.deepEqual(exclusion(specs, "day", { since }), { blocked: true, reason: "tonight's evening run has dispatched", specs: [46], mac: [], records: [] });
   const yesterday = [spec(47, ["spec:in-review"], "", [dispatch("night", "2026-11-23T22:00:00Z")])];
   assert.equal(exclusion(yesterday, "day", { since }).blocked, false);
 });
@@ -357,4 +357,265 @@ test("declined: an unreadable file reads as empty", () => {
   const file = join(mkdtempSync(join(tmpdir(), "day-shift-")), "declined.json");
   writeFileSync(file, "not json");
   assert.deepEqual(readDeclined(file, "2026-11-24"), []);
+});
+
+// --- Mac dispatches (#337): queued on the owner's Mac until the runner starts them
+
+const macDispatch = (shift, created_at, id = "20261208T230102Z-0-50") => ({
+  body: `<!-- night-shift ${JSON.stringify({ status: "dispatched", shift, host: "mac", record: { id, log: `~/.ship/builds/o-r/${id}.log` } })} -->\nnight-shift: queued on the Mac.`,
+  created_at,
+  author_association: "OWNER",
+});
+
+test("classify: a Mac dispatch stays dispatched, whatever its age, until a status follows it", () => {
+  const now = "2026-12-09T12:00:00Z";
+  const queued = spec(50, ["spec:ready"], sliced("~100 lines, 1 behaviour"), [macDispatch("day", "2026-12-09T08:00:00Z")]);
+  assert.deepEqual(classify([queued], DEFAULTS, { now }).dispatched.map((r) => r.number), [50]);
+  const reported = spec(51, ["spec:ready"], sliced("~100 lines, 1 behaviour"), [
+    macDispatch("day", "2026-12-09T08:00:00Z"),
+    { body: '<!-- night-shift {"status":"environment","host":"mac","pr":null,"reason":"x","output":"y","decisions":0,"rounds":0} -->\nx', created_at: "2026-12-09T08:05:00Z", author_association: "OWNER" },
+  ]);
+  assert.deepEqual(classify([reported], DEFAULTS, { now }).small.map((r) => r.number), [51]);
+});
+
+test("dayBuilds: a new session adopts a Mac day build, still queued and spec:ready, by its host", () => {
+  const today = localDate(new Date("2026-12-09T12:00:00Z"));
+  const specs = [
+    spec(57, ["spec:ready"], "", [macDispatch("day", "2026-12-09T12:00:00Z")]),
+    spec(58, ["spec:building"], "", [dispatch("day", "2026-12-09T12:00:00Z")]),
+    spec(59, ["spec:ready"], "", [macDispatch("night", "2026-12-09T12:00:00Z")]),
+  ];
+  assert.deepEqual(dayBuilds(specs, today).map(({ number, host }) => ({ number, host })), [
+    { number: 57, host: "mac" },
+    { number: 58, host: "cloud" },
+  ]);
+});
+
+test("classify: a cloud dispatch over an hour old still stops counting", () => {
+  const now = "2026-12-09T12:00:00Z";
+  const old = spec(52, ["spec:ready"], sliced("~100 lines, 1 behaviour"), [dispatch("day", "2026-12-09T08:00:00Z")]);
+  assert.deepEqual(classify([old], DEFAULTS, { now }).small.map((r) => r.number), [52]);
+});
+
+test("exclusion: a night build still queued on the Mac blocks the day, and a day one the night", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const night = [spec(53, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z")])];
+  assert.deepEqual(exclusion(night, "day", { since }), { blocked: true, reason: "night shift is building", specs: [53], mac: [53], records: ["20261208T230102Z-0-50"] });
+  assert.equal(exclusion(night, "night").blocked, false);
+  const day = [spec(54, ["spec:ready"], "", [macDispatch("day", "2026-12-09T10:00:00Z")])];
+  assert.deepEqual(exclusion(day, "night"), { blocked: true, reason: "day shift is building", specs: [54], mac: [54], records: ["20261208T230102Z-0-50"] });
+});
+
+test("exclusion: a Mac build that reported, or a stuck one, blocks nothing", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const reported = [spec(55, ["spec:in-review"], "", [macDispatch("night", "2026-12-08T22:00:00Z"), status("2026-12-09T02:00:00Z")])];
+  assert.equal(exclusion(reported, "day", { since }).blocked, false);
+  const stuck = [spec(56, ["spec:stuck"], "", [macDispatch("night", "2026-12-08T22:00:00Z")])];
+  assert.equal(exclusion(stuck, "day", { since }).blocked, false);
+});
+
+test("exclusion: mac names the specs that block only as queued on the Mac, so a pass on the Mac can read their records", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const queued = spec(60, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z")]);
+  const building = spec(61, ["spec:building"], "", [macDispatch("night", "2026-12-08T22:00:00Z")]);
+  assert.deepEqual(exclusion([queued], "day", { since }).mac, [60]);
+  assert.deepEqual(exclusion([queued, building], "day", { since }), { blocked: true, reason: "night shift is building", specs: [60, 61], mac: [60], records: ["20261208T230102Z-0-50"] });
+  // Once its crash is labelled spec:stuck with a stuck comment, it blocks no more.
+  const stuck = spec(60, ["spec:stuck"], "", [...queued.comments, status("2026-12-09T08:00:00Z")]);
+  assert.deepEqual(exclusion([stuck], "day", { since }), { blocked: false, reason: "", specs: [], mac: [], records: [] });
+});
+
+// --- Mac build records
+
+const record = (over = {}) => ({
+  version: 1, id: "20261208T230102Z-0-303", repo: "o/r", shift: "night", host: "mac", mode: "build",
+  specs: [303], bugs: [], pr: null, seq: 0, state: "running",
+  queued_at: "2026-12-08T23:01:02Z", started_at: "2026-12-08T23:01:05Z", ended_at: null,
+  pid: 4242, runner_pid: 4200, session: "u", log: "/ship/builds/o-r/20261208T230102Z-0-303.log",
+  worktree: "/ship/worktrees/o-r/x", exit_code: null, signal: null, error: null, ...over,
+});
+const report = (st, created_at, author_association = "OWNER") => ({
+  body: `<!-- night-shift {"status":"${st}","host":"mac","pr":9} -->\nnight-shift: ${st}`, created_at, author_association,
+});
+const issue = (number, comments = []) => ({ number, comments });
+const only = (out) => { assert.equal(out.length, 1); return out[0]; };
+
+test("mac builds: a live pid with no report is running", () => {
+  const b = only(macBuildStates([record()], [issue(303)], [4242]));
+  assert.equal(b.state, "running");
+  assert.deepEqual(b.targets, [{ number: 303, state: "running", status: null }]);
+});
+
+test("mac builds: a ready, stuck or environment comment after the start is reported, live pid or not", () => {
+  for (const st of ["ready", "stuck", "environment"]) {
+    for (const live of [[], [4242]]) {
+      const b = only(macBuildStates([record()], [issue(303, [report(st, "2026-12-09T01:00:00Z")])], live));
+      assert.equal(b.state, "reported", `${st} ${live}`);
+      assert.deepEqual(b.targets, [{ number: 303, state: "reported", status: st }]);
+    }
+  }
+});
+
+test("mac builds: pid gone with no report is crashed, with its log", () => {
+  const b = only(macBuildStates([record()], [issue(303)], []));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.log, "/ship/builds/o-r/20261208T230102Z-0-303.log");
+  assert.deepEqual(b.targets, [{ number: 303, state: "crashed", status: null }]);
+});
+
+test("mac builds: a report from before the build started doesn't count", () => {
+  const b = only(macBuildStates([record()], [issue(303, [report("ready", "2026-12-07T12:00:00Z")])], []));
+  assert.equal(b.state, "crashed");
+});
+
+test("mac builds: comments by people without write access are ignored", () => {
+  for (const who of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", null]) {
+    const b = only(macBuildStates([record()], [issue(303, [report("ready", "2026-12-09T01:00:00Z", who)])], []));
+    assert.equal(b.state, "crashed", String(who));
+  }
+});
+
+test("mac builds: dispatched and not-started comments are not reports", () => {
+  const comments = [report("dispatched", "2026-12-09T01:00:00Z"), report("not-started", "2026-12-09T01:01:00Z")];
+  assert.equal(only(macBuildStates([record()], [issue(303, comments)], [])).state, "crashed");
+});
+
+test("mac builds: an ended record is gone even if its pid was reused", () => {
+  const b = only(macBuildStates([record({ state: "ended", exit_code: 1, ended_at: "2026-12-09T02:00:00Z" })], [issue(303)], [4242]));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.exit_code, 1);
+});
+
+test("mac builds: a chain is reported only once every spec has reported", () => {
+  const r = record({ specs: [303, 305] });
+  const issues = [issue(303, [report("ready", "2026-12-09T01:00:00Z")]), issue(305)];
+  const crashed = only(macBuildStates([r], issues, []));
+  assert.equal(crashed.state, "crashed");
+  assert.deepEqual(crashed.targets.map((t) => t.state), ["reported", "crashed"]);
+  assert.equal(only(macBuildStates([r], issues, [4242])).state, "running");
+  issues[1].comments.push(report("stuck", "2026-12-09T03:00:00Z"));
+  assert.equal(only(macBuildStates([r], issues, [])).state, "reported");
+});
+
+test("mac builds: bugs and an adjust's spec are reported on their own issues; no-feedback reports an adjust", () => {
+  const bugs = record({ specs: [], bugs: [{ number: 20, base: null }] });
+  assert.equal(only(macBuildStates([bugs], [issue(20, [report("ready", "2026-12-09T01:00:00Z")])], [])).state, "reported");
+  const adjust = record({ mode: "adjust", specs: [307], pr: 412 });
+  const b = only(macBuildStates([adjust], [issue(307, [report("no-feedback", "2026-12-09T01:00:00Z")])], []));
+  assert.equal(b.state, "reported");
+  assert.equal(b.pr, 412);
+});
+
+test("mac builds: a queued record waits while the runner lives, and is crashed (never started) without one", () => {
+  const q = record({ state: "queued", started_at: null, pid: null, runner_pid: null });
+  assert.equal(only(macBuildStates([q], [issue(303)], [4200], { runner: 4200 })).state, "queued");
+  const gone = only(macBuildStates([q], [issue(303)], [], { runner: 4200 }));
+  assert.equal(gone.state, "crashed");
+  assert.equal(gone.started, false);
+});
+
+test("mac builds: a record marked running before its claude started runs while its runner does", () => {
+  const r = record({ pid: null });
+  assert.equal(only(macBuildStates([r], [issue(303)], [4200])).state, "running");
+  assert.equal(only(macBuildStates([r], [issue(303)], [])).state, "crashed");
+});
+
+test("mac builds: a queued record a later runner ended unbuilt is crashed, never started", () => {
+  const r = record({ state: "ended", started_at: null, pid: null, runner_pid: null, ended_at: "2026-12-10T20:00:00Z", error: "runner gone before start" });
+  const b = only(macBuildStates([r], [issue(303)], [4242, 4200], { runner: 4200 }));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.started, false);
+  assert.equal(b.error, "runner gone before start");
+});
+
+test("mac builds: a held record (queued, never launched) is crashed, never started, once the launch grace is over", () => {
+  const held = record({ state: "held", started_at: null, pid: null, runner_pid: null });
+  const b = only(macBuildStates([held], [issue(303)], [4200], { runner: 4200, now: "2026-12-08T23:11:03Z" }));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.started, false);
+  assert.deepEqual(b.targets, [{ number: 303, state: "crashed", status: null }]);
+});
+
+test("mac builds: a held record reads as queued for 10 minutes after queued_at, between start --no-run and launch (F23)", () => {
+  const held = record({ state: "held", started_at: null, pid: null, runner_pid: null });
+  for (const now of ["2026-12-08T23:01:02Z", "2026-12-08T23:05:00Z", "2026-12-08T23:11:01Z"]) {
+    const b = only(macBuildStates([held], [issue(303)], [], { now }));
+    assert.equal(b.state, "queued", now);
+    assert.deepEqual(b.targets, [{ number: 303, state: "queued", status: null }]);
+  }
+  assert.equal(only(macBuildStates([held], [issue(303)], [], { now: "2026-12-08T23:11:03Z" })).state, "crashed");
+});
+
+test("mac builds: comments as the morning reads them (body, created_at, author_association) keep their reports", () => {
+  const morning = (c) => ({ body: c.body, created_at: c.created_at, author_association: c.author_association });
+  const b = only(macBuildStates([record()], [issue(303, [morning(report("ready", "2026-12-09T01:00:00Z"))])], []));
+  assert.equal(b.state, "reported");
+  // The morning's projected read keeps author_association: without it, every report would be dropped.
+  const skill = readFileSync(join(dirname(script), "../../night-shift/SKILL.md"), "utf8");
+  const read = skill.match(/issues\/<n>\/comments --jq '[^']*'/g) ?? [];
+  assert.ok(read.length > 0, "the morning's comment read");
+  for (const jq of read) assert.match(jq, /\{body, created_at, author_association\}/);
+});
+
+test("mac builds: --since drops older records; a missing issue reads as no report", () => {
+  const old = record({ id: "old", queued_at: "2026-12-01T23:00:00Z" });
+  const out = macBuildStates([old, record()], [], [], { since: "2026-12-08T12:00:00Z" });
+  assert.deepEqual(out.map((b) => [b.id, b.state]), [["20261208T230102Z-0-303", "crashed"]]);
+});
+
+test("log tail: the last lines, scrubbed, each one line", () => {
+  const text = ["one", "", "token ghp_abcdefABCDEF0123456789", "x".repeat(300), "end --> here"].join("\n") + "\n";
+  assert.deepEqual(logTail(text, 3), ["token [redacted]", "x".repeat(200) + "…", "end - -> here"]);
+  assert.deepEqual(logTail("", 5), []);
+});
+
+test("mac-builds CLI: reads the repo's records from SHIP_HOME, adds a crashed build's log tail", () => {
+  const home = mkdtempSync(join(tmpdir(), "day-shift-mac-"));
+  const dir = join(home, "builds", "o-r");
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "a.log");
+  writeFileSync(log, "building\nError: out of disk Bearer abc123\n");
+  writeFileSync(join(dir, "a.json"), JSON.stringify(record({ id: "a", log, pid: 999999999, runner_pid: null, state: "ended", exit_code: 1 })));
+  const issues = JSON.stringify([issue(303)]);
+  const out = JSON.parse(execFileSync("node", [script, "mac-builds", "--repo", "o/r", "--lines", "5"], {
+    input: issues, encoding: "utf8", env: { ...process.env, SHIP_HOME: home },
+  }));
+  assert.equal(out.length, 1);
+  assert.equal(out[0].state, "crashed");
+  assert.deepEqual(out[0].tail, ["building", "Error: out of disk Bearer [redacted]"]);
+});
+
+test("day-shift step 1: a night Mac record queued seconds before its dispatch comment, never started, reads as crashed with the skill's arguments (F5)", () => {
+  const home = mkdtempSync(join(tmpdir(), "day-shift-unblock-"));
+  const dir = join(home, "builds", "o-r");
+  mkdirSync(dir, { recursive: true });
+  // start --no-run stamps the record, then the dispatch comment is posted; launch never ran.
+  const id = "20261130T230102Z-0-62";
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify(record({
+    id, specs: [62], state: "held", queued_at: "2026-11-30T23:01:02.400Z", started_at: null, pid: null, runner_pid: null, log: join(dir, `${id}.log`),
+  })));
+  const queued = spec(62, ["spec:ready"], "", [macDispatch("night", "2026-11-30T23:01:07Z", id)]);
+  const blocked = run(["exclusion", "--side", "day", "--since", "2026-12-09T06:00:00Z"], JSON.stringify([queued]));
+  assert.deepEqual(blocked, { blocked: true, reason: "night shift is building", specs: [62], mac: [62], records: [id] });
+  // The arguments day-shift's SKILL.md gives step 1's mac-builds.
+  const skill = readFileSync(join(dirname(script), "../SKILL.md"), "utf8");
+  assert.match(skill, /run `mac-builds --repo <owner\/name> --records <its `records`, comma-separated>`/);
+  const out = JSON.parse(execFileSync("node", [script, "mac-builds", "--repo", "o/r", "--records", blocked.records.join(",")], {
+    input: JSON.stringify([issue(62, queued.comments)]), encoding: "utf8", env: { ...process.env, SHIP_HOME: home },
+  }));
+  assert.deepEqual(out.map((b) => [b.id, b.state]), [[id, "crashed"]]);
+});
+
+test("mac builds: --records keeps only the named records, however old", () => {
+  const old = record({ id: "old", queued_at: "2026-12-01T23:00:00Z" });
+  const out = macBuildStates([old, record()], [], [], { ids: ["old"], since: "2026-12-08T12:00:00Z" });
+  assert.deepEqual(out.map((b) => b.id), ["old"]);
+});
+
+test("exclusion: records lists the blocking Mac dispatches' record ids", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const a = spec(63, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z", "rec-a")]);
+  const b = spec(64, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z", "rec-a")]);
+  const c = spec(65, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:30:00Z", "rec-c")]);
+  assert.deepEqual(exclusion([a, b, c], "day", { since }).records, ["rec-a", "rec-c"]);
 });
