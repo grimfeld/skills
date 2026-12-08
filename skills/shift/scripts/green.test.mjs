@@ -1,7 +1,8 @@
 // node --test skills/shift/scripts/green.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -192,6 +193,25 @@ test("cli: green-start makes the PR's worktree, starts the job there and records
   // the detached job ran in the worktree with the job's arguments
   for (let i = 0; i < 50 && !existsSync(join(bin, "args")); i++) spawnSync("sleep", ["0.1"]);
   assert.equal(readFileSync(join(bin, "args"), "utf8").split("\n")[1], "/ship:shift green acme/app#7");
+  // The branch is fetched into a private ref of ship's clone, never FETCH_HEAD, which a Mac build's
+  // fetch in the same clone could overwrite.
+  const clone = shipDirs("acme/app", env).clone;
+  assert.equal(g(["rev-parse", "refs/ship/green/7"], clone), sha);
+  assert.equal(existsSync(join(clone, ".git", "FETCH_HEAD")), false);
+  // A reused worktree is forced back to the head and cleaned, and ship's git runs no hook planted
+  // in the clone.
+  writeFileSync(join(clone, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${bin}/hooked"\n`, { mode: 0o755 });
+  writeFileSync(join(started.path, "b.txt"), "changed");
+  writeFileSync(join(started.path, "planted.txt"), "x");
+  mkdirSync(join(started.path, "build"));
+  writeFileSync(join(started.path, "build", "out"), "x");
+  const again = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", sha], { encoding: "utf8", env: full });
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).started, true);
+  assert.equal(readFileSync(join(started.path, "b.txt"), "utf8"), "b");
+  assert.equal(existsSync(join(started.path, "planted.txt")), false);
+  assert.equal(existsSync(join(started.path, "build")), false);
+  assert.equal(existsSync(join(bin, "hooked")), false);
   const moved = spawnSync("node", [script, "green-start", "--repo", "acme/app", "--pr", "7", "--branch", "spec/7-thing", "--head", SHA("e")], { encoding: "utf8", env: full });
   assert.equal(moved.status, 0, moved.stderr);
   assert.deepEqual(JSON.parse(moved.stdout).started, false);
