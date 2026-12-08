@@ -277,6 +277,15 @@ test("recover: a build waiting on a dependency is re-dispatched once the depende
   assert.equal(choose(b, pending, { deps: { 5: { state: "closed", state_reason: "completed" } } }).action, "wait");
 });
 
+test("recover: the plan reads each dependency once, in one pass, and only those it waits on", () => {
+  const dep = (n) => issue(n, ["spec:stuck"], [cloudDispatch(120), stuck(30, "depends on #5, which isn't built", null)]);
+  const input = { repos: [{ repo: "acme/app", issues: [], stuck: [dep(7), dep(8)], prs: [] }] };
+  const reads = [];
+  const p = recoveryPlan(input, { now: NOW, free: 1, readDep: (repo, n) => { reads.push(`${repo}#${n}`); return { state: "closed", state_reason: "completed", labels: [] }; } });
+  assert.deepEqual(reads, ["acme/app#5"]);
+  assert.deepEqual(p.recover.map((r) => [r.number, r.action]), [[7, "redispatch"], [8, "redispatch"]]);
+});
+
 test("recover: at most 2 recoveries per build; the third failure is given up and stays stuck", () => {
   const i = issue(7, ["spec:building"], [
     cloudDispatch(300), note({ recovery: "resume", cause: "crashed", attempt: 1 }, ago(250)), cloudDispatch(249),

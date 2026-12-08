@@ -230,9 +230,10 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
 // Every repo's recoveries, from Supervise's pass.json: classifies (supervise.mjs), then chooses per
 // build. A resume of a stuck build takes one of `free` slots, in issue order. ctx: now, lines
 // (shift.log), mac, sessions (as classifyBuilds), deps ({"<owner/repo>": {<n>: {state, …}}}),
-// free, limitReset. → {recover: [entries to carry out], waiting, owner, report}, each entry the
+// readDep (repo, n) → a dependency's state, called once per dependency a build waits on that deps
+// doesn't hold, free, limitReset. → {recover: [entries to carry out], waiting, owner, report}, each entry the
 // build's {repo, number, kind, host, session|record, pr, state} with chooseRecovery's fields.
-export function recoveryPlan(input, { now = new Date(), lines = [], mac = {}, sessions = {}, deps = {}, free = 0, limitReset = null } = {}) {
+export function recoveryPlan(input, { now = new Date(), lines = [], mac = {}, sessions = {}, deps = {}, readDep = null, free = 0, limitReset = null } = {}) {
   const builds = classifyBuilds(input, { now, lines, mac, sessions });
   const issues = new Map();
   for (const r of input?.repos ?? []) {
@@ -241,9 +242,18 @@ export function recoveryPlan(input, { now = new Date(), lines = [], mac = {}, se
   }
   const plan = { recover: [], waiting: [], owner: [], report: [] };
   let slots = free;
+  const read = new Map();
   for (const b of builds) {
-    const repoDeps = Object.entries(deps ?? {}).find(([k]) => sameRepo(k, b.repo))?.[1] ?? {};
-    const c = chooseRecovery(b, { issue: issues.get(`${b.repo.toLowerCase()}#${b.number}`), deps: repoDeps, free: slots, limitReset, now });
+    let repoDeps = Object.entries(deps ?? {}).find(([k]) => sameRepo(k, b.repo))?.[1] ?? {};
+    const choose = () => chooseRecovery(b, { issue: issues.get(`${b.repo.toLowerCase()}#${b.number}`), deps: repoDeps, free: slots, limitReset, now });
+    let c = choose();
+    // Waiting on a dependency not read yet: read it (once per pass) and choose again.
+    if (c?.action === "wait" && Number.isInteger(c.on) && readDep && !Object.hasOwn(repoDeps, c.on)) {
+      const key = `${b.repo.toLowerCase()}#${c.on}`;
+      if (!read.has(key)) read.set(key, readDep(b.repo, c.on));
+      repoDeps = { ...repoDeps, [c.on]: read.get(key) };
+      c = choose();
+    }
     if (!c) continue;
     const { attempts, ...choice } = c;
     const entry = { repo: b.repo, number: b.number, kind: b.kind, host: b.host, ...(b.host === "mac" ? { record: b.record } : { session: b.session }), pr: b.pr, state: b.state, ...choice };
@@ -258,9 +268,6 @@ export function recoveryPlan(input, { now = new Date(), lines = [], mac = {}, se
   }
   return plan;
 }
-
-// The stuck builds' dependencies to read: [{repo, number}] from the plan's waiting entries with `on`.
-const dependencyReads = (input, opts) => recoveryPlan(input, opts).waiting.filter((w) => Number.isInteger(w.on)).map((w) => ({ repo: w.repo, number: w.on }));
 
 // --- what a recovery leaves behind
 
@@ -384,9 +391,7 @@ export function main(argv, { slots = () => ({ free: 0, limitReset: null }), hold
       const { free, limitReset } = slots({ repos }, lines, now);
       const mac = gatherPassMac(input, lines, now);
       const opts = { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {}, free, limitReset };
-      const deps = {};
-      for (const d of dependencyReads(input, opts)) (deps[d.repo] ??= {})[d.number] = readDependency(d.repo, d.number);
-      return print(hold({ now: now.toISOString(), free, limitReset, ...recoveryPlan(input, { ...opts, deps }) }));
+      return print(hold({ now: now.toISOString(), free, limitReset, ...recoveryPlan(input, { ...opts, readDep: readDependency }) }));
     }
     case "recovered": {
       const done = stdinJson();
