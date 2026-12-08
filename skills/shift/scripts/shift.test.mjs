@@ -7,7 +7,7 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, parseConfig as parse, lastDispatchedRepo, cloudPrompt, startedSession, passTools } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -660,7 +660,7 @@ test("queue: only spec:ready issues are dispatched; a bug is a bug, a bug:specce
 
 const logLine = (event) => JSON.stringify(event);
 const PLAN_NOW = new Date("2026-12-08T23:00:00Z");
-const planOf = (repos, lines, now = PLAN_NOW) => passPlan({ repos }, { config: { ...parse(""), caps: { day: 4, night: 4 } }, lines, now });
+const planOf = (repos, lines, now = PLAN_NOW) => passPlan({ repos }, { config: { ...parseConfig(""), caps: { day: 4, night: 4 } }, lines, now });
 
 test("plan: a start logged after the spec's latest status, with no dispatched comment yet, is in flight and its comment is due", () => {
   const lines = [

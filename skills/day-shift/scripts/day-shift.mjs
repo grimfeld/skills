@@ -265,9 +265,13 @@ export function inFlightDispatch(issue) {
   return { shift: all[i].shift, host: all[i].host, record: all[i].record, created_at: all[i].created_at, queued: all[i].host === "mac" && i === all.length - 1 };
 }
 
-// The statuses that end a dispatch for /ship:shift: a build's report (REPORT_STATUSES: ready,
-// stuck, environment, no-feedback) or night-shift's not-started. Any other status leaves it running.
-export const SHIFT_ENDING_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback", "not-started"]);
+// The statuses that end a build's work on an issue (no-feedback: an adjust that found none).
+// night-shift's token-usage.mjs reads the same list.
+export const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
+
+// The statuses that end a dispatch for /ship:shift: a build's report (REPORT_STATUSES) or
+// night-shift's not-started. Any other status leaves it running.
+export const SHIFT_ENDING_STATUSES = Object.freeze([...REPORT_STATUSES, "not-started"]);
 
 // The shift's in-flight rule: the latest dispatch, until one of SHIFT_ENDING_STATUSES follows it.
 // It differs from inFlightDispatch, which day-shift reads with labels and the dispatch's age and
@@ -386,9 +390,6 @@ export function stuckComment(issue) {
 
 // --- Mac builds
 
-// The statuses that end a build's work on an issue (no-feedback: an adjust that found none).
-// night-shift's token-usage.mjs reads the same list.
-export const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
 const REPORTS = new Set(REPORT_STATUSES);
 
 // How long a record may wait between start --no-run (or a runner's lock) and launch before
