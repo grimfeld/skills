@@ -16,8 +16,10 @@
 //   classify [--shipping <file>] [--declined <file>] [--today YYYY-MM-DD] [--now <iso>] < specs.json
 //     Sorts spec:ready specs into small (to propose), tonight (left for tonight),
 //     dispatched (a dispatch comment under an hour old: its builder hasn't
-//     relabelled it yet) and declined (said no to today). A dispatch followed by an
-//     `environment` status has ended: that build stopped at its environment check.
+//     relabelled it yet; a Mac dispatch, "host":"mac", until any status follows it,
+//     however old: it waits in the Mac runner's queue) and declined (said no to
+//     today). A dispatch followed by an `environment` status has ended: that build
+//     stopped at its environment check.
 //
 //   exclusion --side day|night [--since <iso>] < specs.json
 //     Whether the other shift is building. Prints {blocked, reason, specs}.
@@ -26,7 +28,9 @@
 //     default: today's evening run has dispatched; a run that slipped past midnight
 //     belongs to last night). side night: blocked by a spec:building
 //     spec whose latest dispatch is a day one. A dispatch comment with no `shift`
-//     counts as night. A spec:stuck spec never blocks.
+//     counts as night. A spec:stuck spec never blocks. A spec:ready spec whose
+//     latest dispatch is the other shift's Mac dispatch, with no status after it,
+//     blocks too: it is still queued on the Mac runner.
 //
 //   declined list|add [<n>...] [--file <file>] [--today YYYY-MM-DD]
 //     The specs the user said no to today (default file .scratch/day-shift/declined.json,
@@ -183,7 +187,7 @@ function statuses(issue) {
     if (!m) continue;
     let json;
     try { json = JSON.parse(m[1]); } catch { continue; }
-    out.push({ status: json.status, shift: json.shift === "day" ? "day" : "night", created_at: c.created_at });
+    out.push({ status: json.status, shift: json.shift === "day" ? "day" : "night", host: json.host === "mac" ? "mac" : "cloud", created_at: c.created_at });
   }
   return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
@@ -199,7 +203,16 @@ export function inFlightDispatch(issue) {
   const all = statuses(issue);
   const i = all.findLastIndex((s) => s.status === "dispatched");
   if (i < 0 || all.slice(i + 1).some((s) => s.status === "environment")) return null;
-  return { shift: all[i].shift, created_at: all[i].created_at };
+  return { shift: all[i].shift, host: all[i].host, created_at: all[i].created_at };
+}
+
+// A Mac dispatch with no status after it: the Mac runner queues builds and starts
+// them as slots free up, so the spec can sit spec:ready for hours before its
+// build relabels it. It is in flight until a status (or #339's crash) follows.
+export function queuedOnMac(issue) {
+  const all = statuses(issue);
+  const i = all.findLastIndex((s) => s.status === "dispatched");
+  return i >= 0 && all[i].host === "mac" && i === all.length - 1 ? { shift: all[i].shift, created_at: all[i].created_at } : null;
 }
 const labelsOf = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
 
@@ -209,7 +222,7 @@ export function classify(specs, thresholds = DEFAULTS, { declined = [], now = ne
     if (!labelsOf(spec).includes("spec:ready")) continue;
     const row = { number: spec.number, title: spec.title ?? "" };
     const last = inFlightDispatch(spec);
-    if (last && Date.parse(now) - Date.parse(last.created_at) < PENDING_DISPATCH_MS) {
+    if (last && (queuedOnMac(spec) || Date.parse(now) - Date.parse(last.created_at) < PENDING_DISPATCH_MS)) {
       out.dispatched.push(row);
       continue;
     }
@@ -244,7 +257,9 @@ export function exclusion(specs, side, { since } = {}) {
   const dispatchedToday = [];
   for (const spec of specs) {
     const last = latestDispatch(spec);
-    if (labelsOf(spec).includes("spec:building") && last?.shift === other) building.push(spec.number);
+    const labels = labelsOf(spec);
+    if (labels.includes("spec:building") && last?.shift === other) building.push(spec.number);
+    else if (labels.includes("spec:ready") && queuedOnMac(spec)?.shift === other) building.push(spec.number);
     if (side === "day" && since && dispatches(spec).some((d) => d.shift === "night" && Date.parse(d.created_at) >= Date.parse(since))) {
       dispatchedToday.push(spec.number);
     }

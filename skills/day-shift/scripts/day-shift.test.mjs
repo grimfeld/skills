@@ -341,3 +341,45 @@ test("declined: an unreadable file reads as empty", () => {
   writeFileSync(file, "not json");
   assert.deepEqual(readDeclined(file, "2026-11-24"), []);
 });
+
+// --- Mac dispatches (#337): queued on the owner's Mac until the runner starts them
+
+const macDispatch = (shift, created_at, id = "20261208T230102Z-0-50") => ({
+  body: `<!-- night-shift ${JSON.stringify({ status: "dispatched", shift, host: "mac", record: { id, log: `~/.ship/builds/o-r/${id}.log` } })} -->\nnight-shift: queued on the Mac.`,
+  created_at,
+  author_association: "OWNER",
+});
+
+test("classify: a Mac dispatch stays dispatched, whatever its age, until a status follows it", () => {
+  const now = "2026-12-09T12:00:00Z";
+  const queued = spec(50, ["spec:ready"], sliced("~100 lines, 1 behaviour"), [macDispatch("day", "2026-12-09T08:00:00Z")]);
+  assert.deepEqual(classify([queued], DEFAULTS, { now }).dispatched.map((r) => r.number), [50]);
+  const reported = spec(51, ["spec:ready"], sliced("~100 lines, 1 behaviour"), [
+    macDispatch("day", "2026-12-09T08:00:00Z"),
+    { body: '<!-- night-shift {"status":"environment","host":"mac","pr":null,"reason":"x","output":"y","decisions":0,"rounds":0} -->\nx', created_at: "2026-12-09T08:05:00Z", author_association: "OWNER" },
+  ]);
+  assert.deepEqual(classify([reported], DEFAULTS, { now }).small.map((r) => r.number), [51]);
+});
+
+test("classify: a cloud dispatch over an hour old still stops counting", () => {
+  const now = "2026-12-09T12:00:00Z";
+  const old = spec(52, ["spec:ready"], sliced("~100 lines, 1 behaviour"), [dispatch("day", "2026-12-09T08:00:00Z")]);
+  assert.deepEqual(classify([old], DEFAULTS, { now }).small.map((r) => r.number), [52]);
+});
+
+test("exclusion: a night build still queued on the Mac blocks the day, and a day one the night", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const night = [spec(53, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z")])];
+  assert.deepEqual(exclusion(night, "day", { since }), { blocked: true, reason: "night shift is building", specs: [53] });
+  assert.equal(exclusion(night, "night").blocked, false);
+  const day = [spec(54, ["spec:ready"], "", [macDispatch("day", "2026-12-09T10:00:00Z")])];
+  assert.deepEqual(exclusion(day, "night"), { blocked: true, reason: "day shift is building", specs: [54] });
+});
+
+test("exclusion: a Mac build that reported, or a stuck one, blocks nothing", () => {
+  const since = "2026-12-09T06:00:00Z";
+  const reported = [spec(55, ["spec:in-review"], "", [macDispatch("night", "2026-12-08T22:00:00Z"), status("2026-12-09T02:00:00Z")])];
+  assert.equal(exclusion(reported, "day", { since }).blocked, false);
+  const stuck = [spec(56, ["spec:stuck"], "", [macDispatch("night", "2026-12-08T22:00:00Z")])];
+  assert.equal(exclusion(stuck, "day", { since }).blocked, false);
+});
