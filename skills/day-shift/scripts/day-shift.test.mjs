@@ -1,12 +1,12 @@
 // node --test skills/day-shift/scripts/day-shift.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS, macBuildStates, logTail } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -340,4 +340,127 @@ test("declined: an unreadable file reads as empty", () => {
   const file = join(mkdtempSync(join(tmpdir(), "day-shift-")), "declined.json");
   writeFileSync(file, "not json");
   assert.deepEqual(readDeclined(file, "2026-11-24"), []);
+});
+
+// --- Mac build records
+
+const record = (over = {}) => ({
+  version: 1, id: "20261208T230102Z-0-303", repo: "o/r", shift: "night", host: "mac", mode: "build",
+  specs: [303], bugs: [], pr: null, seq: 0, state: "running",
+  queued_at: "2026-12-08T23:01:02Z", started_at: "2026-12-08T23:01:05Z", ended_at: null,
+  pid: 4242, runner_pid: 4200, session: "u", log: "/ship/builds/o-r/20261208T230102Z-0-303.log",
+  worktree: "/ship/worktrees/o-r/x", exit_code: null, signal: null, error: null, ...over,
+});
+const report = (st, created_at, author_association = "OWNER") => ({
+  body: `<!-- night-shift {"status":"${st}","host":"mac","pr":9} -->\nnight-shift: ${st}`, created_at, author_association,
+});
+const issue = (number, comments = []) => ({ number, comments });
+const only = (out) => { assert.equal(out.length, 1); return out[0]; };
+
+test("mac builds: a live pid with no report is running", () => {
+  const b = only(macBuildStates([record()], [issue(303)], [4242]));
+  assert.equal(b.state, "running");
+  assert.deepEqual(b.targets, [{ number: 303, state: "running", status: null }]);
+});
+
+test("mac builds: a ready, stuck or environment comment after the start is reported, live pid or not", () => {
+  for (const st of ["ready", "stuck", "environment"]) {
+    for (const live of [[], [4242]]) {
+      const b = only(macBuildStates([record()], [issue(303, [report(st, "2026-12-09T01:00:00Z")])], live));
+      assert.equal(b.state, "reported", `${st} ${live}`);
+      assert.deepEqual(b.targets, [{ number: 303, state: "reported", status: st }]);
+    }
+  }
+});
+
+test("mac builds: pid gone with no report is crashed, with its log", () => {
+  const b = only(macBuildStates([record()], [issue(303)], []));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.log, "/ship/builds/o-r/20261208T230102Z-0-303.log");
+  assert.deepEqual(b.targets, [{ number: 303, state: "crashed", status: null }]);
+});
+
+test("mac builds: a report from before the build started doesn't count", () => {
+  const b = only(macBuildStates([record()], [issue(303, [report("ready", "2026-12-07T12:00:00Z")])], []));
+  assert.equal(b.state, "crashed");
+});
+
+test("mac builds: comments by people without write access are ignored", () => {
+  for (const who of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", null]) {
+    const b = only(macBuildStates([record()], [issue(303, [report("ready", "2026-12-09T01:00:00Z", who)])], []));
+    assert.equal(b.state, "crashed", String(who));
+  }
+});
+
+test("mac builds: dispatched and not-started comments are not reports", () => {
+  const comments = [report("dispatched", "2026-12-09T01:00:00Z"), report("not-started", "2026-12-09T01:01:00Z")];
+  assert.equal(only(macBuildStates([record()], [issue(303, comments)], [])).state, "crashed");
+});
+
+test("mac builds: an ended record is gone even if its pid was reused", () => {
+  const b = only(macBuildStates([record({ state: "ended", exit_code: 1, ended_at: "2026-12-09T02:00:00Z" })], [issue(303)], [4242]));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.exit_code, 1);
+});
+
+test("mac builds: a chain is reported only once every spec has reported", () => {
+  const r = record({ specs: [303, 305] });
+  const issues = [issue(303, [report("ready", "2026-12-09T01:00:00Z")]), issue(305)];
+  const crashed = only(macBuildStates([r], issues, []));
+  assert.equal(crashed.state, "crashed");
+  assert.deepEqual(crashed.targets.map((t) => t.state), ["reported", "crashed"]);
+  assert.equal(only(macBuildStates([r], issues, [4242])).state, "running");
+  issues[1].comments.push(report("stuck", "2026-12-09T03:00:00Z"));
+  assert.equal(only(macBuildStates([r], issues, [])).state, "reported");
+});
+
+test("mac builds: bugs and an adjust's spec are reported on their own issues; no-feedback reports an adjust", () => {
+  const bugs = record({ specs: [], bugs: [{ number: 20, base: null }] });
+  assert.equal(only(macBuildStates([bugs], [issue(20, [report("ready", "2026-12-09T01:00:00Z")])], [])).state, "reported");
+  const adjust = record({ mode: "adjust", specs: [307], pr: 412 });
+  const b = only(macBuildStates([adjust], [issue(307, [report("no-feedback", "2026-12-09T01:00:00Z")])], []));
+  assert.equal(b.state, "reported");
+  assert.equal(b.pr, 412);
+});
+
+test("mac builds: a queued record waits while the runner lives, and is crashed (never started) without one", () => {
+  const q = record({ state: "queued", started_at: null, pid: null, runner_pid: null });
+  assert.equal(only(macBuildStates([q], [issue(303)], [4200], { runner: 4200 })).state, "queued");
+  const gone = only(macBuildStates([q], [issue(303)], [], { runner: 4200 }));
+  assert.equal(gone.state, "crashed");
+  assert.equal(gone.started, false);
+});
+
+test("mac builds: a record marked running before its claude started runs while its runner does", () => {
+  const r = record({ pid: null });
+  assert.equal(only(macBuildStates([r], [issue(303)], [4200])).state, "running");
+  assert.equal(only(macBuildStates([r], [issue(303)], [])).state, "crashed");
+});
+
+test("mac builds: --since drops older records; a missing issue reads as no report", () => {
+  const old = record({ id: "old", queued_at: "2026-12-01T23:00:00Z" });
+  const out = macBuildStates([old, record()], [], [], { since: "2026-12-08T12:00:00Z" });
+  assert.deepEqual(out.map((b) => [b.id, b.state]), [["20261208T230102Z-0-303", "crashed"]]);
+});
+
+test("log tail: the last lines, scrubbed, each one line", () => {
+  const text = ["one", "", "token ghp_abcdefABCDEF0123456789", "x".repeat(300), "end --> here"].join("\n") + "\n";
+  assert.deepEqual(logTail(text, 3), ["token [redacted]", "x".repeat(200) + "…", "end - -> here"]);
+  assert.deepEqual(logTail("", 5), []);
+});
+
+test("mac-builds CLI: reads the repo's records from SHIP_HOME, adds a crashed build's log tail", () => {
+  const home = mkdtempSync(join(tmpdir(), "day-shift-mac-"));
+  const dir = join(home, "builds", "o-r");
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "a.log");
+  writeFileSync(log, "building\nError: out of disk Bearer abc123\n");
+  writeFileSync(join(dir, "a.json"), JSON.stringify(record({ id: "a", log, pid: 999999999, runner_pid: null, state: "ended", exit_code: 1 })));
+  const issues = JSON.stringify([issue(303)]);
+  const out = JSON.parse(execFileSync("node", [script, "mac-builds", "--repo", "o/r", "--lines", "5"], {
+    input: issues, encoding: "utf8", env: { ...process.env, SHIP_HOME: home },
+  }));
+  assert.equal(out.length, 1);
+  assert.equal(out[0].state, "crashed");
+  assert.deepEqual(out[0].tail, ["building", "Error: out of disk Bearer [redacted]"]);
 });
