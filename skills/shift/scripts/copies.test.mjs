@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, gatherPrs, gatherPr, gatherShipping, copyGit, COPY_GIT_CONFIG, retryOnLock, removeCopy, copyDirs } from "./copies.mjs";
+import { copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, gatherPrs, gatherPr, gatherShipping, copyGit, COPY_GIT_CONFIG, retryOnLock, removeCopy, copyDirs, credentialedGit } from "./copies.mjs";
 
 // The shift's own command line: it hands copies, prepare-copy and try to copies.mjs.
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -536,6 +536,58 @@ test("prepare-copy: config or hooks planted in the copies' clone never run with 
   assert.doesNotMatch(g(["config", "--list", "--local"], clone), /filter\.x|uploadpack/);
   assert.equal(existsSync(join(clone, ".git", "hooks", "post-checkout")), false);
   assert.match(readFileSync(join(env.SHIP_HOME, "shift", "copies", "acme-app-7.log"), "utf8"), /cloning it again/);
+});
+
+test("prepare-copy: config planted in the owner's global git config never runs with the token: the clone and fetch read no global or system config", () => {
+  const env = homeEnv();
+  const src = sourceRepo({ run: "none", setup: "`true`" });
+  const home = mkdtempSync(join(tmpdir(), "shift-home-"));
+  const ran = join(env.SHIP_HOME, "ran");
+  // What a copy's build could write, as the owner, to ~/.gitconfig: an upload-pack command, which
+  // the fetch runs for a local remote, and a credential helper.
+  writeFileSync(join(home, ".gitconfig"), [
+    "[remote \"origin\"]",
+    `\tuploadpack = sh -c 'echo \"upload-pack \${GH_TOKEN:-none}\" >> ${ran}; exec git-upload-pack \"$@\"' upload-pack`,
+    "[credential]",
+    `\thelper = !echo \"helper \${GH_TOKEN:-none}\" >> ${ran}`,
+    "",
+  ].join("\n"));
+  recordPreparing(env, "x");
+  const first = prepare(env, src, { HOME: home, XDG_CONFIG_HOME: join(home, ".config") });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(readCopies(env)[0].state, "ready", readCopies(env)[0].error);
+  recordPreparing(env, "x");
+  const again = prepare(env, src, { HOME: home, XDG_CONFIG_HOME: join(home, ".config") });
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(readCopies(env)[0].state, "ready", readCopies(env)[0].error);
+  assert.equal(existsSync(ran), false, existsSync(ran) ? readFileSync(ran, "utf8") : "");
+});
+
+test("credentialed git: no global or system config, ship's own helper for github.com only, https only (or file for a local remote)", () => {
+  const https = credentialedGit("https://github.com/acme/app.git", { GH_TOKEN: "t", PATH: "/bin", HOME: "/h", EVIL: "x" });
+  assert.equal(https.env.GIT_CONFIG_GLOBAL, "/dev/null");
+  assert.equal(https.env.GIT_CONFIG_NOSYSTEM, "1");
+  assert.equal(https.env.GH_TOKEN, "t");
+  assert.equal(https.env.EVIL, undefined);
+  const pre = https.pre.join(" ");
+  assert.match(pre, /-c credential\.helper= -c credential\.https:\/\/github\.com\.helper=!/);
+  assert.match(pre, /-c protocol\.allow=never -c protocol\.https\.allow=always/);
+  assert.doesNotMatch(pre, /protocol\.file/);
+  const local = credentialedGit("/tmp/src", {}).pre.join(" ");
+  assert.match(local, /protocol\.allow=never -c protocol\.file\.allow=always/);
+  assert.doesNotMatch(local, /protocol\.https/);
+  for (const bad of ["git@github.com:acme/app.git", "ssh://github.com/acme/app", "ext::sh -c x", "relative/path", "http://github.com/acme/app"]) {
+    assert.throws(() => credentialedGit(bad, {}), /https URL or an absolute local path/);
+  }
+});
+
+test("credentialed git: ship's helper answers github.com with the token, and nothing without one", () => {
+  const { pre } = credentialedGit("https://github.com/acme/app.git", {});
+  const helper = pre[pre.indexOf("credential.helper=") + 2].replace(/^credential\.https:\/\/github\.com\.helper=!/, "");
+  const ask = (env) => spawnSync("sh", ["-c", `${helper} "$@"`, "helper", "get"], { encoding: "utf8", input: "protocol=https\nhost=github.com\n\n", env: { PATH: process.env.PATH, ...env } });
+  assert.equal(ask({ GH_TOKEN: "t1" }).stdout, "username=x-access-token\npassword=t1\n");
+  assert.equal(ask({ GITHUB_TOKEN: "t2" }).stdout, "username=x-access-token\npassword=t2\n");
+  assert.equal(ask({}).stdout, "");
 });
 
 test("prepare-copy: the copies' clone is their own, apart from the Mac runner's clone and worktrees", () => {
