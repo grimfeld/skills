@@ -1351,3 +1351,226 @@ test("shiftView: the last 7 days' recoveries, newest first, cause → action →
   ]);
   assert.deepEqual(shiftView(changed("recoveries", []), NOW).recoveries, []);
 });
+
+// ---- Decide: answering a crucial decision (#306, ticket #374)
+import { decisionFor, answerKey, validAnswer, answerDoc, answersFrom, answeredText, ANSWER_MAX } from "./board.mjs";
+
+const decision = (extra = {}) => ({
+  repo: "acme/app", spec: 7, pr: 40, question: "Count archived chores toward the streak?", category: "scope",
+  options: [{ key: "a", text: "Yes, count them", recommended: true }, { key: "b", text: "No", recommended: false }], since: hoursAgo(2), ...extra,
+});
+const withDecisions = (...decisions) => ({ ...SNAPSHOT(), decisions });
+
+test("decisionFor: the snapshot's decision for this project's spec, its options in order, the recommended one marked", () => {
+  assert.deepEqual(decisionFor("acme/app", 7, withDecisions(decision())), {
+    kind: "question", key: "answers/acme~app~7", question: "Count archived chores toward the streak?", category: "scope",
+    options: [{ key: "a", text: "Yes, count them", recommended: true }, { key: "b", text: "No", recommended: false }],
+    other: "Other", pr: { number: 40, url: "https://github.com/acme/app/pull/40" },
+  });
+});
+
+test("decisionFor: the repo matches ignoring case; the key keeps the project's own spelling", () => {
+  const d = decisionFor("Acme/App", 7, withDecisions(decision({ repo: "acme/APP" })));
+  assert.equal(d.key, "answers/Acme~App~7");
+  assert.equal(d.pr.url, "https://github.com/Acme/App/pull/40");
+});
+
+test("decisionFor: none for another repo with the same number, another spec, or no snapshot", () => {
+  assert.equal(decisionFor("acme/app", 7, withDecisions(decision({ repo: "acme/web" }))), null);
+  assert.equal(decisionFor("acme/app", 8, withDecisions(decision())), null);
+  assert.equal(decisionFor("acme/app", 7, null), null);
+});
+
+test("decisionFor: at most 4 options shown, in order, the recommended one always among them; a null pr gives none", () => {
+  const options = (rec) => ["a", "b", "c", "d", "e"].map((key) => ({ key, text: `Option ${key}`, recommended: key === rec }));
+  const keys = (rec) => decisionFor("acme/app", 7, withDecisions(decision({ options: options(rec), pr: null }))).options.map((o) => o.key);
+  assert.deepEqual(keys("e"), ["a", "b", "c", "e"], "a recommended fifth replaces the fourth");
+  assert.deepEqual(keys("d"), ["a", "b", "c", "d"]);
+  assert.deepEqual(keys("a"), ["a", "b", "c", "d"]);
+  assert.deepEqual(keys(null), ["a", "b", "c", "d"], "none recommended: the first four");
+  assert.equal(decisionFor("acme/app", 7, withDecisions(decision({ options: options("e"), pr: null }))).pr, null);
+});
+
+test("Decide with a snapshot question: the question is the what line, the row carries the ask; its PR is the decision's", () => {
+  const comments = { 7: [nightShift({ status: "stuck", pr: 52, reason: "needs a decision", decisions: 2 }, 5)] };
+  const [row] = yourMove("acme/app", [stuckSpec(7)], [], {}, comments, NOW, withDecisions(decision()));
+  assert.equal(row.what, "Count archived chores toward the streak?");
+  assert.equal(row.reason, "needs a decision");
+  assert.equal(row.ask.kind, "question");
+  assert.equal(row.ask.key, "answers/acme~app~7");
+  assert.deepEqual(row.pr, { number: 40, url: "https://github.com/acme/app/pull/40" });
+  assert.equal(row.since, hoursAgo(5));
+});
+
+test("Decide without a matching question, or without a snapshot, is exactly the row it was (#299)", () => {
+  const prs = [{ ...branchPr(40, "spec/7-archive", "main"), labels: [] }];
+  const comments = { 7: [nightShift({ status: "stuck", pr: 40, reason: "e2e fails on the archive page", decisions: 2 }, 5)] };
+  const before = yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW);
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, null), before);
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, withDecisions(decision({ repo: "acme/web" }))), before);
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, { decisions: [decision()] }), before, "an invalid snapshot pairs nothing");
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, { ...withDecisions(decision()), passAt: "never" }), before, "nor one with a bad field");
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, { ...withShift({ recoveries: TRIED }), passAt: "never" }), before, "nor its recoveries");
+  assert.equal("ask" in before[0], false);
+});
+
+test("answerKey: answers/<owner>~<repo>~<spec>", () => {
+  assert.equal(answerKey("acme/my.app-2", 306), "answers/acme~my.app-2~306");
+});
+
+test("answerDoc: an option or trimmed free text, when, and who; exactly one of option and text", () => {
+  assert.deepEqual(answerDoc({ option: "a" }, NOW, "u_1"), { doc: { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" } });
+  assert.deepEqual(answerDoc({ text: "  keep WebKit  " }, NOW, "u_1"), { doc: { text: "keep WebKit", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" } });
+  for (const choice of [{ option: "a" }, { text: "x" }]) assert.ok(validAnswer(answerDoc(choice, NOW, "u_1").doc));
+});
+
+test("answerDoc: nothing chosen, blank or overlong text, or an unknown viewer is refused, with the words to show", () => {
+  const pick = { error: "Pick an option or write an answer." };
+  assert.deepEqual(answerDoc({}, NOW, "u_1"), pick);
+  assert.deepEqual(answerDoc({ text: "   " }, NOW, "u_1"), pick);
+  assert.deepEqual(answerDoc({ option: "" }, NOW, "u_1"), pick);
+  assert.deepEqual(answerDoc({ text: "x".repeat(ANSWER_MAX + 1) }, NOW, "u_1"), { error: `Keep the answer under ${ANSWER_MAX} characters.` });
+  assert.equal(validAnswer(answerDoc({ text: "x".repeat(ANSWER_MAX) }, NOW, "u_1").doc)?.text.length, ANSWER_MAX);
+  for (const by of [null, undefined, ""]) assert.deepEqual(answerDoc({ option: "a" }, NOW, by), { error: "Couldn't tell who you are: try again." });
+});
+
+test("validAnswer: exactly one of option and text, a time and who; anything else is null", () => {
+  const ok = { option: "a", answeredAt: hoursAgo(1), by: "u_1" };
+  assert.equal(validAnswer(ok), ok);
+  for (const bad of [null, [], "a", {}, { ...ok, text: "x" }, { answeredAt: ok.answeredAt, by: "u_1" }, { ...ok, option: 3 }, { ...ok, option: "" },
+    { ...ok, answeredAt: "soon" }, { ...ok, by: null }, { text: "", answeredAt: ok.answeredAt, by: "u_1" },
+    { text: "x".repeat(ANSWER_MAX + 1), answeredAt: ok.answeredAt, by: "u_1" }]) assert.equal(validAnswer(bad), null, JSON.stringify(bad)?.slice(0, 60));
+});
+
+test("answersFrom: a collection read's documents → their valid answers by key; malformed ones are left out", () => {
+  const docs = [
+    { id: "acme~app~7", exists: true, data: () => ({ option: "a", answeredAt: hoursAgo(1), by: "u_1" }) },
+    { id: "acme~app~8", exists: true, data: () => ({ option: "a" }) },
+    { id: "acme~web~3", exists: false, data: () => undefined },
+  ];
+  assert.deepEqual([...answersFrom(docs)], [["answers/acme~app~7", { option: "a", answeredAt: hoursAgo(1), by: "u_1" }]]);
+  assert.deepEqual([...answersFrom(undefined)], []);
+});
+
+test("answeredText: what was answered, as the option's words or the free text", () => {
+  const ask = decisionFor("acme/app", 7, withDecisions(decision()));
+  assert.equal(answeredText({ option: "a" }, ask), "Yes, count them");
+  assert.equal(answeredText({ option: "zz" }, ask), "zz");
+  assert.equal(answeredText({ text: "keep it" }, ask), "keep it");
+});
+
+import { answerWriteError } from "./board.mjs";
+
+test("answerWriteError: the database's refusals in words; an unknown or transient code may have saved", () => {
+  assert.match(answerWriteError({ code: "invalid_argument" }), /Only the dashboard's owner and editors can answer here/);
+  assert.match(answerWriteError({ code: "quota_exceeded" }), /database is full/);
+  assert.match(answerWriteError({ code: "resource_exhausted" }), /wait a minute/);
+  for (const code of ["not_granted", "capability_disabled", "capability_removed", "revoked"]) assert.match(answerWriteError({ code }), /can't reach its database/);
+  assert.equal(answerWriteError({ code: "unavailable", message: "x" }), "No clear answer from the dashboard's database (unavailable: x): it may have saved. Reload the page before answering again.");
+  assert.match(answerWriteError(undefined), /\(unavailable\)/);
+});
+
+// ---- Decide: the shift tried twice (#306, ticket #375). Two or more recoveries for a stuck spec, and
+// no structured question for it, ask the owner to retry, give guidance, or close.
+const recovery = (extra = {}) => ({ repo: "acme/app", spec: 7, at: hoursAgo(3), cause: "e2e timed out", action: "redispatched", outcome: "stuck", ...extra });
+const withShift = ({ decisions = [], recoveries = [] }) => ({ ...SNAPSHOT(), decisions, recoveries });
+const TRIED = [recovery({ at: hoursAgo(5), cause: "crashed" }), recovery({ at: hoursAgo(1), cause: "e2e timed out on the archive page" })];
+
+test("decisionFor: two recoveries and no question → tried twice, with the newest recovery's cause and Retry / Give guidance / Close", () => {
+  assert.deepEqual(decisionFor("acme/app", 7, withShift({ recoveries: [...TRIED].reverse() })), {
+    kind: "tried", key: "answers/acme~app~7",
+    question: "The shift tried twice: e2e timed out on the archive page. Decide: retry, give guidance, or close", category: null,
+    options: [{ key: "retry", text: "Retry", recommended: false }, { key: "close", text: "Close", recommended: false }],
+    other: "Give guidance", otherAt: 1, pr: null,
+  });
+});
+
+test("decisionFor: the pairing — a question, tried twice, and neither, side by side", () => {
+  const snap = withShift({
+    decisions: [decision({ spec: 7 })],
+    recoveries: [...TRIED, ...TRIED.map((r) => ({ ...r, spec: 8 }))],
+  });
+  assert.equal(decisionFor("acme/app", 7, snap).kind, "question", "a structured question wins over the recoveries");
+  assert.equal(decisionFor("acme/app", 8, snap).kind, "tried");
+  assert.equal(decisionFor("acme/app", 9, snap), null);
+});
+
+test("decisionFor: one recovery isn't tried twice; another repo's recoveries don't count; the repo matches ignoring case", () => {
+  assert.equal(decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0]] })), null);
+  assert.equal(decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0], { ...TRIED[1], repo: "acme/web" }] })), null);
+  assert.equal(decisionFor("acme/app", 7, withShift({ recoveries: TRIED.map((r) => ({ ...r, repo: "acme/web" })) })), null);
+  const d = decisionFor("Acme/App", 7, withShift({ recoveries: TRIED.map((r) => ({ ...r, repo: "ACME/app" })) }));
+  assert.equal(d.kind, "tried");
+  assert.equal(d.key, "answers/Acme~App~7");
+  const dotted = decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0], { ...TRIED[1], cause: " crashed again. " }] }));
+  assert.equal(dotted.question, "The shift tried twice: crashed again. Decide: retry, give guidance, or close", "the cause's own full stop isn't doubled");
+});
+
+test("Decide tried twice: the cause is the what line, the row keeps its own PR, and an answer reads back as the choice", () => {
+  const prs = [{ ...branchPr(40, "spec/7-archive", "main"), labels: [] }];
+  const comments = { 7: [nightShift({ status: "stuck", pr: 40, reason: "recoveries ran out", decisions: 0 }, 5)] };
+  const [row] = yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, withShift({ recoveries: TRIED }));
+  assert.equal(row.what, "The shift tried twice: e2e timed out on the archive page. Decide: retry, give guidance, or close");
+  assert.equal(row.reason, "recoveries ran out");
+  assert.equal(row.ask.kind, "tried");
+  assert.deepEqual(row.pr, { number: 40, url: "https://github.com/acme/app/pull/40" });
+  assert.equal(answeredText({ option: "retry" }, row.ask), "Retry");
+  assert.equal(answeredText({ option: "close" }, row.ask), "Close");
+  assert.equal(answeredText({ text: "skip the flaky test" }, row.ask), "skip the flaky test");
+  assert.ok(validAnswer(answerDoc({ option: "retry" }, NOW, "u_1").doc));
+});
+
+// The answers this tab saved stay shown until a read that started after the write no longer has them (#306).
+import { mergeAnswers } from "./board.mjs";
+const saved1 = (at) => new Map([["answers/acme~app~7", { doc: { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" }, at }]]);
+const otherRead = new Map([["answers/acme~app~8", { text: "skip it", answeredAt: "2026-11-23T11:00:00.000Z", by: "u_2" }]]);
+
+test("mergeAnswers: a read that started after the write and no longer has the answer drops it (the shift took it)", () => {
+  const { shown, keptSaved } = mergeAnswers(saved1(1000), otherRead, 2000);
+  assert.deepEqual([...shown.keys()], ["answers/acme~app~8"]);
+  assert.equal(keptSaved.size, 0);
+});
+
+test("mergeAnswers: a read that started before the write (or at the same moment) keeps it", () => {
+  for (const startedAt of [500, 1000]) {
+    const { shown, keptSaved } = mergeAnswers(saved1(1000), otherRead, startedAt);
+    assert.deepEqual(shown.get("answers/acme~app~7"), { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" });
+    assert.ok(shown.has("answers/acme~app~8"));
+    assert.equal(keptSaved.size, 1);
+  }
+});
+
+test("mergeAnswers: a failed read keeps what this tab saved and shows only that", () => {
+  const { shown, keptSaved } = mergeAnswers(saved1(1000), null, 2000);
+  assert.deepEqual([...shown.keys()], ["answers/acme~app~7"]);
+  assert.equal(keptSaved.size, 1);
+});
+
+test("mergeAnswers: a later read that still has it keeps it shown", () => {
+  const read = new Map([...otherRead, ["answers/acme~app~7", { option: "a", answeredAt: "2026-11-23T12:00:00.000Z", by: "u_1" }]]);
+  const { shown, keptSaved } = mergeAnswers(saved1(1000), read, 2000);
+  assert.deepEqual([...shown.keys()].sort(), ["answers/acme~app~7", "answers/acme~app~8"]);
+  assert.equal(keptSaved.size, 1);
+  assert.deepEqual(mergeAnswers(new Map(), read, 2000).shown, read, "nothing saved: the read as it is");
+});
+
+import { isAnswerKey, choiceOf, OTHER_CHOICE, DB_UNREACHABLE } from "./board.mjs";
+
+test("isAnswerKey: answerKey's paths, and nothing else", () => {
+  for (const [project, spec] of [["acme/app", 7], ["acme/my.app-2", 306], ["Acme/App_x", 1]]) assert.equal(isAnswerKey(answerKey(project, spec)), true, answerKey(project, spec));
+  for (const key of ["shift/snapshot", "answers/acme~app", "answers/acme~app~x", "answers/acme/app~7", "answers/acme~app~7/x", "answers/acme~app~7~8",
+    "answers/~app~7", "x/answers/acme~app~7", "answers/acme~app~7\n", "", null, undefined, 7]) assert.equal(isAnswerKey(key), false, String(key));
+});
+
+test("choiceOf: the form's choice as answerDoc takes it", () => {
+  assert.deepEqual(choiceOf({ choice: "a", text: "ignored" }), { option: "a" });
+  assert.deepEqual(choiceOf({ choice: OTHER_CHOICE, text: "keep WebKit" }), { text: "keep WebKit" });
+  assert.deepEqual(choiceOf({ choice: OTHER_CHOICE }), { text: "" });
+  for (const form of [{}, { choice: undefined, text: "x" }, { choice: "" }, null, undefined]) assert.deepEqual(choiceOf(form), {}, JSON.stringify(form));
+  assert.deepEqual(answerDoc(choiceOf({ choice: OTHER_CHOICE, text: " x " }), NOW, "u_1").doc.text, "x");
+});
+
+test("answerWriteError: a database the page can't reach says DB_UNREACHABLE", () => {
+  assert.equal(DB_UNREACHABLE, "This page can't reach its database: reload it, then answer again.");
+  for (const code of ["not_granted", "capability_disabled", "capability_removed", "revoked"]) assert.equal(answerWriteError({ code }), DB_UNREACHABLE, code);
+});

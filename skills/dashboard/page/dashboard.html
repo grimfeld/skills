@@ -234,6 +234,22 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .move-ctx .fact-warn { color: var(--needs); }
 .move-ctx .fact-bad { color: var(--danger); }
 .move-ctx a.fact-link { color: var(--accent); }
+.move-ctx .fact-crucial { color: var(--danger); }
+/* A Decide row with the shift's question: the question clamped to 3 lines ("more" opens it), the options under it. */
+.move-what.move-question { -webkit-line-clamp: 3; line-clamp: 3; }
+.move-what.move-question.is-open { display: block; overflow: visible; }
+.move-text .more { justify-self: start; min-height: 24px; font-size: 13px; }
+.move-options { border: 0; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; min-width: 0; }
+.move-option { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; cursor: pointer; min-width: 0; }
+.move-option input[type="radio"] { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--accent); }
+.move-option-text { overflow-wrap: anywhere; min-width: 0; }
+.move-option .rec { font-size: 12px; color: var(--good); border: 1px solid color-mix(in srgb, var(--good) 45%, var(--line)); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.move-option.other { flex-wrap: wrap; }
+.move-other-text { flex: 1 1 200px; min-width: 0; min-height: 36px; padding: 4px 10px; border: 1px solid var(--muted); border-radius: 8px; background: var(--bg); font-size: 14px; }
+.move-answered, .move-answer-given { margin: 4px 0 0; font-size: 14px; }
+.move-answered strong { color: var(--good); font-weight: 600; }
+.move-answer-given { color: var(--muted); overflow-wrap: anywhere; }
+.move-answer-given span { color: var(--fg); }
 .move-act { display: grid; gap: 6px; justify-items: end; max-width: 260px; min-width: 0; }
 .move-act .btn { min-width: 120px; }
 .move-act a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--accent); }
@@ -294,6 +310,8 @@ a.shift-ref:hover { text-decoration: underline; color: var(--accent); }
   .move { grid-template-columns: minmax(0, 1fr); }
   .move-act { justify-items: stretch; max-width: none; }
   .move-act .btn { width: 100%; }
+  .move-option { min-height: 44px; }
+  .move-other-text { font-size: 16px; }
   .move-act .act-note, .move-act .act-error, .move-act .act-done { text-align: left; }
   .project .name a { display: inline-flex; align-items: center; min-height: 44px; }
 }
@@ -946,6 +964,42 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     });
   }
 
+  // Answer, on a Decide row with the shift's question or a tried-twice spec (board.mjs's decisionFor): the page's one database
+  // write, a set of the answer document (answerDoc) at the row's answerKey, never anything on GitHub.
+  // writeAnswer refuses any other path (board.mjs's isAnswerKey) or shape (build.test.mjs checks it is
+  // the only write); the shift reads the document, checks it, copies it into the spec and deletes it.
+  async function writeAnswer(key, doc) {
+    if (!isAnswerKey(key) || !validAnswer(doc)) throw { shown: "This page doesn't write that." };
+    const db = await use("db");
+    if (!db) throw { shown: DB_UNREACHABLE };
+    try {
+      await db.doc(key).set(doc);
+    } catch (e) {
+      throw { shown: answerWriteError(e), reread: true };
+    }
+  }
+
+  // The choice comes from the row's form state (answerForms); nothing chosen, or a viewer the page can't
+  // name, writes nothing and says so under the button. The choice stays either way.
+  function answerAction(row) {
+    const { key } = row.ask;
+    runAction(`answer:${key}`, "answer", row.project, { label: `#${row.number}`, running: "Saving the answer for" }, async () => {
+      const choice = choiceOf(answerForms.get(key));
+      const user = await use("user");
+      const made = answerDoc(choice, Date.now(), user ? await user.id() : null);
+      if (made.error) throw { shown: made.error };
+      try {
+        await writeAnswer(key, made.doc);
+      } catch (e) {
+        if (e?.reread) loadAnswers();
+        throw e;
+      }
+      answersSaved.set(key, { doc: made.doc, at: Date.now() });
+      answersShown.set(key, made.doc);
+      return { text: "Answered", said: `Answered #${row.number}: waiting for the shift` };
+    }, { refetch: false });
+  }
+
   // ---- Run a skill: a card's button, or a project row's Land, starts a Claude cloud session on its
   // repo, through Claude Code Remote, with the skill's command (board.mjs's skillFor, or LAND) as its
   // first message. One create_session per click, never retried: a failed start may still have made a session.
@@ -1267,12 +1321,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return toCards(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, Date.now());
   }
 
-  // The project's Your move rows (board.mjs's yourMove), with the status comments read so far.
-  function movesOf(full) {
+  // The project's Your move rows (board.mjs's yourMove), with the status comments read so far and the
+  // shift's snapshot (its questions for stuck specs), or null.
+  function movesOf(full, snapshot) {
     const load = loads.get(full);
     if (!loaded(load)) return [];
     const { issuesOpen, issuesClosed, prsOpen, prsClosed } = load.parts;
-    return yourMove(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, load.comments, Date.now());
+    return yourMove(full, [...issuesOpen, ...issuesClosed], [...prsOpen, ...prsClosed], load.checks, load.comments, Date.now(), snapshot);
   }
 
   function stopAll() {
@@ -1304,14 +1359,15 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // ---- The Shift panel: each pass, the shift (#292) writes board.mjs's SHIFT_DOC into this page's
   // database. The page only reads it, in readSnapshot and nowhere else (build.test.mjs checks): once
-  // per load, on Refresh and on the 5-minute timer. The page also declares `user`, unused for now:
-  // it is for answering decisions on the page (#306), whose answers record who gave them (`by`).
+  // per load, on Refresh and on the 5-minute timer. With it, readAnswers reads the answers already
+  // given (board.mjs's ANSWERS); the page's one database write is writeAnswer's (Actions). `user`
+  // names who gave an answer (`by`).
 
   const SHIFT_WAIT = 10e3; // the database can stay silent (viewer not answering, network): stop the skeleton
   let shiftRead = { loading: true };
   let shiftSeq = 0;
 
-  // The page's one database call: a single read of the snapshot. Never rejects.
+  // A single read of the snapshot. Never rejects.
   async function readSnapshot() {
     const db = await use("db");
     if (!db) return { db: false };
@@ -1323,8 +1379,37 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     }
   }
 
+  // The answers written and not yet taken by the shift, by answerKey (board.mjs's answersFrom). Never
+  // rejects: null when the database isn't here or the read failed (the Decide rows then show their form).
+  async function readAnswers() {
+    const db = await use("db");
+    if (!db) return null;
+    try {
+      return answersFrom((await db.collection(ANSWERS).get()).docs);
+    } catch {
+      return null;
+    }
+  }
+
+  // answersShown: what the Decide rows show as answered; answersSaved: the answers this page wrote, { doc, at },
+  // shown at once and kept until a read begun after the write no longer has them (board.mjs's
+  // mergeAnswers), so a spec whose answer the shift took asks again when it gets a new question.
+  let answersShown = new Map();
+  let answersSaved = new Map();
+  let answersSeq = 0;
+  async function loadAnswers() {
+    const seq = ++answersSeq;
+    const startedAt = Date.now();
+    const read = await readAnswers();
+    if (seq !== answersSeq) return;
+    ({ shown: answersShown, keptSaved: answersSaved } = mergeAnswers(answersSaved, read, startedAt));
+    scheduleRender();
+  }
+  const answerOf = (key) => answersShown.get(key) ?? null;
+
   // Reads it again; until the answer, the panel keeps what it shows (the skeleton only on the first load).
   async function loadShift() {
+    loadAnswers();
     const seq = ++shiftSeq;
     const timer = setTimeout(() => {
       if (seq === shiftSeq && shiftRead.loading) { shiftRead = { error: "timeout" }; renderShift(); }
@@ -1551,6 +1636,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // The short facts in a row's context line, after the item.
   const MOVE_FACTS = {
+    // A shift question's category ("crucial: scope").
+    decide: (row) => (row.ask?.category ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
     review: (row) => {
       const r = row.review;
       if (!r) return [el("span", { text: "not reviewed yet" })];
@@ -1569,12 +1656,17 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const href = safeUrl(url, ["github.com"]);
     return href ? el("a", { class: "btn", href, target: "_blank", rel: "noopener noreferrer", "data-key": key, "aria-label": `${text}: ${what} (opens in a new tab)`, text }) : null;
   };
+  // A Decide row's Open PR (with preferPr, when its PR is known) or Open spec.
+  const openLink = (row, { preferPr = false } = {}) => {
+    const key = `move-open:${row.project}#${row.number}`;
+    return preferPr && row.pr ? moveLink(key, row.pr.url, "Open PR", `PR #${row.pr.number}`) : moveLink(key, row.url, "Open spec", `#${row.number}`);
+  };
 
   // Each group's button. cardOf: the rail's card for the same item (its bucket goes with an Approve).
   const MOVE_ACTIONS = {
     // Open PR, or the spec when no PR is known.
-    decide: (row) => [row.pr ? moveLink(`move-open:${row.project}#${row.number}`, row.pr.url, "Open PR", `PR #${row.pr.number}`)
-      : moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open spec", `#${row.number}`)],
+    // With the shift's question, or when it tried twice: Answer and a small Open spec or PR (answerButtons).
+    decide: (row) => (row.ask ? answerButtons(row) : [openLink(row, { preferPr: true })]),
     // Approve, exactly the rail card's: same action, same state, its error under the button.
     review: (row, cardOf) => renderLabelAction({ ...row, bucket: cardOf(row)?.bucket ?? "needs-you" }, "move-act"),
     // Continue: the rail card's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
@@ -1593,6 +1685,81 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return nodes.length ? nodes : [moveLink(`move-open:${row.project}#${row.number}`, row.url, fallback, `#${row.number}`)];
   }
 
+  // ---- Answering a shift question on a Decide row: the question (clamped to 3 lines, "more" opens it),
+  // its options with the recommended one marked, and Other with free text (last, or at the ask's
+  // otherAt: a tried-twice row's Give guidance sits between Retry and Close); once answered, what was
+  // answered instead. Every render rebuilds the row, so the choice, the typed text and "more" live here,
+  // by answerKey, and the inputs carry data-keys (renderAll puts focus and the caret back).
+  const answerForms = new Map(); // answerKey -> { choice: an option key | OTHER_CHOICE | undefined, text } (board.mjs's choiceOf)
+  const questionsOpen = new Set(); // answerKeys whose question shows whole
+  const formOf = (key) => answerForms.get(key) ?? answerForms.set(key, { choice: undefined, text: "" }).get(key);
+  // A change of choice clears an error left under Answer by the last try.
+  const choose = (key, patch) => {
+    Object.assign(formOf(key), patch);
+    if (actions.get(`answer:${key}`)?.status === "error") { actions.delete(`answer:${key}`); scheduleRender(); }
+  };
+
+  function answerBody(row) {
+    const { key, options, other, otherAt = options.length } = row.ask;
+    const answer = answerOf(key);
+    if (answer) {
+      return [el("p", { class: "move-answered" }, el("strong", { text: "Answered, waiting for the shift" })),
+        el("p", { class: "move-answer-given" }, "Your answer: ", el("span", { text: answeredText(answer, row.ask) }))];
+    }
+    const form = formOf(key);
+    const id = `${row.project}#${row.number}`;
+    const name = `answer-${id}`;
+    const radio = (value, dataKey) => {
+      const input = el("input", { type: "radio", name, "data-key": dataKey });
+      input.checked = form.choice === value;
+      input.addEventListener("change", () => { if (input.checked) choose(key, { choice: value }); });
+      return input;
+    };
+    const rows = options.map((o) => el("label", { class: "move-option" }, radio(o.key, `move-answer:${id}:${o.key}`),
+      el("span", { class: "move-option-text", text: o.text }), o.recommended ? el("span", { class: "rec", text: "recommended" }) : null));
+    const otherRadio = radio(OTHER_CHOICE, `move-other:${id}`);
+    const text = el("input", { type: "text", class: "move-other-text", maxlength: String(ANSWER_MAX), "aria-label": `${other}: your answer`, "data-key": `move-text:${id}` });
+    text.value = form.text;
+    // Typing in the box, or clicking it, picks Other; tabbing through it changes nothing.
+    const pickOther = () => { if (!otherRadio.checked) { otherRadio.checked = true; choose(key, { choice: OTHER_CHOICE }); } };
+    text.addEventListener("click", pickOther);
+    text.addEventListener("input", () => { pickOther(); formOf(key).text = text.value; });
+    rows.splice(otherAt, 0, el("label", { class: "move-option other" }, otherRadio, el("span", { class: "move-option-text", text: `${other}:` }), text));
+    return [el("fieldset", { class: "move-options", "aria-labelledby": `what-${id}` }, ...rows)];
+  }
+
+  function answerButtons(row) {
+    const { key, kind } = row.ask;
+    // A tried-twice row opens its PR when one is known (the cause is on it); a question's, the spec.
+    const open = openLink(row, { preferPr: kind === "tried" });
+    open?.classList.add("small");
+    if (answerOf(key)) return [open];
+    const act = actions.get(`answer:${key}`);
+    const running = act?.status === "running";
+    const [button] = actionButton({ key: `move-act:${row.project}#${row.number}`, text: running ? "Answering…" : "Answer", primary: true, busy: running,
+      hint: "Saves your answer for the shift's next pass", onClick: () => answerAction(row) });
+    return [button, act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null, open];
+  }
+
+  // The question's "more": shown only when the clamp cuts it (measured after each paint and on resize).
+  function questionLine(row) {
+    const { key } = row.ask;
+    const id = `${row.project}#${row.number}`;
+    const open = questionsOpen.has(key);
+    const what = el("p", { class: `move-what move-question${open ? " is-open" : ""}`, id: `what-${id}`, text: row.what });
+    const more = el("button", { class: "linklike more", type: "button", "aria-expanded": String(open), "aria-controls": `what-${id}`, "data-key": `move-more:${id}`, text: open ? "less" : "more" });
+    more.hidden = true;
+    more.addEventListener("click", () => { if (questionsOpen.has(key)) questionsOpen.delete(key); else questionsOpen.add(key); scheduleRender(); });
+    return [what, more];
+  }
+  function syncClamps() {
+    for (const what of document.querySelectorAll(".move-question")) {
+      const more = what.nextElementSibling;
+      if (more?.classList.contains("more")) more.hidden = !what.classList.contains("is-open") && what.scrollHeight <= what.clientHeight + 1;
+    }
+  }
+  window.addEventListener("resize", () => syncClamps());
+
   // Turn into specs names the design in its what line, so its context line gives only the number.
   const TITLE_IN_WHAT = new Set(["turn"]);
 
@@ -1603,8 +1770,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       el("time", { class: "mono", datetime: row.since, title: new Date(row.since).toLocaleString(), text: row.age })];
     const ctx = el("p", { class: "move-ctx" }, ...parts.flatMap((p, i) => (i ? [sep(), p] : [p])));
     const act = (MOVE_ACTIONS[row.group]?.(row, cardOf) ?? []).filter(Boolean);
-    return el("article", { class: "move", "data-project": row.project, "data-move": `${row.project}#${row.number}` },
-      el("div", { class: "move-text" }, el("p", { class: "move-what", title: row.what, text: row.what }), ctx),
+    const what = row.ask ? questionLine(row) : [el("p", { class: "move-what", title: row.what, text: row.what })];
+    return el("article", { class: `move${row.ask ? " has-ask" : ""}`, "data-project": row.project, "data-move": `${row.project}#${row.number}` },
+      el("div", { class: "move-text" }, ...what, ctx, ...(row.ask ? answerBody(row) : [])),
       act.length ? el("div", { class: "move-act" }, ...act) : null);
   }
 
@@ -1677,12 +1845,18 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     // A row that left its group (an approved PR leaving Review): focus the row now in its place.
     const group = focused?.closest?.(".group")?.dataset.group;
     const rowAt = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)].indexOf(focused.closest(".move")) : -1;
+    // A text box (a Decide row's Other) keeps its caret.
+    const caret = focused?.type === "text" ? [focused.selectionStart, focused.selectionEnd] : null;
     const handOff = focusNext;
     focusNext = null;
     paint();
     if (!key || (!handOff && focused.isConnected)) return;
     const target = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    if (shown(target)) return target.focus({ preventScroll: true });
+    if (shown(target)) {
+      target.focus({ preventScroll: true });
+      if (caret && target.type === "text") target.setSelectionRange(...caret);
+      return;
+    }
     const cards = bucket ? [...document.querySelectorAll(`[data-bucket="${bucket}"] .card`)] : [];
     const near = cards[Math.min(Math.max(at, 0), cards.length - 1)];
     const rows = group ? [...document.querySelectorAll(`.group[data-group="${group}"] .move`)] : [];
@@ -1723,10 +1897,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const cards = shownProjects.flatMap((full) => cardsBy.get(full));
     const stillLoading = shownProjects.some((full) => phaseOf(loads.get(full)) === "loading");
     // The main column shows every project, whatever the phone's chip picks.
-    const moveRows = list.flatMap(movesOf);
+    const snapshot = shiftState(shiftRead).snapshot ?? null;
+    const moveRows = list.flatMap((full) => movesOf(full, snapshot));
     const building = list.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
     const cardOf = (row) => cardsBy.get(row.project)?.find((c) => c.kind === row.kind && c.number === row.number);
-    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading: list.some((full) => phaseOf(loads.get(full)) === "loading"), building, snapshot: shiftState(shiftRead).snapshot ?? null, cardOf }));
+    $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading: list.some((full) => phaseOf(loads.get(full)) === "loading"), building, snapshot, cardOf }));
+    syncClamps();
     noteLayout(cards, moveRows);
     announceMoves(cards);
     const board = renderBoard(cards, stillLoading);
