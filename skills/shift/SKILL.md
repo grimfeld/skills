@@ -18,18 +18,20 @@ You must never:
 - run a pass, or any `claude`, with `--bare`: it skips hooks and the Keychain login
 - answer a build stuck on a decision, or write in a spec's `## Owner decisions`: that is the owner's
 - start a second session or build on a branch whose session or Mac process may still push (a `stalled` build gets one nudge, never a new dispatch)
+- write to any artifact's database but the Ship dashboard's (the config's `dashboard`), or any document there but `shift/snapshot`, or write that document by hand: `shift.mjs snapshot` prints it
 
 Use `gh api` as `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, writing `<owner>/<repo>` out in every call: the shift runs outside any clone.
 
 ## Where the shift keeps its state
 
-Everything is in `~/.ship/shift/` on the Mac (`$SHIP_HOME` moves `~/.ship`, as for the Mac runner), created readable by the owner alone: `config.json` holds the managed repos, the caps and the hours. A missing file or key takes its default: no repos, at most 1 build at once from 08:00 to 20:00, 4 otherwise. Nothing of the shift's is in any repository.
+Everything is in `~/.ship/shift/` on the Mac (`$SHIP_HOME` moves `~/.ship`, as for the Mac runner), created readable by the owner alone: `config.json` holds the managed repos, the caps, the hours and the Ship dashboard's link (`dashboard`). A missing file or key takes its default: no repos, at most 1 build at once from 08:00 to 20:00, 4 otherwise. Nothing of the shift's is in any repository.
 
 `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs` reads and writes that directory and holds the rules. For dispatch and the other commands it makes no GitHub API calls, so you make them and hand it what they returned. The prepared copies' commands (`copies`, `prepare-copy`, `try`, in `${CLAUDE_SKILL_DIR}/scripts/copies.mjs`) are the exception: they read the PRs and specs themselves with `gh api`, so no PR or spec body reaches you, and the preparer fetches PR branches into the copies' own clone with git. Use its output; don't edit `config.json` yourself.
 - `config`: the config with its defaults, and the file's path. Name any `warnings` it prints to the owner.
 - `add <owner/repo>` / `remove <owner/repo>`: record or drop the repo. Prints `added` / `removed` (false: it was already there, or wasn't) and the `repos`.
 - `list --status <file>`: the lines to print, from what you gathered per repo.
 - `managed <owner/repo>`: `{"managed": true|false}`, whether the list has the repo, in any letter case. `/ship:night-shift` and `/ship:day-shift` run it first and refuse to dispatch for a managed repo.
+- `dashboard --url <link>` / `dashboard --none`: store or clear the Ship dashboard's link, as "install" says. `snapshot`: the dashboard's `shift/snapshot` document, as "Snapshot" says (its rules in `${CLAUDE_SKILL_DIR}/scripts/snapshot.mjs`).
 - `install-files`, `paths`, `lock`, `unlock`: the job's files and the pass lock, used as "install / uninstall" and "A pass" say.
 - `queue`, `start-cloud`, `comment`, `log`: a pass's dispatch, used as "Dispatch" says. The log, `shift.log` in the same directory, holds one JSON line per dispatch, per start that timed out (`uncertain`), per usage-limit stop and per recovery.
 - `green-plan`, `green-start`, `green-choice`, `green-marker`, `green-comment`, `green-section`: keeping ready PRs green (their rules in `${CLAUDE_SKILL_DIR}/scripts/green.mjs`, run through `shift.mjs` like the others), used as "Keep ready PRs green" and "green" say. Each job's record and output are in `green/` in the same directory; its worktree is `~/.ship/green/worktrees/<owner>-<repo>/green-pr-<n>`, a worktree of the green jobs' own clone (apart from the Mac runner's and the copies').
@@ -135,7 +137,8 @@ Both need the owner's Mac. Run `uname -s`; anything but `Darwin`: say "The shift
 4. Run `command -v claude` for its absolute path; none: say "claude isn't on your PATH" and stop.
 5. Run `shift.mjs install-files --claude <that path>`. It writes the wrapper (`wrapper`), which reads the token from the Keychain into `GH_TOKEN` and runs `claude -p "/ship:shift" --permission-mode dontAsk` with the pass's tools, and the job (`plist`), which runs the wrapper every 600 seconds. The tools name this plugin's scripts by their installed path, so a plugin update needs `/ship:shift install` again: say so in the report. A path with a space, comma, parenthesis or quote fails here: quote the error and stop.
 6. Load the job, replacing one already loaded: `launchctl bootout gui/$(id -u)/ship.shift 2>/dev/null; launchctl bootstrap gui/$(id -u) <plist>`. Then `launchctl print gui/$(id -u)/ship.shift >/dev/null` must succeed; otherwise quote `launchctl`'s error and stop.
-7. Report: "The shift is installed: a pass runs now and about every 10 minutes. Its output is in <launchdLog>. After updating the ship plugin, run `/ship:shift install` again. `/ship:shift uninstall` stops it."
+7. **The Ship dashboard.** List your artifacts with the Artifact tool (`action: "list"`, `limit: 200`) and take the one titled exactly **Ship dashboard** (several: the most recently updated, naming the others). Run `shift.mjs dashboard --url <its URL>`. None found, or the list fails: run `shift.mjs dashboard --none` and say "No Ship dashboard found: publish one with `/ship:dashboard`, then run `/ship:shift install` again. Until then a pass writes no snapshot."
+8. Report: "The shift is installed: a pass runs now and about every 10 minutes. Its output is in <launchdLog>. After updating the ship plugin, run `/ship:shift install` again. `/ship:shift uninstall` stops it." With a dashboard, add: "Each pass writes its snapshot to <its URL>."
 
 ### uninstall
 
@@ -149,13 +152,14 @@ Both need the owner's Mac. Run `uname -s`; anything but `Darwin`: say "The shift
 A pass runs headless (`claude -p`), most often from the job: it can't ask anyone anything.
 
 1. **Take the lock** before anything else: `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs lock --pid $PPID` (`$PPID` in your Bash command is your own `claude` process, so the lock ends with you). With `"acquired": false`, print "Another pass (pid <pid>) is still running: this one stops." and stop, without unlocking. Acquired, it prints `tmp`, the pass's folder for its files.
-2. **Check the token:** `shift.mjs token`. It checks `GH_TOKEN` with one `gh api user` call (the token never in its output), records the result and, on the first failing check since it last worked, raises a desktop notification. With `"ok": false` (`missing` or `expired`), print "The shift's token is <state> (<why>): this pass starts nothing." and go to step 8: every step below needs GitHub, and none of them, Recover's resumes and messages included, runs. `unknown` (GitHub or the network failed, not the token) keeps the last check's result: go on.
+2. **Check the token:** `shift.mjs token`. It checks `GH_TOKEN` with one `gh api user` call (the token never in its output), records the result and, on the first failing check since it last worked, raises a desktop notification. With `"ok": false` (`missing` or `expired`), print "The shift's token is <state> (<why>): this pass starts nothing.", write `{"repos": []}` to `<tmp>/pass.json` with the file tool and go to step 8: every step below it needs GitHub, and none of them, Recover's resumes and messages included, runs. `unknown` (GitHub or the network failed, not the token) keeps the last check's result: go on.
 3. Dispatch (below).
 4. Supervise (below).
 5. Recover (below).
 6. Prepared copies (below).
 7. Keep ready PRs green (below).
-8. **Release the lock** at the end, whatever happened before, after an error too: `shift.mjs unlock --pid $PPID`.
+8. Snapshot (below).
+9. **Release the lock** at the end, whatever happened before, after an error too: `shift.mjs unlock --pid $PPID`.
 
 ### Dispatch
 
@@ -249,3 +253,13 @@ After Prepared copies, the pass brings each ready PR awaiting review up to date 
 3. **Re-run** each `rerun` entry: for each of its `runs`, `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/rerun-failed-jobs` (the "Re-run a run's failed jobs" row). Then write `{"green":"rerun","status":"requested","head":"<head>","checks":<its checks>}` to `<tmp>/rerun.json`, run `shift.mjs green-comment < <tmp>/rerun.json > <tmp>/comment.md`, and post it (the "Comment" row): the next pass reads it, and the run's `attempt` above, so the check isn't re-run again at this head and a failure after it gets a fix round. A POST that fails: post nothing and say its error (a 403 usually means the token lacks the Actions permission: say to add it, as install's step 2 lists).
 4. **Start** each `start` entry: `shift.mjs green-start --repo <repo> --pr <pr> --branch <branch> --head <head> --action <action>`, with `--default <default>` when it has one (the script checked the branch and SHAs before printing them). The job's record keeps its action and head, so a job that dies before commenting still counts toward the day's fix rounds and isn't started again at the same head. It fetches the branch into a private ref of the green jobs' own clone (`refs/ship/green/<pr>`), puts it in the job's worktree (made afresh each time) and starts the job there, detached. Every git call it makes runs from that clone with hooks and fsmonitor off, and all but the fetch without the GitHub token; before the fetch it clones it again if it holds config, hooks or attributes ship didn't write, so what one job's local checks plant there never runs in the next job's start or a Mac build. `started: false` with `why: "moved"`: the branch moved since you read it; the next pass looks again.
 5. **Report** one line per re-run (`<repo>#<pr> green: re-ran <checks>`) and per started job (`<repo>#<pr> green: merging <defaultBranch> in (<why>)` or `fixing <checks>`), the jobs still `running`, the `waiting` ones, and each `job-failed` one with its reason (it names the job's log).
+
+### Snapshot
+
+Last, the pass writes what it found to the Ship dashboard, so its Shift panel and Decide rows show it: one document, `shift/snapshot`, in the dashboard's database, in the shape the dashboard reads (`validSnapshot` in `${CLAUDE_PLUGIN_ROOT}/skills/dashboard/scripts/board.mjs`). Writing it never stops the pass: any failure below is one line, `Snapshot not written: <why>`, and the pass goes on to release the lock. The same limits as Dispatch hold, and the dashboard's database is reached only with the Artifact database tool (`ArtifactData`), on the config's dashboard, for that one document.
+
+1. Run `shift.mjs config` for `dashboard`. `null`: print "No Ship dashboard in the config (`/ship:shift install` finds it): no snapshot written." and end this step.
+2. `shift.mjs snapshot < <tmp>/pass.json > <tmp>/snapshot.json`. It reads the pass's state itself (the builds as `classify` sees them, the log's recoveries of the last 7 days, the token's last check, the cap, the prepared copies) and, for each crucial decision waiting, its PR's Stuck section with `gh api`, so no PR text reaches you. Don't read or edit the file: you send it as it is.
+3. Read the document's version: `ArtifactData` `get`, with `url` the dashboard, `collection` `shift`, `doc_id` `snapshot` and `out_dir` `<tmp>/db`. Its content is the last pass's; you need only its `version` (none when it doesn't exist yet).
+4. Write it: `ArtifactData` `set`, with the same `url`, `collection` and `doc_id`, `file_path` `<tmp>/snapshot.json`, and `if_version` the version from step 3 (left out when there was none). Refused because the version moved: steps 3 and 4 once more, then give up with the one line.
+5. **Report** `Snapshot written to the Ship dashboard.` or the one line.

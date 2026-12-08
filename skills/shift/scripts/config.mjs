@@ -9,11 +9,17 @@ export const DEFAULT_CONFIG = Object.freeze({
   repos: Object.freeze([]),
   caps: Object.freeze({ day: 1, night: 4 }),
   hours: Object.freeze({ dayStart: "08:00", dayEnd: "20:00" }),
+  dashboard: null,
 });
 
 const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// The Ship dashboard's link, which `install` stores and each pass writes its snapshot to: a claude.ai
+// artifact URL (claude.ai/artifact/<id> or claude.ai/code/artifact/<id>), nothing else.
+const DASHBOARD = /^https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]+$/;
+export const isDashboardUrl = (url) => typeof url === "string" && DASHBOARD.test(url);
 
 export const isRepo = (repo) => typeof repo === "string" && REPO.test(repo) && !repo.includes("..");
 
@@ -62,11 +68,14 @@ export function parseConfig(text) {
   };
   const count = (v) => Number.isInteger(v) && v >= 0;
   const time = (v) => typeof v === "string" && HHMM.test(v);
+  const dashboard = raw.dashboard == null || isDashboardUrl(raw.dashboard) ? raw.dashboard ?? null : null;
+  if (raw.dashboard != null && !dashboard) warnings.push("dashboard is not a claude.ai artifact link: no snapshot is written");
   return {
     version: 1,
     repos,
     caps: { day: pick("caps", "day", count, "a whole number ≥ 0"), night: pick("caps", "night", count, "a whole number ≥ 0") },
     hours: { dayStart: pick("hours", "dayStart", time, "HH:MM"), dayEnd: pick("hours", "dayEnd", time, "HH:MM") },
+    dashboard,
     warnings,
   };
 }

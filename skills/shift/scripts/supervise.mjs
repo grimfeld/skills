@@ -406,7 +406,8 @@ export function gatherPassMac(input, lines, now) {
   return Object.fromEntries(Object.entries(ids).map(([repo, list]) => [repo, gatherMac(repo, list, { now })]));
 }
 
-function gathered(input, now, lines = readLog(shiftDirs())) {
+// classify's builds, for the snapshot too (snapshot.mjs).
+export function gathered(input, now, lines = readLog(shiftDirs())) {
   const mac = gatherPassMac(input, lines, now);
   return classifyBuilds(input, { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {} });
 }
