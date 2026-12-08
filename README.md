@@ -67,6 +67,8 @@ Grills you about one idea, using `grilling` and, where the project keeps a gloss
 - a size guess
 - no open questions
 
+Before asking for your yes, it checks the spec against the crucial categories (`references/crucial-decisions.md`, plus your project's `Crucial decisions also:` areas) and asks you about each one the spec touches without settling, so a build rarely has to stop for a night on one. Your answers go in Implementation decisions.
+
 The spec is a GitHub issue that's saved after every round:
 
 - `spec:ready` once every item is answered
