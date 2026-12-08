@@ -19,12 +19,17 @@ function fixture(files) {
   return dir;
 }
 
-function detect(files) {
+// The proposal for a fixture repo, with its reasons.
+function propose(files) {
   const out = spawnSync("node", [script, fixture(files)], { encoding: "utf8" });
   assert.equal(out.status, 0, out.stderr);
   const proposal = JSON.parse(out.stdout);
   assert.ok(Array.isArray(proposal.reasons));
-  delete proposal.reasons;
+  return proposal;
+}
+
+function detect(files) {
+  const { reasons, ...proposal } = propose(files);
   return proposal;
 }
 
@@ -104,6 +109,14 @@ test("a devcontainer built from a Dockerfile proposes that Dockerfile's base ima
     ".devcontainer/devcontainer.json": '{ "build": { "dockerfile": "Dockerfile" } }',
     ".devcontainer/Dockerfile": "FROM mcr.microsoft.com/devcontainers/python:3.12\n",
   }), { ...NONE, image: "mcr.microsoft.com/devcontainers/python:3.12" });
+});
+
+test("an image that isn't an image name is not proposed, and the reasons say why", () => {
+  for (const files of [{ Dockerfile: "FROM alpine;id\n" }, { ".devcontainer.json": '{ "image": "alpine $(id)" }' }]) {
+    const { image, reasons } = propose(files);
+    assert.equal(image, null, JSON.stringify(files));
+    assert.match(reasons.join("\n"), /not an image name/, JSON.stringify(files));
+  }
 });
 
 test("an Image is proposed only for a Dockerfile or a devcontainer", () => {

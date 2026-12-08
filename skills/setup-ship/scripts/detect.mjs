@@ -14,7 +14,7 @@
 //   a lockfile                       -> its package manager's install (package.json alone: npm install)
 //   cypress in package.json          -> `npx cypress install`; check `npx cypress verify`
 //   playwright in package.json       -> `npx playwright install --with-deps`; check `npx playwright --version`
-//   a devcontainer, else a Dockerfile -> Image: the devcontainer's image, or the (final stage's) base image
+//   a devcontainer, else a Dockerfile -> Image: the devcontainer's image, or the (final stage's) base image, when it is an image name
 //   a Tauri config or dependency     -> Mac only: the package.json script running `tauri build`, else `cargo tauri build`
 //   a desktop GUI crate (no Tauri)   -> Mac only: `cargo build --release`
 
@@ -38,6 +38,8 @@ const LOCKFILES = [
   ["composer.lock", "composer", ["composer install"], ["composer --version"]],
   ["go.sum", "go", ["go mod download"], ["go version"]],
 ];
+// What cloud-setup.sh will pull: an image name, never shell.
+const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
 const JS_MANAGERS = new Set(["npm", "yarn", "pnpm", "bun"]);
 const RUN = { npm: "npm run", yarn: "yarn", pnpm: "pnpm run", bun: "bun run" };
 
@@ -84,16 +86,17 @@ export function dockerfileBase(text) {
   return last;
 }
 
+// The image a devcontainer names, or its Dockerfile's base: { image (null if none), source file }, or null without one.
 function devcontainerImage(dir) {
   for (const [path, base] of [[".devcontainer/devcontainer.json", ".devcontainer"], [".devcontainer.json", "."]]) {
     const text = read(dir, path);
     if (text === null) continue;
     const image = text.match(/"image"\s*:\s*"([^"]+)"/);
-    if (image) return [image[1], path];
+    if (image) return { image: image[1], source: path };
     const dockerfile = text.match(/"dockerfile"\s*:\s*"([^"]+)"/);
     const docker = dockerfile && read(dir, join(base, dockerfile[1]));
-    if (docker) return [dockerfileBase(docker), join(base, dockerfile[1])];
-    return [null, path];
+    if (docker) return { image: dockerfileBase(docker), source: join(base, dockerfile[1]) };
+    return { image: null, source: path };
   }
   return null;
 }
@@ -140,16 +143,13 @@ export function detect(dir) {
   }
 
   // Image: a devcontainer says what the project develops in; else the Dockerfile's base.
-  const dev = devcontainerImage(dir);
-  if (dev) {
-    image = dev[0];
-    reasons.push(`${dev[1]}: Image ${image ? `\`${image}\`` : "none (no pullable image found)"}`);
-  } else {
-    const docker = read(dir, "Dockerfile");
-    if (docker !== null) {
-      image = dockerfileBase(docker);
-      reasons.push(`Dockerfile: Image ${image ? `\`${image}\`` : "none (no pullable base image)"}`);
-    }
+  const docker = read(dir, "Dockerfile");
+  const found = devcontainerImage(dir) ?? (docker === null ? null : { image: dockerfileBase(docker), source: "Dockerfile" });
+  if (found) {
+    // The setup script pulls only an image name, so nothing else is proposed.
+    if (found.image && IMAGE_NAME.test(found.image)) image = found.image;
+    const why = !found.image ? "no pullable image found" : `\`${found.image}\` is not an image name`;
+    reasons.push(`${found.source}: Image ${image ? `\`${image}\`` : `none (${why})`}`);
   }
 
   // Mac only: desktop builds.
