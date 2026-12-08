@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -45,6 +45,109 @@ test("thresholds: malformed lines take the defaults, with a warning each", () =>
   assert.equal(out.warnings.length, 2);
   assert.match(out.warnings[0], /Day shift/);
   assert.equal(parseThresholds("Day shift builders: 0").builders, 2);
+});
+
+// --- build environment
+
+const checks = (...cmds) => `## Checks\n\nRequired on \`main\`: \`check\`, and \`ship\`.\n\nRun locally before marking a PR ready: ${cmds.map((c) => `\`${c}\``).join(", ")}\n`;
+const environment = (...lines) => `## Build environment\n\nWhat a build needs.\n\n${lines.map((l) => `- ${l}`).join("\n")}\n\n## Spec labels\n\n- **Setup:** \`not this one\`\n`;
+
+test("environment: a full section, as the template writes it", () => {
+  const md = checks("npm test", "cargo tauri build") + "\n" + environment(
+    "**Builds:** `mac`",
+    "**Mac builds at once:** 2",
+    "**Image:** `ghcr.io/acme/build:1`",
+    "**Setup:** `rustup toolchain install stable`, `npm ci`",
+    "**Check:** `cargo --version`, `npx cypress verify`",
+    "**Mac only:** `cargo tauri build`",
+  );
+  assert.deepEqual(parseBuildEnvironment(md), {
+    declared: true,
+    builds: "mac",
+    macBuildsAtOnce: 2,
+    image: "ghcr.io/acme/build:1",
+    setup: ["rustup toolchain install stable", "npm ci"],
+    check: ["cargo --version", "npx cypress verify"],
+    macOnly: ["cargo tauri build"],
+    localChecks: ["npm test", "cargo tauri build"],
+    macOnlyNotLocal: [],
+    warnings: [],
+  });
+});
+
+test("environment: none values and missing lines take the defaults, without a warning", () => {
+  const out = parseBuildEnvironment(checks("npm test") + environment("**Image:** none", "**Setup:** none", "**Mac only:** none"));
+  assert.deepEqual(out, { ...ENVIRONMENT_DEFAULTS, declared: true, setup: [], check: [], macOnly: [], localChecks: ["npm test"], macOnlyNotLocal: [], warnings: [] });
+  assert.equal(out.builds, "cloud");
+  assert.equal(out.macBuildsAtOnce, 1);
+  assert.equal(out.image, null);
+  assert.deepEqual(out.setup, []);
+});
+
+test("environment: no section means no environment declared", () => {
+  const out = parseBuildEnvironment(checks("npm test") + "\n- **Setup:** `elsewhere`\n");
+  assert.equal(out.declared, false);
+  assert.deepEqual(out.setup, []);
+  assert.equal(out.builds, "cloud");
+  assert.deepEqual(out.warnings, []);
+  assert.deepEqual(parseBuildEnvironment().localChecks, []);
+});
+
+test("environment: a Mac only command not among the local checks is reported", () => {
+  const out = parseBuildEnvironment(checks("npm test") + environment("**Mac only:** `npm test`, `cargo tauri build`"));
+  assert.deepEqual(out.macOnly, ["npm test", "cargo tauri build"]);
+  assert.deepEqual(out.macOnlyNotLocal, ["cargo tauri build"]);
+  assert.match(out.warnings.join("\n"), /cargo tauri build/);
+});
+
+test("environment: a ** glob inside a command is kept whole", () => {
+  const glob = 'npx prettier --check "**/*.md"';
+  const out = parseBuildEnvironment(checks(glob) + environment(`**Mac only:** \`${glob}\``, `**Setup:** \`ls **/*.rs\``));
+  assert.deepEqual(out.macOnly, [glob]);
+  assert.deepEqual(out.macOnlyNotLocal, []);
+  assert.deepEqual(out.setup, ["ls **/*.rs"]);
+  assert.deepEqual(out.warnings, []);
+});
+
+test("environment: unreadable lines take the defaults, with a warning each", () => {
+  const out = parseBuildEnvironment(environment(
+    "**Builds:** sometimes",
+    "**Mac builds at once:** 0",
+    "**Image:** whatever we have",
+    "**Setup:** install everything",
+  ));
+  assert.equal(out.builds, "cloud");
+  assert.equal(out.macBuildsAtOnce, 1);
+  assert.equal(out.image, null);
+  assert.deepEqual(out.setup, []);
+  assert.equal(out.warnings.length, 4);
+  assert.match(out.warnings[0], /Builds/);
+});
+
+test("environment: an Image that isn't an image name is unreadable", () => {
+  for (const image of ["alpine;id", "a b", "-flag", "$(id)"]) {
+    const out = parseBuildEnvironment(environment(`**Image:** \`${image}\``));
+    assert.equal(out.image, null, image);
+    assert.match(out.warnings.join("\n"), /unreadable "Image"/, image);
+  }
+  assert.equal(parseBuildEnvironment(environment("**Image:** `ghcr.io/acme/build@sha256:ab12`")).image, "ghcr.io/acme/build@sha256:ab12");
+});
+
+test("environment: the script reads shipping.md on stdin", () => {
+  const out = run(["environment"], checks("npm test") + environment("**Check:** `node --version`"));
+  assert.equal(out.declared, true);
+  assert.deepEqual(out.check, ["node --version"]);
+});
+
+test("environment: this repo's shipping.md declares an environment its local checks agree with", () => {
+  const md = readFileSync(join(dirname(script), "..", "..", "..", "docs", "agents", "shipping.md"), "utf8");
+  const out = parseBuildEnvironment(md);
+  assert.equal(out.declared, true);
+  assert.deepEqual(out.warnings, []);
+  for (const tool of ["node", "python3", "actionlint", "claude"]) {
+    assert.ok(out.check.some((c) => c.startsWith(`${tool} `)), `a Check command for ${tool}`);
+    assert.ok(out.setup.some((c) => c.includes(tool)), `a Setup command for ${tool}`);
+  }
 });
 
 // --- classification
