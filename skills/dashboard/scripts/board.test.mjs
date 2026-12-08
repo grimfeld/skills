@@ -1375,18 +1375,20 @@ test("decisionFor: the repo matches ignoring case; the key keeps the project's o
   assert.equal(d.pr.url, "https://github.com/Acme/App/pull/40");
 });
 
-test("decisionFor: none for another repo with the same number, another spec, no snapshot or an invalid one", () => {
+test("decisionFor: none for another repo with the same number, another spec, or no snapshot", () => {
   assert.equal(decisionFor("acme/app", 7, withDecisions(decision({ repo: "acme/web" }))), null);
   assert.equal(decisionFor("acme/app", 8, withDecisions(decision())), null);
   assert.equal(decisionFor("acme/app", 7, null), null);
-  assert.equal(decisionFor("acme/app", 7, { ...withDecisions(decision()), passAt: "never" }), null);
 });
 
-test("decisionFor: at most 4 options shown, in order; a null pr gives none", () => {
-  const options = ["a", "b", "c", "d", "e"].map((key, i) => ({ key, text: `Option ${key}`, recommended: i === 4 }));
-  const d = decisionFor("acme/app", 7, withDecisions(decision({ options, pr: null })));
-  assert.deepEqual(d.options.map((o) => o.key), ["a", "b", "c", "d"]);
-  assert.equal(d.pr, null);
+test("decisionFor: at most 4 options shown, in order, the recommended one always among them; a null pr gives none", () => {
+  const options = (rec) => ["a", "b", "c", "d", "e"].map((key) => ({ key, text: `Option ${key}`, recommended: key === rec }));
+  const keys = (rec) => decisionFor("acme/app", 7, withDecisions(decision({ options: options(rec), pr: null }))).options.map((o) => o.key);
+  assert.deepEqual(keys("e"), ["a", "b", "c", "e"], "a recommended fifth replaces the fourth");
+  assert.deepEqual(keys("d"), ["a", "b", "c", "d"]);
+  assert.deepEqual(keys("a"), ["a", "b", "c", "d"]);
+  assert.deepEqual(keys(null), ["a", "b", "c", "d"], "none recommended: the first four");
+  assert.equal(decisionFor("acme/app", 7, withDecisions(decision({ options: options("e"), pr: null }))).pr, null);
 });
 
 test("Decide with a snapshot question: the question is the what line, the row carries the ask; its PR is the decision's", () => {
@@ -1407,6 +1409,8 @@ test("Decide without a matching question, or without a snapshot, is exactly the 
   assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, null), before);
   assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, withDecisions(decision({ repo: "acme/web" }))), before);
   assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, { decisions: [decision()] }), before, "an invalid snapshot pairs nothing");
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, { ...withDecisions(decision()), passAt: "never" }), before, "nor one with a bad field");
+  assert.deepEqual(yourMove("acme/app", [stuckSpec(7)], prs, {}, comments, NOW, { ...withShift({ recoveries: TRIED }), passAt: "never" }), before, "nor its recoveries");
   assert.equal("ask" in before[0], false);
 });
 
@@ -1421,13 +1425,13 @@ test("answerDoc: an option or trimmed free text, when, and who; exactly one of o
 });
 
 test("answerDoc: nothing chosen, blank or overlong text, or an unknown viewer is refused, with the words to show", () => {
-  const pick = { error: "pick an option or write an answer" };
+  const pick = { error: "Pick an option or write an answer." };
   assert.deepEqual(answerDoc({}, NOW, "u_1"), pick);
   assert.deepEqual(answerDoc({ text: "   " }, NOW, "u_1"), pick);
   assert.deepEqual(answerDoc({ option: "" }, NOW, "u_1"), pick);
-  assert.deepEqual(answerDoc({ text: "x".repeat(ANSWER_MAX + 1) }, NOW, "u_1"), { error: `keep the answer under ${ANSWER_MAX} characters` });
+  assert.deepEqual(answerDoc({ text: "x".repeat(ANSWER_MAX + 1) }, NOW, "u_1"), { error: `Keep the answer under ${ANSWER_MAX} characters.` });
   assert.equal(validAnswer(answerDoc({ text: "x".repeat(ANSWER_MAX) }, NOW, "u_1").doc)?.text.length, ANSWER_MAX);
-  for (const by of [null, undefined, ""]) assert.deepEqual(answerDoc({ option: "a" }, NOW, by), { error: "couldn't tell who you are: try again" });
+  for (const by of [null, undefined, ""]) assert.deepEqual(answerDoc({ option: "a" }, NOW, by), { error: "Couldn't tell who you are: try again." });
 });
 
 test("validAnswer: exactly one of option and text, a time and who; anything else is null", () => {
@@ -1498,7 +1502,6 @@ test("decisionFor: one recovery isn't tried twice; another repo's recoveries don
   const d = decisionFor("Acme/App", 7, withShift({ recoveries: TRIED.map((r) => ({ ...r, repo: "ACME/app" })) }));
   assert.equal(d.kind, "tried");
   assert.equal(d.key, "answers/Acme~App~7");
-  assert.equal(decisionFor("acme/app", 7, { ...withShift({ recoveries: TRIED }), passAt: "never" }), null, "an invalid snapshot pairs nothing");
   const dotted = decisionFor("acme/app", 7, withShift({ recoveries: [TRIED[0], { ...TRIED[1], cause: " crashed again. " }] }));
   assert.equal(dotted.question, "The shift tried twice: crashed again. Decide: retry, give guidance, or close", "the cause's own full stop isn't doubled");
 });
@@ -1549,4 +1552,25 @@ test("mergeAnswers: a later read that still has it keeps it shown", () => {
   assert.deepEqual([...shown.keys()].sort(), ["answers/acme~app~7", "answers/acme~app~8"]);
   assert.equal(keptSaved.size, 1);
   assert.deepEqual(mergeAnswers(new Map(), read, 2000).shown, read, "nothing saved: the read as it is");
+});
+
+import { isAnswerKey, choiceOf, OTHER_CHOICE, DB_UNREACHABLE } from "./board.mjs";
+
+test("isAnswerKey: answerKey's paths, and nothing else", () => {
+  for (const [project, spec] of [["acme/app", 7], ["acme/my.app-2", 306], ["Acme/App_x", 1]]) assert.equal(isAnswerKey(answerKey(project, spec)), true, answerKey(project, spec));
+  for (const key of ["shift/snapshot", "answers/acme~app", "answers/acme~app~x", "answers/acme/app~7", "answers/acme~app~7/x", "answers/acme~app~7~8",
+    "answers/~app~7", "x/answers/acme~app~7", "answers/acme~app~7\n", "", null, undefined, 7]) assert.equal(isAnswerKey(key), false, String(key));
+});
+
+test("choiceOf: the form's choice as answerDoc takes it", () => {
+  assert.deepEqual(choiceOf({ choice: "a", text: "ignored" }), { option: "a" });
+  assert.deepEqual(choiceOf({ choice: OTHER_CHOICE, text: "keep WebKit" }), { text: "keep WebKit" });
+  assert.deepEqual(choiceOf({ choice: OTHER_CHOICE }), { text: "" });
+  for (const form of [{}, { choice: undefined, text: "x" }, { choice: "" }, null, undefined]) assert.deepEqual(choiceOf(form), {}, JSON.stringify(form));
+  assert.deepEqual(answerDoc(choiceOf({ choice: OTHER_CHOICE, text: " x " }), NOW, "u_1").doc.text, "x");
+});
+
+test("answerWriteError: a database the page can't reach says DB_UNREACHABLE", () => {
+  assert.equal(DB_UNREACHABLE, "This page can't reach its database: reload it, then answer again.");
+  for (const code of ["not_granted", "capability_disabled", "capability_removed", "revoked"]) assert.equal(answerWriteError({ code }), DB_UNREACHABLE, code);
 });

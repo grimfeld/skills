@@ -515,7 +515,7 @@ const MOVE_RULES = {
 //   issues, prs, now: as toCards takes them
 //   checks: as toCards takes them, each also carrying pull_request_read get's mergeable_state when read
 //   comments: { [specNumber]: issue_read get_comments items }, for the specs commentSpecs names
-//   snapshot: the shift's snapshot document as read (validated here), or null
+//   snapshot: the shift's snapshot document as read (validated here, once, for every row), or null
 // Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
 //   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null), and, only
 //     when the snapshot has a question for the spec, ask (decisionFor's, without its pr)
@@ -524,7 +524,7 @@ const MOVE_RULES = {
 //   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
 //   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
 export function yourMove(project, issues, prs, checks, comments, now, snapshot = null) {
-  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now, snapshot };
+  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now, snapshot: validSnapshot(snapshot) };
   const place = (rules, item) => { const rule = rules.find((r) => r.when(item, ctx)); return rule ? rule.row(project, item, ctx) : null; };
   return [...(issues ?? []).map((i) => place(MOVE_RULES.issues, i)), ...(prs ?? []).map((p) => place(MOVE_RULES.prs, p))].filter(Boolean);
 }
@@ -696,20 +696,30 @@ const SHOWN_OPTIONS = 4;
 // The answer document's path for a project's spec: answers/<owner>~<repo>~<spec>, owner and repo
 // spelled as the project is.
 export const answerKey = (project, spec) => `${ANSWERS}/${project.split("/").join("~")}~${spec}`;
+// Whether key is such a path (the only documents the page writes).
+const ANSWER_KEY = new RegExp(`^${ANSWERS}/[^/~]+~[^/~]+~\\d+$`);
+export const isAnswerKey = (key) => typeof key === "string" && ANSWER_KEY.test(key);
+
+// The options a question shows: the first SHOWN_OPTIONS in order, or, when the recommended one is past
+// them, the first SHOWN_OPTIONS - 1 and the recommended one (the owner always sees the shift's pick).
+function shownOptions(options) {
+  const rec = options.findIndex((o) => o.recommended);
+  return rec < SHOWN_OPTIONS ? options.slice(0, SHOWN_OPTIONS) : [...options.slice(0, SHOWN_OPTIONS - 1), options[rec]];
+}
 
 // The snapshot's question for a project's spec: its decisions entry whose repo is the project (ignoring
-// case) and whose spec is the number, from a snapshot validSnapshot accepts. → { kind: "question", key
-// (answerKey), question, category, options (the first SHOWN_OPTIONS, in order), other (the free-text
-// choice's label), pr ({ number, url } in the project, or null) }, or triedTwice's ask, or null.
-export function decisionFor(project, spec, snapshot) {
-  const snap = snapshot ? validSnapshot(snapshot) : null;
+// case) and whose spec is the number. snap: a snapshot validSnapshot accepted (yourMove validates it),
+// or null. → { kind: "question", key (answerKey), question, category, options (shownOptions', in order),
+// other (the free-text choice's label), pr ({ number, url } in the project, or null) }, or triedTwice's
+// ask, or null.
+export function decisionFor(project, spec, snap) {
   if (!snap) return null;
   const same = (x) => x.repo.toLowerCase() === project.toLowerCase() && x.spec === spec;
   const d = snap.decisions.find(same);
   if (!d) return triedTwice(project, spec, snap.recoveries.filter(same));
   return {
     kind: "question", key: answerKey(project, spec), question: d.question, category: d.category,
-    options: d.options.slice(0, SHOWN_OPTIONS).map(({ key, text, recommended }) => ({ key, text, recommended })),
+    options: shownOptions(d.options).map(({ key, text, recommended }) => ({ key, text, recommended })),
     other: "Other", pr: d.pr == null ? null : prLink(project, d.pr),
   };
 }
@@ -735,14 +745,23 @@ const answerShape = shape({ option: optional((v) => typeof v === "string" && v !
 // The answer, when its shape holds (exactly one of option and text); else null.
 export const validAnswer = (doc) => (answerShape(doc) && (doc.option != null) !== (doc.text != null) ? doc : null);
 
+// The form's Other choice (free text): no option key can be it (a key is snapshot text).
+export const OTHER_CHOICE = "\u0000other";
+// A Decide row's form state ({ choice: an option key | OTHER_CHOICE | undefined, text }) → the choice
+// answerDoc takes: { option }, { text } for Other, or {} when nothing is chosen.
+export function choiceOf(form) {
+  if (form?.choice === OTHER_CHOICE) return { text: form.text ?? "" };
+  return typeof form?.choice === "string" && form.choice !== "" ? { option: form.choice } : {};
+}
+
 // The answer document for a choice ({ option } or { text }), at now (ms), by (the viewer's id).
-// → { doc }, or { error } with the words to show under Answer, when nothing is written.
+// → { doc }, or { error }, the sentence to show under Answer as it is, when nothing is written.
 export function answerDoc(choice, now, by) {
   const option = typeof choice?.option === "string" && choice.option !== "" ? choice.option : null;
   const text = !option && typeof choice?.text === "string" ? choice.text.trim() : "";
-  if (!option && !text) return { error: "pick an option or write an answer" };
-  if (text.length > ANSWER_MAX) return { error: `keep the answer under ${ANSWER_MAX} characters` };
-  if (typeof by !== "string" || by === "") return { error: "couldn't tell who you are: try again" };
+  if (!option && !text) return { error: "Pick an option or write an answer." };
+  if (text.length > ANSWER_MAX) return { error: `Keep the answer under ${ANSWER_MAX} characters.` };
+  if (typeof by !== "string" || by === "") return { error: "Couldn't tell who you are: try again." };
   return { doc: { ...(option ? { option } : { text }), answeredAt: new Date(now).toISOString(), by } };
 }
 
@@ -772,14 +791,15 @@ export function mergeAnswers(saved, read, readStartedAt) {
 // The words for a failed answer write, by the database's error code (db.d.ts's DbErrorCode). The
 // answers rule is admin, so a viewer below it is refused invalid_argument. Codes not listed (unavailable,
 // one added later) may have saved: reload before answering again.
+export const DB_UNREACHABLE = "This page can't reach its database: reload it, then answer again.";
 const ANSWER_REFUSED = {
   invalid_argument: "Only the dashboard's owner and editors can answer here. Nothing was saved.",
   quota_exceeded: "The dashboard's database is full, so the answer wasn't saved. Answer on the PR instead.",
   resource_exhausted: "Too many saves just now: wait a minute, then answer again.",
-  not_granted: "This page can't reach its database: reload it, then answer again.",
-  capability_disabled: "This page can't reach its database: reload it, then answer again.",
-  capability_removed: "This page can't reach its database: reload it, then answer again.",
-  revoked: "This page can't reach its database: reload it, then answer again.",
+  not_granted: DB_UNREACHABLE,
+  capability_disabled: DB_UNREACHABLE,
+  capability_removed: DB_UNREACHABLE,
+  revoked: DB_UNREACHABLE,
 };
 export function answerWriteError(e) {
   const code = e?.code ?? "unavailable";

@@ -163,8 +163,9 @@ test("the database: reads in readSnapshot and readAnswers, one write in writeAns
   assert.doesNotMatch(read + answers, /\.(set|update|delete|add|acquire|onSnapshot)\(/, "the reads write nothing");
   assert.doesNotMatch(page, /onSnapshot|\.acquire\(|\bdb\.\w+\([^)]*\)\.(update|delete)\(/, "no subscription, update or delete anywhere");
   // The one write: refused unless the path is an answers/<owner>~<repo>~<spec> document and the body a valid answer.
-  assert.match(page, /const ANSWER_PATH = \/\^answers\\\/\[\^\/~\]\+~\[\^\/~\]\+~\\d\+\$\/;/);
-  assert.match(write, /^async function writeAnswer\(key, doc\) \{\n\s*if \(!ANSWER_PATH\.test\(key\) \|\| !validAnswer\(doc\)\) throw [^\n]*\n\s*const db = await use\("db"\);/,
+  assert.match(board, /const ANSWER_KEY = new RegExp\(`\^\$\{ANSWERS\}\/\[\^\/~\]\+~\[\^\/~\]\+~\\\\d\+\$`\);\nexport const isAnswerKey = \(key\) => typeof key === "string" && ANSWER_KEY\.test\(key\);/);
+  assert.doesNotMatch(page, /\b(const|let|function) (isAnswerKey|ANSWER_KEY)\b/, "the page doesn't define its own");
+  assert.match(write, /^async function writeAnswer\(key, doc\) \{\n\s*if \(!isAnswerKey\(key\) \|\| !validAnswer\(doc\)\) throw [^\n]*\n\s*const db = await use\("db"\);/,
     "the path and the shape are checked before the database is reached");
   assert.equal([...page.matchAll(/(?<!function )writeAnswer\(/g)].length, 1, "one writeAnswer call");
   const answer = page.match(/function answerAction\(row\) \{[^]*?\n  \}\n/)?.[0];
