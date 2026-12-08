@@ -109,6 +109,22 @@ at once; without them it uses the values below.
 - **Day shift:** ≤200 lines, 1 behaviour
 - **Day shift builders:** 2
 
+## Build environment
+
+What a build of this project needs, in a cloud session or on a Mac. **Setup** installs the project's toolchains,
+**Check** proves each one works, and **Mac only** names the local checks a cloud session can't run (over 30 GB of disk,
+a single command over 10 minutes, a GUI or hardware, macOS-only tools); each one is also on the local checks line
+above. **Image** is a container image Setup pulls; commands that run in it carry their own `docker run …` prefix.
+**Builds** is where builds run, `cloud` or `mac`, and **Mac builds at once** how many run on a Mac at the same time.
+Commands are in backticks, separated by commas; "none" leaves a line empty. Re-run `/ship:setup-ship` to change them.
+
+- **Builds:** __BUILDS__
+- **Mac builds at once:** __MAC_BUILDS_AT_ONCE__
+- **Image:** __BUILD_IMAGE__
+- **Setup:** __BUILD_SETUP__
+- **Check:** __BUILD_CHECK__
+- **Mac only:** __BUILD_MAC_ONLY__
+
 ## Spec labels
 
 Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:building` → `spec:in-review`, or
