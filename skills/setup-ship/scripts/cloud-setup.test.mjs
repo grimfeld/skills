@@ -11,14 +11,15 @@ const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "cloud-setup.sh");
 const repo = join(here, "..", "..", "..");
 
-// A temp folder holding shipping.md with the given Build environment lines (null: no section).
-function project(lines) {
+// A temp folder holding shipping.md. md is its text, or a function of the folder giving it (for marker paths).
+function project(md) {
   const dir = mkdtempSync(join(tmpdir(), "cloud-setup-"));
-  const section = lines === null ? "" : `## Build environment\n\nWhat a build needs.\n\n${lines.join("\n")}\n\n`;
-  writeFileSync(join(dir, "shipping.md"),
-    `# Shipping\n\n## Checks\n\n- **Setup:** \`touch ${join(dir, "outside")}\`\n\n${section}## Spec labels\n\n- **Image:** \`not/this\`\n`);
+  writeFileSync(join(dir, "shipping.md"), typeof md === "function" ? md(dir) : md);
   return dir;
 }
+
+// shipping.md holding only a Build environment section with these lines.
+const environment = (...lines) => `## Build environment\n\n${lines.join("\n")}\n`;
 
 function run(dir, env = {}, path = process.env.PATH) {
   return spawnSync("bash", [script, join(dir, "shipping.md")], {
@@ -30,45 +31,38 @@ function run(dir, env = {}, path = process.env.PATH) {
 const remote = { CLAUDE_CODE_REMOTE: "true" };
 
 test("does nothing unless CLAUDE_CODE_REMOTE is true", () => {
-  const dir = project([]);
-  const marker = join(dir, "a");
-  writeFileSync(join(dir, "shipping.md"), `## Build environment\n\n- **Setup:** \`touch ${marker}\`\n`);
+  const dir = project((d) => environment(`- **Setup:** \`touch ${join(d, "a")}\``));
   for (const env of [{}, { CLAUDE_CODE_REMOTE: "false" }, { CLAUDE_CODE_REMOTE: "1" }]) {
     const out = run(dir, env);
     assert.equal(out.status, 0, out.stderr);
-    assert.equal(existsSync(marker), false, JSON.stringify(env));
+    assert.equal(existsSync(join(dir, "a")), false, JSON.stringify(env));
   }
 });
 
-let scratch;
-function dir0() { return (scratch ??= mkdtempSync(join(tmpdir(), "cloud-setup-"))); }
-
 test("runs every Setup command in a cloud session, and only the section's", () => {
-  const dir = project(null);
-  const [a, b] = [join(dir, "a"), join(dir, "b")];
-  writeFileSync(join(dir, "shipping.md"), readFileSync(join(dir, "shipping.md"), "utf8").replace("## Spec labels",
-    `## Build environment\n\n- **Builds:** \`cloud\`\n- **Image:** none\n- **Setup:** \`touch ${a}\`, \`command -v true >/dev/null || exit 1; echo hi > ${b}\`\n- **Check:** \`touch ${join(dir, "check")}\`\n\n## Spec labels`));
+  const dir = project((d) => `# Shipping\n\n## Checks\n\n- **Setup:** \`touch ${join(d, "outside")}\`\n\n` +
+    environment("- **Builds:** `cloud`", "- **Image:** none",
+      `- **Setup:** \`touch ${join(d, "a")}\`, \`command -v true >/dev/null || exit 1; echo hi > ${join(d, "b")}\``,
+      `- **Check:** \`touch ${join(d, "check")}\``) +
+    "\n## Spec labels\n\n- **Image:** `not/this`\n");
   const out = run(dir, remote);
   assert.equal(out.status, 0, out.stderr);
-  assert.ok(existsSync(a), "first Setup command ran");
-  assert.equal(readFileSync(b, "utf8"), "hi\n", "second Setup command ran whole");
+  assert.ok(existsSync(join(dir, "a")), "first Setup command ran");
+  assert.equal(readFileSync(join(dir, "b"), "utf8"), "hi\n", "second Setup command ran whole");
   assert.equal(existsSync(join(dir, "check")), false, "Check commands are the builder's, not setup's");
   assert.equal(existsSync(join(dir, "outside")), false, "a Setup line outside the section is ignored");
 });
 
 test("a failing Setup command is printed, the others still run, and it exits 0", () => {
-  const dir = project([]);
-  const [a, c] = [join(dir, "a"), join(dir, "c")];
-  writeFileSync(join(dir, "shipping.md"),
-    `## Build environment\n\n- **Setup:** \`touch ${a}\`, \`exit 3\`, \`touch ${c}\`\n`);
+  const dir = project((d) => environment(`- **Setup:** \`touch ${join(d, "a")}\`, \`exit 3\`, \`touch ${join(d, "c")}\``));
   const out = run(dir, remote);
   assert.equal(out.status, 0);
-  assert.ok(existsSync(a) && existsSync(c), "commands before and after the failing one ran");
+  assert.ok(existsSync(join(dir, "a")) && existsSync(join(dir, "c")), "commands before and after the failing one ran");
   assert.match(out.stdout, /failed \(exit 3\): `exit 3`/);
 });
 
 test("without a Build environment section it exits 0 doing nothing", () => {
-  const dir = project(null);
+  const dir = project((d) => `# Shipping\n\n## Checks\n\n- **Setup:** \`touch ${join(d, "outside")}\`\n`);
   const out = run(dir, remote);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(existsSync(join(dir, "outside")), false);
@@ -76,19 +70,20 @@ test("without a Build environment section it exits 0 doing nothing", () => {
 });
 
 test("without a shipping.md it exits 0 doing nothing", () => {
-  const out = spawnSync("bash", [script, join(dir0(), "missing.md")], { encoding: "utf8", env: { ...process.env, ...remote } });
+  const missing = join(mkdtempSync(join(tmpdir(), "cloud-setup-")), "missing.md");
+  const out = spawnSync("bash", [script, missing], { encoding: "utf8", env: { ...process.env, ...remote } });
   assert.equal(out.status, 0, out.stderr);
 });
 
 test("Setup none runs nothing", () => {
-  const dir = project(["- **Image:** none", "- **Setup:** none"]);
+  const dir = project(environment("- **Image:** none", "- **Setup:** none"));
   const out = run(dir, remote);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout, "");
 });
 
 test("an Image is pulled before the Setup commands, and a failed pull is printed", () => {
-  const dir = project([]);
+  const dir = project("");
   const bin = join(dir, "bin");
   const log = join(dir, "log");
   mkdirSync(bin);
@@ -97,15 +92,13 @@ test("an Image is pulled before the Setup commands, and a failed pull is printed
   chmodSync(join(bin, "docker"), 0o755);
   const path = `${bin}:${process.env.PATH}`;
 
-  writeFileSync(join(dir, "shipping.md"),
-    `## Build environment\n\n- **Image:** \`ghcr.io/acme/build:1.2\`\n- **Setup:** \`echo setup >> ${log}\`\n`);
+  writeFileSync(join(dir, "shipping.md"), environment("- **Image:** `ghcr.io/acme/build:1.2`", `- **Setup:** \`echo setup >> ${log}\``));
   let out = run(dir, remote, path);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(readFileSync(log, "utf8"), "docker pull ghcr.io/acme/build:1.2\nsetup\n");
 
   writeFileSync(log, "");
-  writeFileSync(join(dir, "shipping.md"),
-    `## Build environment\n\n- **Image:** \`bad/image\`\n- **Setup:** \`echo setup >> ${log}\`\n`);
+  writeFileSync(join(dir, "shipping.md"), environment("- **Image:** `bad/image`", `- **Setup:** \`echo setup >> ${log}\``));
   out = run(dir, remote, path);
   assert.equal(out.status, 0);
   assert.equal(readFileSync(log, "utf8"), "docker pull bad/image\nsetup\n");
