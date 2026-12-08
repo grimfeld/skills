@@ -423,8 +423,9 @@ function flag(rest, name) {
   return i === -1 ? undefined : rest[i + 1];
 }
 
-// limitReset: () => the log's usage-limit reset still ahead, or null (shift.mjs reads its log).
-export function main(argv, { limitReset = () => null } = {}) {
+// limitReset: () => the log's usage-limit reset still ahead, or null (shift.mjs reads its log);
+// hold: (plan) => the plan as the pass may run it (shift.mjs empties start and rerun while the token fails).
+export function main(argv, { limitReset = () => null, hold = (plan) => plan } = {}) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "green-choice": {
@@ -439,7 +440,7 @@ export function main(argv, { limitReset = () => null } = {}) {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
       const reset = limitReset();
       const plan = greenPlan(input, { jobs: readGreenJobs(), limitReset: reset });
-      return print({ limitReset: reset, ...plan });
+      return print(hold({ limitReset: reset, ...plan }));
     }
     case "green-start": {
       if (!rest.includes("--pr") || !rest.includes("--action")) throw new Error("green-start takes --repo <owner/repo> --pr <n> --branch <head branch> --head <sha> --action merge|fix [--default <sha>]");

@@ -1,5 +1,5 @@
 // The shift's config and repo helpers, and its private folders under ~/.ship/shift: shared by
-// shift.mjs, copies.mjs and green.mjs, so none imports another's command line. No command line of its own.
+// every script of the shift, so none imports another's command line. No command line of its own.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ export function checkRepo(repo) {
 export const sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 // An issue's or a PR's label names, from GitHub's label objects or plain names.
-export const labelNames = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
+export const labelNames = (issue) => (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
 
 // ship's git on a clone whose worktree holds the PR's code (a prepared copy's, a green job's) runs
 // with hooks and fsmonitor off, so no hook or fsmonitor command the PR's code planted runs. That is
@@ -105,13 +105,15 @@ export const PRIVATE_DIR = 0o700;
 export const PRIVATE_FILE = 0o600;
 export const PRIVATE_EXECUTABLE = 0o700;
 export const LABEL = "ship.shift";
+// The job runs a pass every INTERVAL seconds.
+export const INTERVAL = 600;
 
 export function shiftDirs(env = process.env) {
   const home = env.SHIP_HOME || join(homedir(), ".ship");
   const dir = join(home, "shift");
   return {
     home, dir, config: join(dir, "config.json"), log: join(dir, "shift.log"), lock: join(dir, "pass.lock"),
-    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"), tmp: join(dir, "tmp"),
+    wrapper: join(dir, "pass.sh"), launchdLog: join(dir, "launchd.log"), tmp: join(dir, "tmp"), lastPass: join(dir, "last-pass.json"),
     plist: join(env.HOME || homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
   };
 }

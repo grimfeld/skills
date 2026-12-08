@@ -30,7 +30,7 @@
 //     lock prints {acquired, pid}: acquired false, with the holder's pid, while a live pass holds
 //     it (or a lock under 5 seconds old has no pid yet: pid null), and the pass exits at once; a
 //     lock whose pid is dead is taken over atomically (rename). Acquired, it also prints `tmp`,
-//     ~/.ship/shift/tmp (0700): the only folder a pass may write files in. unlock removes it only for the pid that holds
+//     ~/.ship/shift/tmp (0700): the only folder a pass may write files in, and records the pass's start in ~/.ship/shift/last-pass.json ({at, pid}). unlock removes it only for the pid that holds
 //     it, and prints {released, pid}. Both exit 0; read the JSON.
 //
 //   install-files --claude <absolute path to claude>
@@ -88,9 +88,21 @@
 //     Prepared copies of flagged PRs (spec #318): see copies.mjs, which holds their rules; this
 //     script only dispatches their command lines.
 //
+//   classify < pass.json / status --status <file>
+//     Supervision (spec #316): every build in flight or just reported, classified, and the text of
+//     /ship:shift status. See supervise.mjs, which holds their rules; this script only dispatches
+//     their command lines. `lock` records when each pass started (last-pass.json) for status.
+//
+//   token [--missing] / notify < pass.json
+//     Telling the owner (spec #316): the token's check and the notifications for a failing token
+//     and a crucial decision waiting. See notify.mjs. While the last check failed, queue,
+//     green-plan and copies start nothing (their dispatch, relaunch, start, rerun, prepare and
+//     refresh are empty, and `token` names the failure).
+//
 //   green-choice, green-plan, green-start, green-marker, green-comment, green-section
 //     Keeping ready PRs green (spec #317): see green.mjs, which holds their rules; this script only
-//     dispatches their command lines (green-plan with the usage limit read from the log).
+//     dispatches their command lines (green-plan with the usage limit read from the log, and held
+//     while the token fails).
 //
 //   log < {"event": "<name>", …}
 //     Appends the event to ~/.ship/shift/shift.log (0600), with its time, and prints it. Events
@@ -100,7 +112,7 @@
 //
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -108,11 +120,15 @@ import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { DEFAULT_CONFIG, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { DEFAULT_CONFIG, INTERVAL, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { STARTS, readNotified, refuseWhileFailing } from "./notify.mjs";
+import { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom } from "./log.mjs";
 
 // The config and repo helpers live in config.mjs, which copies.mjs shares; they are part of this
 // script's interface too.
-export { DEFAULT_CONFIG, LABEL, addRepo, checkRepo, isManaged, isRepo, parseConfig, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig };
+export { DEFAULT_CONFIG, INTERVAL, LABEL, addRepo, checkRepo, isManaged, isRepo, parseConfig, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig };
+// shift.log's helpers live in log.mjs, which supervise.mjs and recover.mjs share.
+export { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -189,19 +205,6 @@ function rotate(list, after) {
 // The two tiers the free slots go to, in order: priority:high specs, then the rest.
 const TIERS = Object.freeze(["priority", "rest"]);
 const issueKey = (repo, number) => `${repo.toLowerCase()}#${Number(number)}`;
-
-// The log's word on a spec GitHub may not show yet: its latest `dispatched` or `uncertain` event,
-// by issueKey. A pass logs a cloud start before posting its comment, and an uncertain start (one
-// that timed out) has none at all.
-export function loggedStarts(lines) {
-  const out = new Map();
-  for (const e of events(lines)) {
-    if ((e.event === "dispatched" || e.event === "uncertain") && isRepo(e.repo) && Number.isInteger(e.number)) {
-      out.set(issueKey(e.repo, e.number), e);
-    }
-  }
-  return out;
-}
 
 // How one issue stands for the queue: in flight from its comment (`comment`), in flight from the
 // log alone (`logged`: started, its dispatched comment not posted yet), held after a start that
@@ -344,104 +347,22 @@ export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new
   return { now: now.toISOString(), cap, limitReset: reset, after, ...plan };
 }
 
-// --- dispatch: the usage limit and the log
-
-// shift.log, one JSON object per line, appended by `shift.mjs log`. Events:
-//   {"at", "event": "dispatched", "repo", "number", "host", "session"|"record": {id, log}}  one per
-//     dispatch, logged before its comment is posted; the latest one's repo starts the next pass's
-//     round-robin after it, and one newer than its issue's latest status is in flight (loggedStarts).
-//   {"at", "event": "uncertain", "repo", "number"}  a cloud start that timed out: it may have
-//     started, so the next pass holds the spec.
-//   {"at", "event": "usage-limit", "reset", "parsed", "message"}  a `claude --cloud` start that
-//     failed on the account's usage limit: nothing is dispatched before `reset`. parsed false: the
-//     message had no readable reset time, so the shift waits an hour (RESET_GUESS_MS) and tries again.
-// Other events are allowed; readers skip what they don't know, and any line that isn't JSON.
-export const RESET_GUESS_MS = 3600_000;
-
-export const isUsageLimit = (text) => /usage limit|hit your limit|limit reached|limit will reset/i.test(String(text ?? ""));
-
-// The reset time a usage-limit message gives, as the next such time after `now`:
-// "…|<epoch seconds>" (claude's machine-readable form), an ISO time, or a clock time
-// ("resets 3pm", "resets at 1:30am", "resets 15:00"), read in the Mac's local time.
-// → {reset: ISO string, parsed}; none readable: an hour from now, parsed false.
-export function resetFrom(message, now = new Date()) {
-  const text = String(message ?? "");
-  const epoch = text.match(/\|\s*(\d{10})\b/);
-  if (epoch) return { reset: new Date(Number(epoch[1]) * 1000).toISOString(), parsed: true };
-  const iso = text.match(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})\b/);
-  if (iso && !Number.isNaN(Date.parse(iso[0]))) return { reset: new Date(iso[0]).toISOString(), parsed: true };
-  const clock = text.match(/\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
-  if (clock) {
-    let h = Number(clock[1]);
-    const m = Number(clock[2] ?? 0);
-    const ampm = clock[3]?.toLowerCase();
-    if (ampm) h = (h % 12) + (ampm === "pm" ? 12 : 0);
-    if (h < 24 && m < 60 && (ampm || clock[2] !== undefined)) {
-      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
-      if (at <= now) at.setDate(at.getDate() + 1);
-      return { reset: at.toISOString(), parsed: true };
-    }
-  }
-  return { reset: new Date(now.getTime() + RESET_GUESS_MS).toISOString(), parsed: false };
-}
-
-const events = (lines) => (lines ?? []).flatMap((l) => {
-  try {
-    const e = JSON.parse(l);
-    return isObject(e) ? [e] : [];
-  } catch { return []; }
-});
-
-// The reset time of the log's latest usage-limit stop, while it is still ahead of `now`; else null.
-export function limitReset(lines, now = new Date()) {
-  const last = events(lines).filter((e) => e.event === "usage-limit").at(-1);
-  return last && Date.parse(last.reset) > now.getTime() ? last.reset : null;
-}
-
-// The repo of the log's latest dispatch, or null.
-export const lastDispatchedRepo = (lines) => events(lines).filter((e) => e.event === "dispatched" && typeof e.repo === "string").at(-1)?.repo ?? null;
-
-// The line `log` appends: the event with its time; a usage-limit one with its reset (from its
-// message unless given) and its message scrubbed to one line (claude's output is untrusted).
-export function logEvent(event, now = new Date()) {
-  if (!isObject(event) || typeof event.event !== "string" || !event.event) throw new Error("log takes a JSON object with an `event` name");
-  const out = { at: now.toISOString(), ...event };
-  if (event.message !== undefined) out.message = scrub(String(event.message));
-  if (event.event === "usage-limit" && typeof event.reset !== "string") Object.assign(out, resetFrom(event.message, now));
-  return out;
-}
-
-export function readLog(dirs) {
-  try {
-    return readFileSync(dirs.log, "utf8").split("\n").filter((l) => l.trim());
-  } catch (e) {
-    if (e.code === "ENOENT") return [];
-    throw e;
-  }
-}
-
-export function appendLog(dirs, event, now = new Date()) {
-  const line = logEvent(event, now);
-  privateDirs(dirs);
-  appendFileSync(dirs.log, JSON.stringify(line) + "\n", { mode: PRIVATE_FILE });
-  chmodSync(dirs.log, PRIVATE_FILE);
-  return line;
-}
-
 // --- dispatch: starting a cloud build
 
 const BUILDER_TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
 const SESSION_CHECK_TEMPLATE = join(HERE, "..", "templates", "session-check.md");
 export const START_TIMEOUT_MS = 5 * 60_000;
 
-const buildOf = ({ kind, number }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number] }])[0];
+const buildOf = ({ kind, number, resume = false }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number], resume: Boolean(resume) }])[0];
 
 // What a cloud build is started with: the session check (templates/session-check.md: the
 // session itself checks it has the ship plugin and no connectors, and stops stuck if not), then
-// night-shift's builder prompt for the one spec or bug, filled as the Mac runner fills it, host cloud.
-export function cloudPrompt({ repo, kind = "spec", number }, { builder = readFileSync(BUILDER_TEMPLATE, "utf8"), check = readFileSync(SESSION_CHECK_TEMPLATE, "utf8") } = {}) {
+// night-shift's builder prompt for the one spec or bug, filled as the Mac runner fills it, host cloud;
+// with resume (a spec only: a recovery, recover.mjs), `build-spec #<n> unattended resume`.
+export function cloudPrompt({ repo, kind = "spec", number, resume = false }, { builder = readFileSync(BUILDER_TEMPLATE, "utf8"), check = readFileSync(SESSION_CHECK_TEMPLATE, "utf8") } = {}) {
   checkRepo(repo);
-  const build = buildOf({ kind, number });
+  if (resume && kind !== "spec") throw new Error("only a spec resumes");
+  const build = buildOf({ kind, number, resume });
   return check.replaceAll("{{ISSUES}}", `#${Number(number)}`) + fillBuilderPrompt(builder, { repo, build, host: "cloud" });
 }
 
@@ -549,7 +470,6 @@ export function passArgv(extra = [], tools = passTools()) {
 // --- the launchd job
 
 export const PLIST_TEMPLATE = join(HERE, "..", "templates", "launchd.plist");
-export const INTERVAL = 600;
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
@@ -581,9 +501,10 @@ export function renderPlist({ label = LABEL, programArgs, workingDirectory, log,
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 // The script launchd runs: the token goes from the Keychain into GH_TOKEN and nowhere else,
-// then claude runs one pass from the shift's directory. No token: it says so and starts nothing.
-export function renderWrapper({ claude, dir, tools = passTools() }) {
-  for (const [what, path] of [["claude", claude], ["dir", dir]]) {
+// then claude runs one pass from the shift's directory. No token: it says so, records it and
+// notifies the owner once (`shift.mjs token --missing`, with node's absolute path), and starts nothing.
+export function renderWrapper({ claude, dir, tools = passTools(), node = process.execPath, script = join(HERE, "shift.mjs") }) {
+  for (const [what, path] of [["claude", claude], ["dir", dir], ["node", node], ["script", script]]) {
     if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`${what} must be an absolute path: ${JSON.stringify(path)}`);
   }
   return [
@@ -591,6 +512,7 @@ export function renderWrapper({ claude, dir, tools = passTools() }) {
     "# Written by /ship:shift install: launchd runs this about every 10 minutes. Holds no secret.",
     'GH_TOKEN="$(/usr/bin/security find-generic-password -s ship-shift -a github -w)" || {',
     '  echo "shift: no shift token in the Keychain (service ship-shift, account github): run /ship:shift install" >&2',
+    `  ${shq(node)} ${shq(script)} token --missing >/dev/null 2>&1`,
     "  exit 1",
     "}",
     "export GH_TOKEN",
@@ -725,6 +647,13 @@ function pidFlag(cmd, rest) {
 
 function main(argv) {
   const [cmd, ...rest] = argv;
+  // A command that starts something refuses while the token fails (notify.mjs's STARTS), as the
+  // plans that would name it are held.
+  if (STARTS.includes(cmd)) refuseWhileFailing(cmd, readNotified());
+  return route(cmd, rest);
+}
+
+function route(cmd, rest) {
   switch (cmd) {
     case "config":
       return print({ file: shiftDirs().config, ...readConfig() });
@@ -753,7 +682,10 @@ function main(argv) {
     case "lock": {
       const dirs = shiftDirs();
       const got = acquireLock(dirs, pidFlag(cmd, rest));
-      return print(got.acquired ? { ...got, tmp: dirs.tmp } : got);
+      if (!got.acquired) return print(got);
+      // When this pass started: status reads it for the next pass's time.
+      writeFileSync(dirs.lastPass, JSON.stringify({ at: new Date().toISOString(), pid: got.pid }) + "\n", { mode: PRIVATE_FILE });
+      return print({ ...got, tmp: dirs.tmp });
     }
     case "unlock":
       return print(releaseLock(shiftDirs(), pidFlag(cmd, rest)));
@@ -766,14 +698,43 @@ function main(argv) {
       if (Number.isNaN(now.getTime())) throw new Error("--now takes an ISO time");
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
       const records = Object.fromEntries((input?.repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => [r.repo, readRecords(r.repo)]));
-      return print(passPlan(input, { config: readConfig(), lines: readLog(shiftDirs()), now, records }));
+      const plan = passPlan(input, { config: readConfig(), lines: readLog(shiftDirs()), now, records });
+      return import("./notify.mjs").then((notify) => print(notify.holdForToken(plan, notify.readNotified())));
     }
     case "log":
       return print(appendLog(shiftDirs(), JSON.parse(readFileSync(0, "utf8") || "null")));
+    case "token":
+    case "notify":
+      return import("./notify.mjs").then((notify) => notify.main([cmd, ...rest]));
     case "copies":
+      return import("./notify.mjs").then((notify) => {
+        const notified = notify.readNotified();
+        if (notify.tokenFailing(notified)) return print(notify.holdForToken({ prepare: [], refresh: [], remove: [], keep: [], waiting: [] }, notified));
+        return import("./copies.mjs").then((copies) => copies.main([cmd, ...rest]));
+      });
     case "prepare-copy":
     case "try":
       return import("./copies.mjs").then((copies) => copies.main([cmd, ...rest]));
+    case "classify":
+    case "status":
+      return import("./supervise.mjs").then((supervise) => supervise.main([cmd, ...rest]));
+    case "recover":
+      // recover.mjs never imports this script: the slots left after this pass's dispatch, and the
+      // usage-limit reset, are handed over.
+      return Promise.all([import("./recover.mjs"), import("./notify.mjs")]).then(([recover, notify]) => recover.main([cmd, ...rest], {
+        hold: (plan) => notify.holdForToken(plan, notify.readNotified()),
+        slots: ({ repos }, lines, now) => {
+          const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo)]));
+          const p = passPlan({ repos: repos.map((r) => ({ ...r, issues: r.issues ?? [] })) }, { config: readConfig(), lines, now, records });
+          return { free: p.free - p.dispatch.length, limitReset: p.limitReset };
+        },
+      }));
+    case "recovered":
+    case "recovery-status":
+    case "recovery-section":
+    case "follow-up":
+    case "guidance":
+      return import("./recover.mjs").then((recover) => recover.main([cmd, ...rest]));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
     case "green-choice":
@@ -782,16 +743,21 @@ function main(argv) {
     case "green-marker":
     case "green-comment":
     case "green-section":
-      // green.mjs never imports this script: the usage limit, read from shift.log, is handed over.
-      return import("./green.mjs").then((green) => green.main([cmd, ...rest], { limitReset: () => limitReset(readLog(shiftDirs()), new Date()) }));
+      // green.mjs never imports this script: the usage limit, read from shift.log, is handed over,
+      // and so is the token's hold (green-plan starts and re-runs nothing while the token fails).
+      return Promise.all([import("./green.mjs"), import("./notify.mjs")]).then(([green, notify]) =>
+        green.main([cmd, ...rest], {
+          limitReset: () => limitReset(readLog(shiftDirs()), new Date()),
+          hold: (plan) => notify.holdForToken(plan, notify.readNotified()),
+        }));
     case "start-cloud": {
       const spec = flag(rest, "--spec");
       const bug = flag(rest, "--bug");
-      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("start-cloud takes --repo <owner/repo> and --spec <n> or --bug <n>");
-      return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
+      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("start-cloud takes --repo <owner/repo> and --spec <n> or --bug <n>, with --resume for a spec's resume");
+      return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
   }
 }
 

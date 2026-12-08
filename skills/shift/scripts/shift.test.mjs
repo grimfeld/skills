@@ -330,10 +330,18 @@ test("wrapper: with no token in the Keychain it says so and starts no pass", () 
   writeFileSync(join(bin, "claude"), `#!/bin/sh\necho ran > '${dir}/ran'\n`, { mode: 0o755 });
   const sh = renderWrapper({ claude: join(bin, "claude"), dir });
   writeFileSync(join(dir, "pass.sh"), sh);
-  const out = spawnSync("/bin/sh", [join(dir, "pass.sh")], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+  const out = spawnSync("/bin/sh", [join(dir, "pass.sh")], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", SHIP_HOME: join(dir, "ship"), SHIP_NO_NOTIFY: "1" } });
   if (out.status === 0) return; // a Mac whose Keychain has the item: nothing to check here
   assert.match(out.stderr, /no shift token in the Keychain/);
   assert.throws(() => readFileSync(join(dir, "ran")));
+  // It records the missing token, which notifies the owner and holds the next passes' starts.
+  assert.equal(JSON.parse(readFileSync(join(dir, "ship", "shift", "notified.json"), "utf8")).token.state, "missing");
+});
+
+test("wrapper: records a missing token with node's and shift.mjs's absolute paths, the token never named", () => {
+  const sh = renderWrapper({ claude: "/c/claude", dir: "/d", node: "/n/node", script: "/p/shift.mjs" });
+  assert.match(sh, /^  '\/n\/node' '\/p\/shift\.mjs' token --missing >\/dev\/null 2>&1$/m);
+  assert.throws(() => renderWrapper({ claude: "/c/claude", dir: "/d", node: "node" }), /absolute/);
 });
 
 test("wrapper: quotes paths with spaces and quotes; refuses relative ones", () => {
@@ -942,4 +950,14 @@ test("cli: comment prints the dispatched comment from JSON", () => {
 test("pass: the tools allow the green steps through shift.mjs, and still no git or claude", () => {
   for (const cmd of ["node /p/skills/shift/scripts/shift.mjs green-plan", "node /p/skills/shift/scripts/shift.mjs green-start --repo acme/app --pr 7"]) assert.ok(passAllows(cmd), cmd);
   for (const cmd of ["git push origin HEAD:refs/heads/spec/7-x", "claude -p /ship:shift green acme/app#7"]) assert.equal(passAllows(cmd), false, cmd);
+});
+
+test("cli: green-plan, dispatched to green.mjs, starts and re-runs nothing while the token fails", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-green-hold-"));
+  mkdirSync(join(home, "shift"), { recursive: true });
+  writeFileSync(join(home, "shift", "notified.json"), JSON.stringify({ token: { state: "expired", since: "2026-12-08T00:00:00Z", why: "401" } }));
+  const out = spawnSync("node", [script, "green-plan"], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home }, input: JSON.stringify({ repos: [] }) });
+  assert.equal(out.status, 0, out.stderr);
+  const plan = JSON.parse(out.stdout);
+  assert.deepEqual([plan.start, plan.rerun, plan.token], [[], [], "expired"]);
 });

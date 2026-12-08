@@ -243,6 +243,8 @@ export function trustedStatuses(issue) {
       reason: typeof json.reason === "string" ? json.reason : "", output: typeof json.output === "string" ? json.output : "",
       tool: typeof json.tool === "string" ? json.tool : "", command: typeof json.command === "string" ? json.command : "",
       install: Array.isArray(json.install),
+      // A report's PR number (null when none): /ship:shift's supervision reads it.
+      pr: Number.isInteger(json.pr) ? json.pr : null,
     });
   }
   return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
