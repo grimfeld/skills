@@ -196,3 +196,19 @@ test("the pipeline panels make no connector call of their own: Un-approve is the
   // The bucket list is gone.
   assert.doesNotMatch(page, /\b(BUCKETS|sortBucket|renderBoard|renderTabs|renderChips|countPills)\b|id="board"|id="tabs"|id="chips"/);
 });
+
+test("the repo filter makes no connector call: the pills only store the choice, and paint builds everything shown from filterRepo's projects", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const section = page.match(/\/\/ ---- Repo filter:[^]*?\/\/ Renders are coalesced/)?.[0];
+  assert.ok(section, "the repo filter section is found");
+  assert.doesNotMatch(section, /callTool|callWrite|startSession|readOnce|skillAction|labelAction\(|use\(/);
+  assert.match(section, /store\.set\(REPO_CHOICE, full\)/);
+  const paint = page.match(/function paint\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(paint, "paint is found");
+  assert.match(paint, /const inView = filterRepo\(stored, list\);/);
+  for (const use of ["inView.map((full) => projectRow(full))", "inView.flatMap((full) => movesOf(", "inView.reduce(", "joinPipelines(inView.map("]) assert.ok(paint.includes(use), use);
+  // Review links stay trusted: board.mjs's parsing, through outLink (Full report on claude.ai only).
+  const facts = page.match(/function reviewFacts\(item, prefix\) \{[^]*?\n  \}\n/)?.[0];
+  assert.match(facts, /link\(r\?\.reportUrl, "Full report", "report", CLAUDE_ONLY\)/);
+  assert.match(facts, /const a = outLink\(url, text,/);
+});

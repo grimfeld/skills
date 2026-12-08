@@ -56,6 +56,14 @@ header.top {
 header.top h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
 header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* The repo filter: "All repos", then a pill per project; the pressed one is filled. */
+.repo-pills { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.repo-pill {
+  min-height: 32px; padding: 0 12px; border-radius: 999px; cursor: pointer; max-width: 100%;
+  border: 1px solid var(--line); background: var(--surface); font-size: 13px; overflow-wrap: anywhere;
+}
+.repo-pill:hover { border-color: var(--muted); }
+.repo-pill[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 
 .btn {
   min-height: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer;
@@ -275,6 +283,7 @@ details[open] > summary.stage-head::after { transform: rotate(45deg); }
 .stage-notes { margin: 0; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 12px; min-width: 0; }
 .stage-notes a { color: var(--accent); }
 .stage-notes .sep { opacity: 0.6; }
+.stage-notes .fact-warn { color: var(--needs); }
 .stage-act { display: grid; gap: 4px; justify-items: start; padding-top: 4px; }
 .stage-act .btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
 @media (max-width: 720px) {
@@ -287,6 +296,7 @@ details[open] > summary.stage-head::after { transform: rotate(45deg); }
   .move-act .act-note, .move-act .act-error, .move-act .act-done { text-align: left; }
   .project .name a { display: inline-flex; align-items: center; min-height: 44px; }
   .stage-head, .stage-act .btn { min-height: 44px; }
+  .repo-pill { min-height: 44px; }
   .btn.small { min-height: 44px; }
 }
 
@@ -336,6 +346,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     <div class="actions">
       <button class="btn" id="refresh" type="button">Refresh</button>
     </div>
+    <nav class="repo-pills" id="repos" aria-label="Show repos" hidden></nav>
   </header>
 
   <section class="notice" id="connector" hidden>
@@ -1437,6 +1448,26 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text, "data-key": key }) : null;
   };
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  // A PR's review facts, as its bucket card gave them: its risk count (or that the review is out of
+  // date), the PR it lands after when stacked, and its review's Full report (claude.ai only) and Preview
+  // links, all from trusted parsing (trustedReview, landsAfter). A Review row's under move-, a PR stage
+  // item's under stage- data-keys. A spec item has none.
+  function reviewFacts(item, prefix) {
+    const r = item.review;
+    const id = `${item.project}#${item.number}`;
+    const link = (url, text, kind, hosts) => {
+      const a = outLink(url, text, `${prefix}-${kind}:${id}`, hosts);
+      a?.classList.add("fact-link");
+      a?.setAttribute("aria-label", `${text} for PR #${item.number} (opens in a new tab)`);
+      return a;
+    };
+    return [
+      r?.outOfDate ? el("span", { class: "fact-warn", text: "review out of date" })
+        : r?.risks != null ? el("span", { class: r.risks ? "fact-warn" : "", text: r.risks ? plural(r.risks, "risk") : "no risks" }) : null,
+      item.landsAfter ? el("span", { text: `lands after #${item.landsAfter}` }) : null,
+      link(r?.reportUrl, "Full report", "report", CLAUDE_ONLY), link(r?.previewUrl, "Preview", "preview"),
+    ].filter(Boolean);
+  }
   // A PR's Approve or Un-approve (a Review row's Approve, an Approved stage item's Un-approve), with its
   // progress, outcome, error, or why it's off: the gate, or a review missing or out of date (Approve is
   // withheld until the PR is reviewed again). One action state per PR (labelAction's pr:<project>#<n>),
@@ -1503,11 +1534,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const MOVE_FACTS = {
     // A shift question's category ("crucial: scope").
     decide: (row) => (row.ask?.category ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
+    // Its verdict, then reviewFacts (risks or out of date, lands after, Full report, Preview).
     review: (row) => {
       const r = row.review;
-      if (!r) return [el("span", { text: "not reviewed yet" })];
-      if (r.outOfDate) return [el("span", { class: "fact-warn", text: "review out of date" })];
-      return r.verdict ? [el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` })] : [];
+      if (!r) return [el("span", { text: "not reviewed yet" }), ...reviewFacts(row, "move")];
+      const verdict = r.verdict && !r.outOfDate ? el("span", { class: VERDICT_TONE_CLASS[r.tone] ?? "", title: r.line ?? r.verdict, text: `review: ${r.verdict}` }) : null;
+      return [verdict, ...reviewFacts(row, "move")].filter(Boolean);
     },
     // The failing check's cause, in words ("timed out"); a conflict is all in the what line.
     unblock: (row) => (row.check ? [el("span", { class: "fact-bad", text: row.check.cause })] : []),
@@ -1675,10 +1707,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const ref = el("a", { class: "stage-ref", href: item.url, target: "_blank", rel: "noopener", title: `${item.project}#${item.number} ${item.title}`,
       "data-key": `stage-item:${item.project}#${item.number}` },
       el("span", { class: "mono", text: `${repoLabel(item.project, repos)} #${item.number}` }), el("span", { class: "stage-title", text: item.title }));
-    const notes = item.notes.map((n) => {
+    const notes = [...item.notes.map((n) => {
       const href = n.url ? safeUrl(n.url, ["github.com"]) : null;
       return href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text: n.text }) : el("span", { text: n.text });
-    });
+    }), ...reviewFacts(item, "stage")];
     const act = item.action === "unapprove" ? renderLabelAction(item, "stage-act").filter(Boolean) : [];
     return el("li", { class: "stage-item" }, ref,
       notes.length ? el("p", { class: "stage-notes" }, ...notes.flatMap((n, i) => (i ? [sep(), n] : [n]))) : null,
@@ -1720,6 +1752,23 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     $("prs-body").replaceChildren(pipeBar(PIPELINE.prs, pipe.prs, loading),
       el("div", { class: "stages" }, ...PIPELINE.prs.map((s) => stageRow("prs", s, pipe.prs[s.id], opts))));
     for (const id of ["specs", "prs"]) $(id).setAttribute("aria-busy", String(loading));
+  }
+
+  // ---- Repo filter: the header's pills, "All repos" then each project (repoLabel's names), filter the
+  // whole page but the Shift panel. The choice is the viewer's, in browser storage under its own key
+  // (the removed phone chips' "view" is ignored); paint builds rows, stages, counts and project rows
+  // from the projects board.mjs's filterRepo keeps, all of them when the choice is no longer listed.
+  const REPO_CHOICE = "repo";
+  function renderRepoPills(list, picked) {
+    const pill = (full, text) => {
+      const button = el("button", { type: "button", class: "repo-pill", "aria-pressed": String(full === picked), "data-key": `repo:${full ?? "*"}`, text });
+      if (full) button.title = full;
+      button.addEventListener("click", () => { store.set(REPO_CHOICE, full); scheduleRender(); });
+      return button;
+    };
+    // One project needs no filter.
+    $("repos").hidden = list.length < 2;
+    $("repos").replaceChildren(pill(null, "All repos"), ...list.map((full) => pill(full, repoLabel(full, list))));
   }
 
   // Renders are coalesced to one per frame. Rebuilding drops the focused node, so the focus is
@@ -1767,22 +1816,29 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     box.replaceChildren(el("h2", { text: "Projects" }));
     if (!list.length) {
       box.append(el("p", { class: "empty" }, "No repo set up for ship yet: run ", el("code", { text: "/ship:setup-ship" }), " in one."));
+      renderRepoPills([], null);
       renderPipeline(joinPipelines([]), { loading: false, repos: [] });
       $("groups").replaceChildren(el("p", { class: "clear", text: "Nothing to show yet: add a repo set up for ship." }));
       $("moves").setAttribute("aria-busy", "false");
       $("status").textContent = "0 projects";
       return;
     }
-    box.append(...list.map((full) => projectRow(full)));
-    const loading = list.some((full) => phaseOf(loads.get(full)) === "loading");
+    // The projects shown: the picked one, or all (the pills list every project).
+    const stored = store.get(REPO_CHOICE, null);
+    renderRepoPills(list, pickedRepo(stored, list));
+    const inView = filterRepo(stored, list);
+    box.append(...inView.map((full) => projectRow(full)));
+    const loading = inView.some((full) => phaseOf(loads.get(full)) === "loading");
     const snapshot = shiftState(shiftRead).snapshot ?? null;
-    // Every project's rows and stages. The cards are what Continue and Start act from (cardOf).
-    const moveRows = list.flatMap((full) => movesOf(full, snapshot));
-    const building = list.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
-    const cardsBy = new Map(list.map((full) => [full, cardsOf(full)]));
+    // The shown projects' rows and stages. The cards are what Continue and Start act from (cardOf).
+    const moveRows = inView.flatMap((full) => movesOf(full, snapshot));
+    const building = inView.reduce((n, full) => n + buildingCount(loads.get(full)?.parts.issuesOpen), 0);
+    const cardsBy = new Map(inView.map((full) => [full, cardsOf(full)]));
     const cardOf = (row) => cardsBy.get(row.project)?.find((c) => c.kind === row.kind && c.number === row.number);
-    const pipe = joinPipelines(list.map((full) => pipelineOf(full, snapshot)).filter(Boolean));
-    prStages = new Map(PIPELINE.prs.flatMap((s) => pipe.prs[s.id].map((i) => [`pr:${i.project}#${i.number}`, s.title])));
+    const pipe = joinPipelines(inView.map((full) => pipelineOf(full, snapshot)).filter(Boolean));
+    // Every project's PR stages, so an approval's "moved to" outlives a filter change.
+    const allPipe = inView.length === list.length ? pipe : joinPipelines(list.map((full) => pipelineOf(full, snapshot)).filter(Boolean));
+    prStages = new Map(PIPELINE.prs.flatMap((s) => allPipe.prs[s.id].map((i) => [`pr:${i.project}#${i.number}`, s.title])));
     $("groups").replaceChildren(...renderMoves(groupMoves(moveRows), { loading, building, snapshot, cardOf }));
     syncClamps();
     renderPipeline(pipe, { loading, repos: list });
