@@ -27,9 +27,9 @@ import { fileURLToPath } from "node:url";
 import { macBuildStates, SHIFT_ENDING_STATUSES, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { pidAlive, readRecords, runnerPid, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
+import { INTERVAL, isObject, isRepo, labelNames, readConfig, sameRepo, shiftDirs } from "./config.mjs";
+import { isUsageLimit, logEvents, loggedStarts, readLog, resetFrom } from "./log.mjs";
 import { FAILING, readNotified } from "./notify.mjs";
-import { INTERVAL, isRepo, isUsageLimit, loggedStarts, readConfig, readLog, resetFrom, sameRepo, shiftDirs } from "./shift.mjs";
-import { recoveryLines } from "./recover.mjs";
 
 // A build whose output hasn't grown for this long, and that isn't waiting on CI, is stalled.
 export const STALL_MS = 45 * 60_000;
@@ -40,14 +40,13 @@ export const START_GRACE_MS = 30 * 60_000;
 export const BUILD_STATES = Object.freeze(["running", "stalled", "limit", "crashed", "ready", "stuck", "environment"]);
 export const IN_FLIGHT = Object.freeze(["running", "stalled", "limit", "crashed"]);
 
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const labelNames = (x) => (x?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
 const kindOf = (issue) => (labelNames(issue).includes("bug") && !labelNames(issue).includes("bug:specced") ? "bug" : "spec");
 const issueKey = (repo, number) => `${repo.toLowerCase()}#${Number(number)}`;
 const minutesSince = (iso, now) => Math.floor((now.getTime() - Date.parse(iso)) / 60_000);
-// Text from a status comment or a log, for the terminal: one line, tokens redacted, `--` broken,
-// and no `<` or `>` (it can't open a comment or a tag where it is pasted next).
-const oneLine = (text) => scrub(String(text ?? "")).replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 200);
+// Text from a status comment or a log, for a comment or the terminal: one line, tokens redacted,
+// and no `<` or `>` (it can't open a comment or a tag where it is pasted next), at most 200
+// characters. recover.mjs uses it too.
+export const oneLine = (text) => scrub(String(text ?? "")).replace(/[\r\n\t]+/g, " ").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ {2,}/g, " ").trim().slice(0, 200);
 // The checks that never mean a build waits on CI: ship.yml's gate, the ship status, dependabot.
 const SHIP_CHECKS = new Set(["ship", "gate", "dependabot"]);
 
@@ -141,13 +140,6 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
   return { ...out, checked: false, why: "session not checked" };
 }
 
-const logEvents = (lines) => (lines ?? []).flatMap((l) => {
-  try {
-    const e = JSON.parse(l);
-    return isObject(e) ? [e] : [];
-  } catch { return []; }
-});
-
 // Every build of every repo the pass gathered (input: classify's pass.json), oldest issue first
 // per repo. mac: gatherMac's entries by repo; sessions: cloud session states by session id.
 export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, sessions = {} } = {}) {
@@ -212,7 +204,7 @@ export function nextPass(lastPass, now = new Date(), interval = INTERVAL) {
 const pad = (n) => String(n).padStart(2, "0");
 const dayOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 // A time on the Mac's clock: HH:MM today, else with its date.
-function clock(iso, now) {
+export function clock(iso, now = new Date()) {
   const d = new Date(iso);
   const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return dayOf(d) === dayOf(now) ? hhmm : `${dayOf(d)} ${hhmm}`;
@@ -240,6 +232,17 @@ function stateText(b, now) {
 const buildLine = (b, now) => `    #${b.number}${b.kind === "bug" ? " (bug)" : ""} ${WHERE[b.host] ?? b.host} since ${clock(b.since, now)} (${age(b.since, now)}): ${stateText(b, now)}`;
 const waitLine = (w) => (w.pr ? `    PR #${w.number} (#${w.spec}): ready for your review` : `    #${w.number}: ${w.what}${w.why ? ` (${w.why})` : ""}`);
 
+// What each recovery did, in a line: status's recoveries here, the Stuck section's in recover.mjs.
+export const RECOVERY_VERBS = Object.freeze({ resume: "resumed", rebuild: "rebuilt", redispatch: "re-dispatched", "try-again": "sent Try again", nudge: "nudged", "gave-up": "gave up" });
+
+// status's lines for a repo: its recoveries in shift.log in the 24 hours before now, with causes.
+export function recoveryLines(repo, events, now = new Date()) {
+  const since = now.getTime() - 24 * 3600_000;
+  const mine = (events ?? []).filter((e) => isObject(e) && e.event === "recovery" && typeof e.repo === "string" && sameRepo(e.repo, repo) && Date.parse(e.at) > since && Date.parse(e.at) <= now.getTime());
+  if (!mine.length) return [];
+  return [`  Recovered in the last 24 hours (${mine.length}):`, ...mine.map((e) => `    #${Number(e.number)} ${clock(e.at, now)}: ${RECOVERY_VERBS[e.did] ?? oneLine(e.did)} (${oneLine(e.cause)}${e.why ? `: ${oneLine(e.why)}` : ""})`)];
+}
+
 // A failing token goes first: no pass starts anything until it works (token: notified.json's,
 // recorded by the last pass's `shift.mjs token`; null when none ran).
 export function tokenLines(token, now = new Date()) {
@@ -265,7 +268,7 @@ function passLine({ installed, lastPass, now, interval }) {
 // {repo, reachable?, read?, builds (classifyBuilds'), waits (ownerWaits')}. With no repos: the
 // line saying to add one, alone. The job not installed: that first. Then the last and next pass,
 // and per repo the builds in flight (host, since when, state), what waits for the owner and its
-// recoveries in the last 24 hours (recoveries: shift.log's events; recover.mjs's recoveryLines).
+// recoveries in the last 24 hours (recoveries: shift.log's events; recoveryLines above).
 export function renderStatus({ repos = [], installed = true, lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = [] } = {}) {
   if (!repos.length) return "No repos yet: run `/ship:shift add <owner/repo>`\n";
   const head = [...tokenLines(token, now)];

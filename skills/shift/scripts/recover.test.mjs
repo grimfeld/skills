@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAX_RECOVERIES, stuckCause, recoveryMarker, parseRecovery, recoveryNotes, recoveryState, chooseRecovery,
-  recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryLines, recoveryGuidance, followUp,
+  recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryGuidance, followUp,
 } from "./recover.mjs";
-import { classifyBuild } from "./supervise.mjs";
+import { classifyBuild, recoveryLines } from "./supervise.mjs";
 
 const NOW = new Date("2026-12-08T12:00:00Z");
 const ago = (min) => new Date(NOW.getTime() - min * 60_000).toISOString();

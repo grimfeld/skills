@@ -112,7 +112,7 @@
 //
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,11 +120,14 @@ import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { DEFAULT_CONFIG, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { DEFAULT_CONFIG, INTERVAL, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom } from "./log.mjs";
 
 // The config and repo helpers live in config.mjs, which copies.mjs shares; they are part of this
 // script's interface too.
-export { DEFAULT_CONFIG, LABEL, addRepo, checkRepo, isManaged, isRepo, parseConfig, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig };
+export { DEFAULT_CONFIG, INTERVAL, LABEL, addRepo, checkRepo, isManaged, isRepo, parseConfig, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig };
+// shift.log's helpers live in log.mjs, which supervise.mjs and recover.mjs share.
+export { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -201,19 +204,6 @@ function rotate(list, after) {
 // The two tiers the free slots go to, in order: priority:high specs, then the rest.
 const TIERS = Object.freeze(["priority", "rest"]);
 const issueKey = (repo, number) => `${repo.toLowerCase()}#${Number(number)}`;
-
-// The log's word on a spec GitHub may not show yet: its latest `dispatched` or `uncertain` event,
-// by issueKey. A pass logs a cloud start before posting its comment, and an uncertain start (one
-// that timed out) has none at all.
-export function loggedStarts(lines) {
-  const out = new Map();
-  for (const e of events(lines)) {
-    if ((e.event === "dispatched" || e.event === "uncertain") && isRepo(e.repo) && Number.isInteger(e.number)) {
-      out.set(issueKey(e.repo, e.number), e);
-    }
-  }
-  return out;
-}
 
 // How one issue stands for the queue: in flight from its comment (`comment`), in flight from the
 // log alone (`logged`: started, its dispatched comment not posted yet), held after a start that
@@ -356,90 +346,6 @@ export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new
   return { now: now.toISOString(), cap, limitReset: reset, after, ...plan };
 }
 
-// --- dispatch: the usage limit and the log
-
-// shift.log, one JSON object per line, appended by `shift.mjs log`. Events:
-//   {"at", "event": "dispatched", "repo", "number", "host", "session"|"record": {id, log}}  one per
-//     dispatch, logged before its comment is posted; the latest one's repo starts the next pass's
-//     round-robin after it, and one newer than its issue's latest status is in flight (loggedStarts).
-//   {"at", "event": "uncertain", "repo", "number"}  a cloud start that timed out: it may have
-//     started, so the next pass holds the spec.
-//   {"at", "event": "usage-limit", "reset", "parsed", "message"}  a `claude --cloud` start that
-//     failed on the account's usage limit: nothing is dispatched before `reset`. parsed false: the
-//     message had no readable reset time, so the shift waits an hour (RESET_GUESS_MS) and tries again.
-// Other events are allowed; readers skip what they don't know, and any line that isn't JSON.
-export const RESET_GUESS_MS = 3600_000;
-
-export const isUsageLimit = (text) => /usage limit|hit your limit|limit reached|limit will reset/i.test(String(text ?? ""));
-
-// The reset time a usage-limit message gives, as the next such time after `now`:
-// "…|<epoch seconds>" (claude's machine-readable form), an ISO time, or a clock time
-// ("resets 3pm", "resets at 1:30am", "resets 15:00"), read in the Mac's local time.
-// → {reset: ISO string, parsed}; none readable: an hour from now, parsed false.
-export function resetFrom(message, now = new Date()) {
-  const text = String(message ?? "");
-  const epoch = text.match(/\|\s*(\d{10})\b/);
-  if (epoch) return { reset: new Date(Number(epoch[1]) * 1000).toISOString(), parsed: true };
-  const iso = text.match(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})\b/);
-  if (iso && !Number.isNaN(Date.parse(iso[0]))) return { reset: new Date(iso[0]).toISOString(), parsed: true };
-  const clock = text.match(/\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
-  if (clock) {
-    let h = Number(clock[1]);
-    const m = Number(clock[2] ?? 0);
-    const ampm = clock[3]?.toLowerCase();
-    if (ampm) h = (h % 12) + (ampm === "pm" ? 12 : 0);
-    if (h < 24 && m < 60 && (ampm || clock[2] !== undefined)) {
-      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
-      if (at <= now) at.setDate(at.getDate() + 1);
-      return { reset: at.toISOString(), parsed: true };
-    }
-  }
-  return { reset: new Date(now.getTime() + RESET_GUESS_MS).toISOString(), parsed: false };
-}
-
-const events = (lines) => (lines ?? []).flatMap((l) => {
-  try {
-    const e = JSON.parse(l);
-    return isObject(e) ? [e] : [];
-  } catch { return []; }
-});
-
-// The reset time of the log's latest usage-limit stop, while it is still ahead of `now`; else null.
-export function limitReset(lines, now = new Date()) {
-  const last = events(lines).filter((e) => e.event === "usage-limit").at(-1);
-  return last && Date.parse(last.reset) > now.getTime() ? last.reset : null;
-}
-
-// The repo of the log's latest dispatch, or null.
-export const lastDispatchedRepo = (lines) => events(lines).filter((e) => e.event === "dispatched" && typeof e.repo === "string").at(-1)?.repo ?? null;
-
-// The line `log` appends: the event with its time; a usage-limit one with its reset (from its
-// message unless given) and its message scrubbed to one line (claude's output is untrusted).
-export function logEvent(event, now = new Date()) {
-  if (!isObject(event) || typeof event.event !== "string" || !event.event) throw new Error("log takes a JSON object with an `event` name");
-  const out = { at: now.toISOString(), ...event };
-  if (event.message !== undefined) out.message = scrub(String(event.message));
-  if (event.event === "usage-limit" && typeof event.reset !== "string") Object.assign(out, resetFrom(event.message, now));
-  return out;
-}
-
-export function readLog(dirs) {
-  try {
-    return readFileSync(dirs.log, "utf8").split("\n").filter((l) => l.trim());
-  } catch (e) {
-    if (e.code === "ENOENT") return [];
-    throw e;
-  }
-}
-
-export function appendLog(dirs, event, now = new Date()) {
-  const line = logEvent(event, now);
-  privateDirs(dirs);
-  appendFileSync(dirs.log, JSON.stringify(line) + "\n", { mode: PRIVATE_FILE });
-  chmodSync(dirs.log, PRIVATE_FILE);
-  return line;
-}
-
 // --- dispatch: starting a cloud build
 
 const BUILDER_TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
@@ -564,7 +470,6 @@ export function passArgv(extra = [], tools = passTools()) {
 // --- the launchd job
 
 export const PLIST_TEMPLATE = join(HERE, "..", "templates", "launchd.plist");
-export const INTERVAL = 600;
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
@@ -807,6 +712,15 @@ function main(argv) {
     case "status":
       return import("./supervise.mjs").then((supervise) => supervise.main([cmd, ...rest]));
     case "recover":
+      // recover.mjs never imports this script: the slots left after this pass's dispatch, and the
+      // usage-limit reset, are handed over.
+      return import("./recover.mjs").then((recover) => recover.main([cmd, ...rest], {
+        slots: ({ repos }, lines, now) => {
+          const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo)]));
+          const p = passPlan({ repos: repos.map((r) => ({ ...r, issues: r.issues ?? [] })) }, { config: readConfig(), lines, now, records });
+          return { free: p.free - p.dispatch.length, limitReset: p.limitReset };
+        },
+      }));
     case "recovered":
     case "recovery-status":
     case "recovery-section":

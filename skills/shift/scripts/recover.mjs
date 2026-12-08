@@ -35,10 +35,9 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { readRecords } from "../../day-shift/scripts/mac-runner.mjs";
-import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { appendLog, isRepo, passPlan, readConfig, readLog, sameRepo, shiftDirs } from "./shift.mjs";
-import { classifyBuilds, gatherMac } from "./supervise.mjs";
+import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
+import { appendLog, readLog } from "./log.mjs";
+import { RECOVERY_VERBS, classifyBuilds, gatherMac, oneLine } from "./supervise.mjs";
 
 export const MAX_RECOVERIES = 2;
 // What a recovery did. resume: a dispatch of the builder prompt with `resume` on its PR; rebuild
@@ -68,10 +67,6 @@ export const GUIDANCE = Object.freeze({
   ticket: "The build stopped on a ticket that couldn't be built. Build that ticket again from its issue, then check, review and fix as usual.",
 });
 
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-// One line for a comment or the terminal: tokens redacted, no `<` or `>`, at most 200 characters.
-const oneLine = (text) => scrub(String(text ?? "")).replace(/[\r\n\t]+/g, " ").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/ {2,}/g, " ").trim().slice(0, 200);
-const labelNames = (x) => (x?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
 
 // --- the cause of a stuck build
 
@@ -299,14 +294,11 @@ export function recoveryEvent(entry, { did = entry?.action } = {}) {
   return { event: "recovery", repo: entry.repo, number: entry.number, did, cause: entry.cause, attempt: entry.cause === "limit" || did === "gave-up" ? 0 : entry.attempt, why: oneLine(entry.why ?? "") };
 }
 
-const VERB = { resume: "resumed", rebuild: "rebuilt", redispatch: "re-dispatched", "try-again": "sent Try again", nudge: "nudged", "gave-up": "gave up" };
-const pad = (n) => String(n).padStart(2, "0");
-const clock = (iso) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 // The PR body's section for a build given up, inside its Stuck section: every attempt and its
 // cause, then the failure that ended it.
 export function recoveriesSection(attempts, last) {
-  const line = (a) => `- ${String(a.at ?? "").slice(0, 16).replace("T", " ")} ${VERB[a.recovery] ?? a.recovery} (${a.cause}${a.saw ? `: ${oneLine(a.saw)}` : ""})${a.cause === "limit" ? ", not counted" : ""}`;
+  const line = (a) => `- ${String(a.at ?? "").slice(0, 16).replace("T", " ")} ${RECOVERY_VERBS[a.recovery] ?? a.recovery} (${a.cause}${a.saw ? `: ${oneLine(a.saw)}` : ""})${a.cause === "limit" ? ", not counted" : ""}`;
   return ["### Shift recoveries", "", ...(attempts ?? []).map(line), `- then ${last?.cause ?? "it failed"} again${last?.saw ? ` (${oneLine(last.saw)})` : ""}: the shift gave up after ${MAX_RECOVERIES} recoveries. It's yours now.`, ""].join("\n");
 }
 
@@ -324,14 +316,6 @@ export function spliceSection(body, section) {
   const review = text.indexOf("<!-- pr-review:start -->");
   if (review !== -1) return `${text.slice(0, review)}${block}\n\n${text.slice(review)}`;
   return `${text.replace(/\s*$/, "")}\n\n${block}\n`;
-}
-
-// status's lines for a repo: its recoveries in shift.log in the 24 hours before now, with causes.
-export function recoveryLines(repo, events, now = new Date()) {
-  const since = now.getTime() - 24 * 3600_000;
-  const mine = (events ?? []).filter((e) => isObject(e) && e.event === "recovery" && typeof e.repo === "string" && sameRepo(e.repo, repo) && Date.parse(e.at) > since && Date.parse(e.at) <= now.getTime());
-  if (!mine.length) return [];
-  return [`  Recovered in the last 24 hours (${mine.length}):`, ...mine.map((e) => `    #${Number(e.number)} ${clock(e.at)}: ${VERB[e.did] ?? oneLine(e.did)} (${oneLine(e.cause)}${e.why ? `: ${oneLine(e.why)}` : ""})`)];
 }
 
 // --- build-spec's side
@@ -377,7 +361,9 @@ function readDependency(repo, number) {
   try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
-export function main(argv) {
+// ctx, from shift.mjs (this script never imports it): slots(input, lines, now) → {free, limitReset},
+// the build slots left after this pass's dispatch and the usage-limit reset still ahead.
+export function main(argv, { slots = () => ({ free: 0, limitReset: null }) } = {}) {
   const [cmd, ...rest] = argv;
   const now = new Date();
   switch (cmd) {
@@ -385,13 +371,12 @@ export function main(argv) {
       const input = stdinJson() ?? {};
       const lines = readLog(shiftDirs());
       const repos = (input?.repos ?? []).filter((r) => isRepo(r?.repo));
-      const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo)]));
-      const p = passPlan({ repos: repos.map((r) => ({ ...r, issues: r.issues ?? [] })) }, { config: readConfig(), lines, now, records });
+      const { free, limitReset } = slots({ repos }, lines, now);
       const mac = Object.fromEntries(repos.map((r) => [r.repo, gatherMac(r.repo, null, { now })]));
-      const opts = { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {}, free: p.free - p.dispatch.length, limitReset: p.limitReset };
+      const opts = { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {}, free, limitReset };
       const deps = {};
       for (const d of dependencyReads(input, opts)) (deps[d.repo] ??= {})[d.number] = readDependency(d.repo, d.number);
-      return print({ now: now.toISOString(), free: opts.free, limitReset: p.limitReset, ...recoveryPlan(input, { ...opts, deps }) });
+      return print({ now: now.toISOString(), free, limitReset, ...recoveryPlan(input, { ...opts, deps }) });
     }
     case "recovered": {
       const done = stdinJson();
