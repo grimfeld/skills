@@ -184,7 +184,7 @@ Push, then wait for CI on the PR as Waiting (above) says, including its 30-minut
   - "no screenshots: Playwright missing (<its error, one line>)"
   - "no screenshots: step <k> couldn't be driven (<why, one line>)", including a step done outside the browser, such as a terminal command
   - "no screenshots: publishing to ship-media failed (<its `ship-media:` line>)"
-  - On a re-capture (an adjust) that fails, also run `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/ship-media.mjs clear <pr>`, so the Screens don't show an older head's shots.
+  - When a re-capture (an adjust) publishes nothing, for any cause above or because CI wasn't green, also run `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/ship-media.mjs clear <pr>`, so the Screens don't show an older head's shots. If it fails, add its `ship-media:` line to the same note.
 
 1. **The steps:** turn the acceptance criteria into Try it's numbered steps by step 6's "The steps" rule (from "go through the spec's acceptance criteria") and write them to `/tmp/build-spec-<n>/try-it-steps.md`. Step 6 uses these same steps.
 2. **Reach the app:** the PR's preview URL, found as step 6's "The preview URL" says. Without one, the **Serve** line of `shipping.md`'s `## Try it` section (`` `<command>` at `<url>` ``): start the command in the background from the spec branch's checkout, and wait until the URL answers any HTTP response, at most 3 minutes, as Waiting says (a background or Monitor loop, never a foreground `sleep`). Stop the app you started (its whole process group) when the capture ends, whatever the outcome.
@@ -200,7 +200,7 @@ Run `pr-review` with `<pr> unattended`, as `${CLAUDE_PLUGIN_ROOT}/references/run
 
 ### 5. Fix rounds, at most two
 
-Round = fix every approved finding and every red CI check on the branch, push, wait for CI (see Waiting), and run `pr-review <pr> fix-round unattended`: it re-checks the approved findings and the fix diff, not the whole PR. No full review runs after the last round (except step 6's confirming review, when a commit slipped past it): the first full review plus the fix-round reviews cover the final head.
+Round = fix every approved finding and every red CI check on the branch, push, wait for CI (see Waiting), capture screens if step 3 couldn't and this CI is green (step 3's "Capture screens"), and run `pr-review <pr> fix-round unattended`: it re-checks the approved findings and the fix diff, not the whole PR. No full review runs after the last round (except step 6's confirming review, when a commit slipped past it): the first full review plus the fix-round reviews cover the final head.
 
 Every commit after the first review belongs to a counted round, and that round's re-review covers it:
 - **Minors and nits** (left `pending` by `pr-review unattended`): fix one only inside a counted round, in that round's commits, before its push and re-review. With no blocker or major to fix there is no round, and they stay listed in the review for the person. Never fix one after the last review.

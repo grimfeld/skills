@@ -122,13 +122,14 @@ export function commitShipMedia({ cwd = process.cwd(), remote = "origin", messag
   }
 }
 
-// Checks <pr> and the manifest's entries; returns the PR number.
+// Checks <pr>; returns the PR number.
 function validatePr(pr) {
   const n = Number(pr);
   if (!/^\d+$/.test(String(pr)) || !Number.isSafeInteger(n) || n < 1) fail(`the PR number must be a positive integer, not "${pr}"`);
   return n;
 }
 
+// Checks <pr> and the manifest's entries; returns the PR number.
 export function validate(pr, entries, cwd = process.cwd()) {
   const n = validatePr(pr);
   if (!Array.isArray(entries) || entries.length === 0) fail("the manifest must be a non-empty JSON array of {file, caption}");
