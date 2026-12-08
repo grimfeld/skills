@@ -58,8 +58,8 @@
 //     repo order) and shift.log. Prints {now, cap, limitReset, after, inFlight, free,
 //     dispatch: [{repo, number, title, kind: spec|bug, host: cloud|mac, rule, reason}],
 //     skipped: [{repo, number, why: paused|stuck|mac-full, reason}]}. While a usage-limit stop's
-//     reset is ahead (limitReset), dispatch is empty. A build in flight is an issue whose latest
-//     night-shift comment by someone with write access is a dispatch: it counts against the cap.
+//     reset is ahead (limitReset), dispatch is empty. A build in flight (day-shift.mjs's shiftInFlight:
+//     a trusted dispatch comment no build status has ended yet) counts against the cap.
 //
 //   start-cloud --repo <owner/repo> --spec <n> | --bug <n>
 //     Starts one cloud build: `claude --cloud "<session check + builder prompt>" --output-format
@@ -84,7 +84,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { chooseHost, parseBuildEnvironment } from "../../day-shift/scripts/day-shift.mjs";
+import { chooseHost, parseBuildEnvironment, shiftInFlight } from "../../day-shift/scripts/day-shift.mjs";
 import { fillBuilderPrompt, normalizeBuilds, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 
@@ -204,8 +204,6 @@ export function capFor(date, config = DEFAULT_CONFIG) {
 
 // --- dispatch: the dispatched comment
 
-const NIGHT_SHIFT_MARK = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/;
-
 // The comment the shift posts on a spec (or bug) it dispatched:
 //   <!-- night-shift {"status":"dispatched","shift":"shift","host":"cloud","reason":…,"session":…} -->
 // or, for a Mac build, "record":{id, log} (mac-runner's record) in place of "session". host is
@@ -228,51 +226,9 @@ export function dispatchedComment({ host, reason = "", session, record }) {
   return `<!-- night-shift ${marker} -->\nshift: ${where}${why ? ` (${why})` : ""}.\n`;
 }
 
-// A dispatched comment's fields, or null for any other text. Written by the shift, night-shift
-// or day-shift: a comment without `shift` is a night one, without `host` a cloud one.
-export function parseDispatched(body) {
-  const m = String(body ?? "").match(NIGHT_SHIFT_MARK);
-  if (!m) return null;
-  let json;
-  try { json = JSON.parse(m[1]); } catch { return null; }
-  if (!isObject(json) || json.status !== "dispatched") return null;
-  return {
-    shift: typeof json.shift === "string" ? json.shift : "night",
-    host: json.host === "mac" ? "mac" : "cloud",
-    reason: typeof json.reason === "string" ? json.reason : "",
-    session: typeof json.session === "string" ? json.session : null,
-    record: isObject(json.record) && typeof json.record.id === "string" ? json.record : null,
-  };
-}
-
 // --- dispatch: the queue
 
-const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const labelNames = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
-
-// An issue's night-shift comments by someone with write access (anyone can comment on a public
-// repo), oldest first, as [{json, created_at}].
-function trustedNotes(issue) {
-  const out = [];
-  for (const c of issue?.comments ?? []) {
-    if (!TRUSTED_AUTHORS.has(c?.author_association)) continue;
-    const m = String(c.body ?? "").match(NIGHT_SHIFT_MARK);
-    if (!m) continue;
-    try {
-      const json = JSON.parse(m[1]);
-      if (isObject(json)) out.push({ json, created_at: c.created_at, body: c.body });
-    } catch { /* not a status */ }
-  }
-  return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-}
-
-// The issue's build in flight: its latest trusted night-shift comment is a dispatch (whoever
-// posted it: the shift, night-shift or day-shift), with no status after it. → parseDispatched's
-// fields, or null.
-export function inFlight(issue) {
-  const last = trustedNotes(issue).at(-1);
-  return last?.json.status === "dispatched" ? parseDispatched(last.body) : null;
-}
 
 // Where a spec builds and why: a build:mac or build:cloud label beats everything (the owner's
 // choice, a stuck spec too); otherwise day-shift's chooseHost, whose host null means stuck.
@@ -295,7 +251,8 @@ function rotate(list, after) {
 // `Shift: paused` line pauses the repo, as `paused: true` does),
 // macOnly: [<n>…] (specs a Mac only check is in scope for), issues: [open spec:ready and
 // spec:building issues, {number, title, labels, created_at, ready_at?, comments}]}], in the
-// config's order. Builds in flight (inFlight above) count against `cap` across every repo,
+// config's order. Builds in flight (day-shift.mjs's shiftInFlight: the latest trusted dispatch until
+// a build's status ends it) count against `cap` across every repo,
 // paused ones too; the free slots go to spec:ready issues not in flight: priority:high first,
 // then the rest, each round-robin across repos (from the repo after `after`), oldest first within
 // a repo (ready_at when given, else created_at). A Mac build also needs a free Mac slot in its
@@ -313,7 +270,7 @@ export function queue(repos, { cap, after = null } = {}) {
     let macFlying = 0;
     const ready = [];
     for (const issue of r.issues ?? []) {
-      const d = inFlight(issue);
+      const d = shiftInFlight(issue);
       if (d) {
         flying++;
         if (d.host === "mac") macFlying++;

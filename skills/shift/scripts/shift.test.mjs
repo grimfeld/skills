@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged, capFor, dispatchedComment, parseDispatched, queue, isUsageLimit, resetFrom, limitReset, logEvent, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
+import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, lastDispatchedRepo, cloudPrompt, startedSession, PASS_TOOLS } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -456,6 +457,8 @@ test("cap: the config's caps and hours, a day that wraps midnight too", () => {
 // --- dispatch: the dispatched comment
 
 const marker = (body) => JSON.parse(body.match(/<!-- night-shift (\{.*?\}) -->/)[1]);
+// The comment as day-shift's status reader (the queue's) reads it back, posted by the owner.
+const readBack = (body) => trustedStatuses({ comments: [{ body, created_at: "2026-12-08T10:00:00Z", author_association: "OWNER" }] })[0] ?? null;
 
 test("dispatched: a cloud build's comment records shift, host, reason and session, then a line", () => {
   const body = dispatchedComment({ host: "cloud", reason: "no Build environment section", session: "session_01abc" });
@@ -476,7 +479,7 @@ test("dispatched: a reason can't close the comment; the marker still parses to t
   const body = dispatchedComment({ host: "cloud", reason, session: "s1" });
   assert.equal(body.indexOf("-->"), body.indexOf(" -->\n") + 1);
   assert.equal(body.split("\n").length, 3);
-  assert.equal(parseDispatched(body).reason, reason);
+  assert.equal(readBack(body).reason, reason);
 });
 
 test("dispatched: refuses a cloud build with no session, a Mac one with no record, another host", () => {
@@ -485,15 +488,11 @@ test("dispatched: refuses a cloud build with no session, a Mac one with no recor
   assert.throws(() => dispatchedComment({ host: "routine", reason: "x", session: "s" }), /host/);
 });
 
-test("dispatched: parses the shift's comment, and an older one without host as a cloud one", () => {
-  assert.deepEqual(parseDispatched(dispatchedComment({ host: "mac", reason: "Builds is `mac`", record: { id: "r1", log: "~/l" } })),
-    { shift: "shift", host: "mac", reason: "Builds is `mac`", session: null, record: { id: "r1", log: "~/l" } });
-  assert.deepEqual(parseDispatched('<!-- night-shift {"status":"dispatched","shift":"night","routine":"trig_1","session":"session_9"} -->\nnight-shift: building tonight.'),
-    { shift: "night", host: "cloud", reason: "", session: "session_9", record: null });
-  assert.deepEqual(parseDispatched('<!-- night-shift {"status":"dispatched"} -->'),
-    { shift: "night", host: "cloud", reason: "", session: null, record: null });
-  assert.equal(parseDispatched('<!-- night-shift {"status":"ready","pr":4} -->'), null);
-  assert.equal(parseDispatched("no marker"), null);
+test("dispatched: day-shift's status reader reads the shift's comment back as the shift's dispatch", () => {
+  const mac = readBack(dispatchedComment({ host: "mac", reason: "Builds is `mac`", record: { id: "r1", log: "~/l" } }));
+  assert.deepEqual([mac.status, mac.shift, mac.host, mac.record, mac.session], ["dispatched", "shift", "mac", "r1", null]);
+  const cloud = readBack(dispatchedComment({ host: "cloud", reason: "x", session: "session_9" }));
+  assert.deepEqual([cloud.status, cloud.shift, cloud.host, cloud.session], ["dispatched", "shift", "cloud", "session_9"]);
 });
 
 // --- dispatch: the queue
@@ -754,5 +753,5 @@ test("cli: queue applies the cap for --now, rotates after the log's last dispatc
 test("cli: comment prints the dispatched comment from JSON", () => {
   const r = spawnSync("node", [script, "comment"], { encoding: "utf8", input: JSON.stringify({ host: "cloud", reason: "label build:cloud", session: "session_1" }) });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(parseDispatched(r.stdout).session, "session_1");
+  assert.equal(readBack(r.stdout).session, "session_1");
 });

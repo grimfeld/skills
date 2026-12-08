@@ -90,10 +90,13 @@ import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 export const DEFAULTS = Object.freeze({ lines: 200, behaviours: 1, builders: 2 });
 const PENDING_DISPATCH_MS = 60 * 60 * 1000;
 const MORNING_HOUR = 6;
-const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// Who may write a status: anyone can comment on a public repo, so only these count.
+export const TRUSTED_AUTHORS = Object.freeze(new Set(["OWNER", "MEMBER", "COLLABORATOR"]));
+// A night-shift status comment's marker; its JSON is group 1.
+export const NIGHT_SHIFT_MARK = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/;
 // Who dispatched a build: night-shift, day-shift, or the always-on shift (/ship:shift, "shift").
-// A comment with no shift, or another value, is a night one.
-const SHIFTS = new Set(["night", "day", "shift"]);
+// A comment with no shift, or another value, is a night one. mac-runner.mjs reads the same list.
+export const SHIFTS = Object.freeze(["night", "day", "shift"]);
 
 const clean = (line) => line.replace(/\*\*/g, "").replace(/^\s*[-*]\s*/, "").trim();
 
@@ -218,19 +221,23 @@ export function sizeSaysSmall(body) {
 }
 
 // The night-shift status comments by someone with write access, oldest first:
-// [{status, shift, host, record, created_at, reason, tool, command, output, install}], install
-// being whether the comment carries an `install` list (stuckComment's Stuck comment does).
-function statuses(issue) {
+// [{status, shift, host, record, session, created_at, reason, tool, command, output, install}],
+// record being a Mac dispatch's record id, session a cloud dispatch's session id (else null), and
+// install whether the comment carries an `install` list (stuckComment's Stuck comment does).
+// The one reader of these comments: /ship:shift's queue reads it too.
+export function trustedStatuses(issue) {
   const out = [];
   for (const c of issue?.comments ?? []) {
-    if (!TRUSTED_AUTHORS.has(c.author_association)) continue;
-    const m = (c.body ?? "").match(/<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/);
+    if (!TRUSTED_AUTHORS.has(c?.author_association)) continue;
+    const m = String(c.body ?? "").match(NIGHT_SHIFT_MARK);
     if (!m) continue;
     let json;
     try { json = JSON.parse(m[1]); } catch { continue; }
+    if (json === null || typeof json !== "object" || Array.isArray(json)) continue;
     const record = typeof json.record?.id === "string" ? json.record.id : null;
+    const session = typeof json.session === "string" && json.session ? json.session : null;
     out.push({
-      status: json.status, shift: SHIFTS.has(json.shift) ? json.shift : "night", host: json.host === "mac" ? "mac" : "cloud", record, created_at: c.created_at,
+      status: json.status, shift: SHIFTS.includes(json.shift) ? json.shift : "night", host: json.host === "mac" ? "mac" : "cloud", record, session, created_at: c.created_at,
       // An environment status's reason and output: untrusted text (a command and its log line), to scrub before showing.
       // tool and command: its failing check, as fields; "" in comments written before environment-check.mjs wrote them.
       reason: typeof json.reason === "string" ? json.reason : "", output: typeof json.output === "string" ? json.output : "",
@@ -242,7 +249,7 @@ function statuses(issue) {
 }
 
 export const dispatches = (issue) =>
-  statuses(issue).filter((s) => s.status === "dispatched").map(({ shift, created_at }) => ({ shift, created_at }));
+  trustedStatuses(issue).filter((s) => s.status === "dispatched").map(({ shift, created_at }) => ({ shift, created_at }));
 
 export const latestDispatch = (issue) => dispatches(issue).at(-1) ?? null;
 
@@ -252,10 +259,26 @@ export const latestDispatch = (issue) => dispatches(issue).at(-1) ?? null;
 // starts them as slots free up, so the spec can sit spec:ready for hours before its
 // build relabels it. It is in flight until a status (or a crashed build's stuck one) follows.
 export function inFlightDispatch(issue) {
-  const all = statuses(issue);
+  const all = trustedStatuses(issue);
   const i = all.findLastIndex((s) => s.status === "dispatched");
   if (i < 0 || all.slice(i + 1).some((s) => s.status === "environment")) return null;
   return { shift: all[i].shift, host: all[i].host, record: all[i].record, created_at: all[i].created_at, queued: all[i].host === "mac" && i === all.length - 1 };
+}
+
+// The statuses that end a dispatch for /ship:shift: a build's report (REPORT_STATUSES: ready,
+// stuck, environment, no-feedback) or night-shift's not-started. Any other status leaves it running.
+export const SHIFT_ENDING_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback", "not-started"]);
+
+// The shift's in-flight rule: the latest dispatch, until one of SHIFT_ENDING_STATUSES follows it.
+// It differs from inFlightDispatch, which day-shift reads with labels and the dispatch's age and
+// ends only on `environment`: here a build that reported frees its slot in the shift's cap at
+// once. → the dispatch's status ({shift, host, record, session, created_at}), or null.
+export function shiftInFlight(issue) {
+  const all = trustedStatuses(issue);
+  const i = all.findLastIndex((s) => s.status === "dispatched");
+  if (i < 0 || all.slice(i + 1).some((s) => SHIFT_ENDING_STATUSES.includes(s.status))) return null;
+  const { shift, host, record, session, created_at } = all[i];
+  return { shift, host, record, session, created_at };
 }
 
 export function queuedOnMac(issue) {
@@ -264,9 +287,9 @@ export function queuedOnMac(issue) {
 }
 // --- Host choice
 
-// The night-shift status comments that say how a build ended, oldest first: statuses() without
+// The night-shift status comments that say how a build ended, oldest first: trustedStatuses() without
 // the dispatch comments (a dispatch says where a build went, not how it ended).
-const outcomes = (issue) => statuses(issue).filter((s) => s.status !== "dispatched");
+const outcomes = (issue) => trustedStatuses(issue).filter((s) => s.status !== "dispatched");
 
 // The environment failures since the spec's last other outcome, oldest first: the run that
 // ends a spec's builds when it reaches the Mac.
@@ -411,7 +434,7 @@ export function macBuildStates(records, issues, live = [], { runner = null, sinc
     // Records hold normalizeBuilds' shape: bugs are {number, base}.
     const numbers = [...(r.specs ?? []), ...(r.bugs ?? []).map((b) => b.number)].map(Number);
     const targets = numbers.map((number) => {
-      const hit = statuses(byNumber.get(number)).filter((s) => REPORTS.has(s.status) && Date.parse(s.created_at) > from).at(-1);
+      const hit = trustedStatuses(byNumber.get(number)).filter((s) => REPORTS.has(s.status) && Date.parse(s.created_at) > from).at(-1);
       if (hit) return { number, state: "reported", status: hit.status };
       return { number, state: processState === "gone" ? "crashed" : processState, status: null };
     });

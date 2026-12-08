@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, dayBuilds, readDeclined, addDeclined, localDate, localMorning, DEFAULTS, macBuildStates, logTail, chooseHost, stuckComment } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, dayBuilds, readDeclined, addDeclined, localDate, localMorning, DEFAULTS, macBuildStates, logTail, chooseHost, stuckComment, trustedStatuses, inFlightDispatch, shiftInFlight, SHIFT_ENDING_STATUSES } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -853,4 +853,38 @@ test("exclusion: records lists the blocking Mac dispatches' record ids", () => {
   const b = spec(64, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:00:00Z", "rec-a")]);
   const c = spec(65, ["spec:ready"], "", [macDispatch("night", "2026-12-08T22:30:00Z", "rec-c")]);
   assert.deepEqual(exclusion([a, b, c], "day", { since }).records, ["rec-a", "rec-c"]);
+});
+
+// --- the status reader the shift shares, and its in-flight rule
+
+const marked = (json, created_at, author_association = "OWNER") => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\ntext`, created_at, author_association });
+
+test("trusted statuses: write-access night-shift comments, oldest first, with a dispatch's session and record", () => {
+  const all = trustedStatuses({ comments: [
+    marked({ status: "ready", pr: 4 }, "2026-12-08T12:00:00Z"),
+    marked({ status: "dispatched", shift: "shift", host: "mac", record: { id: "r1", log: "~/l" } }, "2026-12-08T10:00:00Z"),
+    marked({ status: "dispatched", shift: "shift", session: "s9" }, "2026-12-08T13:00:00Z", "NONE"),
+    { body: "<!-- night-shift {oops} -->", created_at: "2026-12-08T14:00:00Z", author_association: "OWNER" },
+  ] });
+  assert.deepEqual(all.map((s) => [s.status, s.shift, s.host, s.record, s.session]), [
+    ["dispatched", "shift", "mac", "r1", null],
+    ["ready", "night", "cloud", null, null],
+  ]);
+});
+
+test("shift in flight: a dispatch is in flight until any later status ends it; inFlightDispatch ends it only on environment", () => {
+  const d = marked({ status: "dispatched", shift: "shift", session: "s1" }, "2026-12-08T10:00:00Z");
+  const after = (status) => ({ comments: [d, marked({ status }, "2026-12-08T11:00:00Z")] });
+  assert.deepEqual(SHIFT_ENDING_STATUSES, ["ready", "stuck", "environment", "no-feedback", "not-started"]);
+  assert.equal(shiftInFlight({ comments: [d] }).session, "s1");
+  assert.equal(inFlightDispatch({ comments: [d] }).shift, "shift");
+  for (const status of ["ready", "stuck", "no-feedback", "not-started"]) {
+    // The shift frees the slot as soon as the build reports; day-shift still reads the dispatch.
+    assert.equal(shiftInFlight(after(status)), null, status);
+    assert.notEqual(inFlightDispatch(after(status)), null, status);
+  }
+  assert.equal(shiftInFlight(after("environment")), null);
+  assert.equal(inFlightDispatch(after("environment")), null);
+  // A status the shift doesn't know (a later night-shift one) doesn't end the build.
+  assert.notEqual(shiftInFlight(after("building")), null);
 });

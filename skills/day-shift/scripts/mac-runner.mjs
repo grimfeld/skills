@@ -43,7 +43,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LAUNCH_GRACE_MS, parseBuildEnvironment, specNumber } from "./day-shift.mjs";
+import { LAUNCH_GRACE_MS, parseBuildEnvironment, SHIFTS, specNumber } from "./day-shift.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
@@ -176,7 +176,7 @@ function createFile(file, text) {
 const stamp = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
 export function queueBuilds(repo, shift, builds, { env = process.env, now = new Date(), hold = false } = {}) {
-  if (!["night", "day", "shift"].includes(shift)) throw new Error(`--shift must be night, day or shift, not ${shift}`);
+  if (!SHIFTS.includes(shift)) throw new Error(`--shift must be ${SHIFTS.join(", ")}, not ${shift}`);
   const dirs = shipDirs(repo, env);
   const normal = normalizeBuilds(builds);
   privateDir(dirs.builds, dirs.home);
