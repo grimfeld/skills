@@ -471,14 +471,16 @@ const BUILDER_TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "bui
 const SESSION_CHECK_TEMPLATE = join(HERE, "..", "templates", "session-check.md");
 export const START_TIMEOUT_MS = 5 * 60_000;
 
-const buildOf = ({ kind, number }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number] }])[0];
+const buildOf = ({ kind, number, resume = false }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number], resume: Boolean(resume) }])[0];
 
 // What a cloud build is started with: the session check (templates/session-check.md: the
 // session itself checks it has the ship plugin and no connectors, and stops stuck if not), then
-// night-shift's builder prompt for the one spec or bug, filled as the Mac runner fills it, host cloud.
-export function cloudPrompt({ repo, kind = "spec", number }, { builder = readFileSync(BUILDER_TEMPLATE, "utf8"), check = readFileSync(SESSION_CHECK_TEMPLATE, "utf8") } = {}) {
+// night-shift's builder prompt for the one spec or bug, filled as the Mac runner fills it, host cloud;
+// with resume (a spec only: a recovery, recover.mjs), `build-spec #<n> unattended resume`.
+export function cloudPrompt({ repo, kind = "spec", number, resume = false }, { builder = readFileSync(BUILDER_TEMPLATE, "utf8"), check = readFileSync(SESSION_CHECK_TEMPLATE, "utf8") } = {}) {
   checkRepo(repo);
-  const build = buildOf({ kind, number });
+  if (resume && kind !== "spec") throw new Error("only a spec resumes");
+  const build = buildOf({ kind, number, resume });
   return check.replaceAll("{{ISSUES}}", `#${Number(number)}`) + fillBuilderPrompt(builder, { repo, build, host: "cloud" });
 }
 
@@ -1139,6 +1141,13 @@ function main(argv) {
     case "classify":
     case "status":
       return import("./supervise.mjs").then((supervise) => supervise.main([cmd, ...rest]));
+    case "recover":
+    case "recovered":
+    case "recovery-status":
+    case "recovery-section":
+    case "follow-up":
+    case "guidance":
+      return import("./recover.mjs").then((recover) => recover.main([cmd, ...rest]));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
     case "green-choice": {
@@ -1168,11 +1177,11 @@ function main(argv) {
     case "start-cloud": {
       const spec = flag(rest, "--spec");
       const bug = flag(rest, "--bug");
-      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("start-cloud takes --repo <owner/repo> and --spec <n> or --bug <n>");
-      return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
+      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("start-cloud takes --repo <owner/repo> and --spec <n> or --bug <n>, with --resume for a spec's resume");
+      return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha>|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
   }
 }
 
