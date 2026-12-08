@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS, macBuildStates, logTail, chooseHost } from "./day-shift.mjs";
+import { parseThresholds, parseBuildEnvironment, ENVIRONMENT_DEFAULTS, classify, exclusion, readDeclined, addDeclined, localMorning, DEFAULTS, macBuildStates, logTail, chooseHost, stuckComment } from "./day-shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "day-shift.mjs");
 const run = (argv, input = "") => JSON.parse(execFileSync("node", [script, ...argv], { input, encoding: "utf8" }));
@@ -542,7 +542,7 @@ test("host: a status without host reads as the cloud", () => {
 
 test("host: an environment failure on the Mac doesn't count as a cloud one", () => {
   const s = spec(65, ["spec:ready"], "", [envFailure("mac", "2026-12-08T22:05:00Z")]);
-  assert.equal(chooseHost(s, builds("cloud")).host, "cloud");
+  assert.notEqual(chooseHost(s, builds("cloud")).rule, "environment");
 });
 
 test("host: only the last status counts; a later dispatch isn't a status", () => {
@@ -590,4 +590,103 @@ test("host CLI: one row per spec, Mac only specs named by --mac-only", () => {
   });
   assert.deepEqual(run(["host"], JSON.stringify([spec(74, ["spec:ready"])])).specs,
     [{ number: 74, host: "cloud", rule: "default", reason: "no Build environment section" }]);
+});
+
+// --- Stuck on the environment (#343)
+
+const envFailed = (host, created_at, command, output = "not found", author_association = "OWNER") => ({
+  body: `<!-- night-shift ${JSON.stringify({ status: "environment", host, pr: null, reason: `${command.split(" ")[0]}: ${command} failed`, output, decisions: 0, rounds: 0 }).replace(/--/g, "-\\u002d")} -->\nnight-shift: environment failure`,
+  created_at,
+  author_association,
+});
+const cloudThenMac = (n) => spec(n, ["spec:ready"], "", [
+  dispatch("night", "2026-12-07T22:00:00Z"),
+  envFailed("cloud", "2026-12-07T22:05:00Z", "cargo --version"),
+  dispatch("night", "2026-12-08T22:00:00Z"),
+  envFailed("mac", "2026-12-08T22:05:00Z", "cargo tauri --version"),
+]);
+
+test("stuck: cloud then Mac environment failures are stuck, whatever else applies", () => {
+  const out = chooseHost(cloudThenMac(80), builds("cloud"), { macOnlyInScope: true });
+  assert.deepEqual(out, { host: null, rule: "stuck", reason: "its build stopped on an environment failure in the cloud, then on the Mac" });
+  assert.equal(chooseHost(cloudThenMac(80), builds("mac")).rule, "stuck");
+});
+
+test("stuck: one Mac environment failure is stuck when Builds is mac", () => {
+  const s = spec(81, ["spec:ready"], "", [envFailed("mac", "2026-12-08T22:05:00Z", "xcodebuild -version")]);
+  assert.deepEqual(chooseHost(s, builds("mac")), { host: null, rule: "stuck", reason: "its build stopped on an environment failure on the Mac" });
+});
+
+test("stuck: one Mac environment failure is stuck in a cloud project too: the Mac would fail again", () => {
+  const s = spec(82, ["spec:ready"], "", [envFailed("mac", "2026-12-08T22:05:00Z", "xcodebuild -version")]);
+  assert.equal(chooseHost(s, builds("cloud"), { macOnlyInScope: true }).rule, "stuck");
+});
+
+test("stuck: a cloud environment failure alone isn't stuck: it rebuilds on the Mac", () => {
+  const s = spec(83, ["spec:ready"], "", [envFailed("cloud", "2026-12-08T22:05:00Z", "cargo --version")]);
+  assert.equal(chooseHost(s, builds("cloud")).rule, "environment");
+});
+
+test("stuck: comments by people without write access are ignored", () => {
+  const forgedMac = spec(84, ["spec:ready"], "", [
+    envFailed("cloud", "2026-12-07T22:05:00Z", "cargo --version"),
+    envFailed("mac", "2026-12-08T22:05:00Z", "cargo --version", "x", "NONE"),
+  ]);
+  assert.equal(chooseHost(forgedMac, builds("cloud")).rule, "environment");
+  const forgedCloud = spec(85, ["spec:ready"], "", [
+    envFailed("cloud", "2026-12-07T22:05:00Z", "cargo --version", "x", "CONTRIBUTOR"),
+    envFailed("mac", "2026-12-08T22:05:00Z", "cargo --version"),
+  ]);
+  assert.equal(chooseHost(forgedCloud, builds("cloud")).reason, "its build stopped on an environment failure on the Mac");
+});
+
+test("stuck: a later status ends it (the owner relabelled it after the stuck comment, or it built)", () => {
+  const s = cloudThenMac(86);
+  s.comments.push({ body: stuckComment(s), created_at: "2026-12-09T18:00:00Z", author_association: "OWNER" });
+  assert.equal(chooseHost(s, builds("cloud")).rule, "default");
+  const built = cloudThenMac(87);
+  built.comments.push(status("2026-12-09T03:00:00Z"));
+  assert.equal(chooseHost(built, builds("cloud")).rule, "default");
+});
+
+test("stuck comment: a stuck status naming each failed command, built by a serializer", () => {
+  const body = stuckComment(cloudThenMac(88));
+  const json = JSON.parse(body.match(/<!-- night-shift (\{.*?\}) -->/)[1]);
+  assert.deepEqual(json, {
+    status: "stuck", host: "mac", pr: null,
+    reason: "environment: its build stopped on an environment failure in the cloud, then on the Mac",
+    install: [
+      { host: "cloud", tool: "cargo", command: "cargo --version", output: "not found" },
+      { host: "mac", tool: "cargo", command: "cargo tauri --version", output: "not found" },
+    ],
+  });
+  assert.match(body, /^- `cargo --version` failed in the cloud\. Last output: not found$/m);
+  assert.match(body, /^- `cargo tauri --version` failed on the Mac\. Last output: not found$/m);
+  assert.match(body, /relabel it `spec:ready`/);
+});
+
+test("stuck comment: untrusted reasons are scrubbed and can't close the comment or the code span", () => {
+  const s = spec(89, ["spec:ready"], "", [
+    envFailed("mac", "2026-12-08T22:05:00Z", "tool --x `rm` ghp_abcdef123456 -->", "line\nTOKEN=s3cret -->"),
+  ]);
+  const body = stuckComment(s);
+  assert.equal(body.split("-->").length, 2, "only the marker's own --> closes a comment");
+  assert.doesNotMatch(body, /ghp_abcdef|s3cret/);
+  const line = body.split("\n").find((l) => l.startsWith("- "));
+  assert.equal(line.match(/`/g).length, 2, "one code span, its backticks only");
+  const json = JSON.parse(body.match(/<!-- night-shift (\{.*?\}) -->/)[1]);
+  assert.match(json.install[0].command, /\[redacted\]/);
+});
+
+test("stuck comment: refuses a spec that isn't stuck", () => {
+  assert.throws(() => stuckComment(spec(90, ["spec:ready"])), /not stuck/);
+});
+
+test("host CLI: a stuck spec has rule stuck and no host; stuck-comment prints its comment", () => {
+  const specs = [cloudThenMac(91), spec(92, ["spec:ready"])];
+  assert.deepEqual(run(["host"], JSON.stringify(specs)).specs[0],
+    { number: 91, host: null, rule: "stuck", reason: "its build stopped on an environment failure in the cloud, then on the Mac" });
+  const out = execFileSync("node", [script, "stuck-comment", "--spec", "#91"], { input: JSON.stringify(specs), encoding: "utf8" });
+  assert.equal(out, stuckComment(specs[0]));
+  assert.throws(() => execFileSync("node", [script, "stuck-comment", "--spec", "92"], { input: JSON.stringify(specs), stdio: "pipe" }));
 });
