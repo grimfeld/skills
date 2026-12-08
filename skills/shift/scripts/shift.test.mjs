@@ -938,3 +938,8 @@ test("cli: comment prints the dispatched comment from JSON", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readBack(r.stdout).session, "session_1");
 });
+
+test("pass: the tools allow the green steps through shift.mjs, and still no git or claude", () => {
+  for (const cmd of ["node /p/skills/shift/scripts/shift.mjs green-plan", "node /p/skills/shift/scripts/shift.mjs green-start --repo acme/app --pr 7"]) assert.ok(passAllows(cmd), cmd);
+  for (const cmd of ["git push origin HEAD:refs/heads/spec/7-x", "claude -p /ship:shift green acme/app#7"]) assert.equal(passAllows(cmd), false, cmd);
+});

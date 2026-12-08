@@ -55,7 +55,7 @@ import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shif
 import { builderEnv, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { manualTesting } from "../../build-spec/scripts/spec-flags.mjs";
-import { checkRepo, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
+import { checkRepo, COPY_GIT_CONFIG, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
 
 const PR_NUMBER = /^[1-9]\d{0,8}$/;
 const lastLine = (text) => String(text ?? "").trim().split("\n").at(-1) ?? "";
@@ -163,14 +163,19 @@ export function gatherShipping(repo, { gh = runGh } = {}) {
 
 // --- the plan
 
-// The copies' own clone of a repo and their worktrees, under ~/.ship/copies: apart from the Mac
-// runner's clone and build worktrees (shipDirs), so nothing a copy's build writes in them reaches a
-// Mac build's git.
-export function copyDirs(repo, env = process.env) {
+// A side clone of a repo and its worktrees, under ~/.ship/<area>: the prepared copies' ("copies")
+// and the green jobs' ("green", green.mjs), each apart from the Mac runner's clone and build
+// worktrees (shipDirs) and from each other, so nothing a PR's code writes in one reaches another's
+// git or a Mac build's.
+export const SIDE_AREAS = Object.freeze(["copies", "green"]);
+export function sideDirs(repo, area, env = process.env) {
+  if (!SIDE_AREAS.includes(area)) throw new Error(`not a side clone's area: ${area}`);
   const { home } = shipDirs(repo, env);
   const slug = checkRepo(repo).replace("/", "-");
-  return { home, root: join(home, "copies"), clone: join(home, "copies", "clones", slug), worktrees: join(home, "copies", "worktrees", slug) };
+  return { home, root: join(home, area), clone: join(home, area, "clones", slug), worktrees: join(home, area, "worktrees", slug) };
 }
+// The copies' own clone of a repo and their worktrees, under ~/.ship/copies.
+export const copyDirs = (repo, env = process.env) => sideDirs(repo, "copies", env);
 // Where a PR's copy lives: a worktree of the copies' clone.
 export const copyPath = (repo, pr, env = process.env) => join(copyDirs(repo, env).worktrees, `try-pr-${Number(pr)}`);
 
@@ -370,31 +375,31 @@ export function writeCopy(copy, env = process.env) {
   renameSync(tmp, file);
 }
 
-// --- git on a copy: from the copies' clone, never inside the copy
+// --- git on a side clone (a copy's, a green job's): from the clone, never inside a worktree
 
-// The copy is the PR's code, which its own build steps can rewrite, .git file included: git that
-// runs there, or with hooks or fsmonitor on, would run what the branch planted. So every call runs
-// from the clone (or ~/.ship) with both off.
-export const COPY_GIT_CONFIG = Object.freeze(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+// A worktree holds the PR's code, which its build steps or checks can rewrite, .git file included:
+// git that runs there, or with hooks or fsmonitor on, would run what the branch planted. So every
+// call runs from the clone (or ~/.ship) with both off (COPY_GIT_CONFIG, in config.mjs).
+export { COPY_GIT_CONFIG };
 // The fetch alone holds credentials: no automatic gc or maintenance runs after it.
 const FETCH_GIT_CONFIG = Object.freeze(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
 
-// git for the copies of `repo`, with copyEnv's variables (no token, as the copy's build has) and
-// COPY_GIT_CONFIG, from ~/.ship unless the call names the clone. A folder under the copies'
-// worktrees is refused. Only syncClone's clone and fetch run with credentials.
-export function copyGit(repo, env = process.env, { bin = "git" } = {}) {
-  const dirs = copyDirs(repo, env);
+// git for `area`'s clone of `repo`, with copyEnv's variables (no token, as a copy's build has) and
+// COPY_GIT_CONFIG, from ~/.ship unless the call names the clone. A folder under the area's
+// worktrees is refused. Only syncSideClone's clone and fetch run with credentials.
+export const copyGit = (repo, env = process.env, opts = {}) => sideGit(repo, "copies", env, opts);
+export function sideGit(repo, area, env = process.env, { bin = "git" } = {}) {
+  const dirs = sideDirs(repo, area, env);
   const run = makeGit({ env: copyEnv(env), bin, pre: COPY_GIT_CONFIG, cwd: dirs.home, clean: scrub });
   return (args, cwd = dirs.home) => {
-    if (cwd === dirs.worktrees || String(cwd).startsWith(dirs.worktrees + sep)) throw new Error(`git never runs from inside a copy: ${cwd}`);
+    if (cwd === dirs.worktrees || String(cwd).startsWith(dirs.worktrees + sep)) throw new Error(`git never runs from inside a ${area === "copies" ? "copy" : "green job's worktree"}: ${cwd}`);
     return run(args, cwd);
   };
 }
 
 // The clone's local config may hold only what `git clone` writes: these keys, origin's url as
-// ship cloned it, origin's default refspec and the default branch's tracking. Anything else (a
-// filter, a credential helper, an include, an ssh or upload-pack command) is something a copy's
-// build wrote.
+// ship cloned it, origin's default refspec and branches' tracking. Anything else (a filter, a
+// credential helper, an include, an ssh or upload-pack command) is something the PR's code wrote.
 const CLONE_KEYS = new Set([
   "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
   "core.precomposeunicode", "core.symlinks", "extensions.objectformat", "extensions.refstorage",
@@ -408,9 +413,10 @@ function cloneKeyOk(key, value, remote) {
   return !!m && (m[2] === "remote" ? value === "origin" : value === `refs/heads/${m[1]}`);
 }
 
-// Why the copies' clone can't be fetched into with credentials, or null when it can (or there is
-// none yet): its .git isn't a plain folder, its local config holds a key ship didn't write, or its
-// hooks folder holds anything (ship clones it with no hooks). Read without credentials.
+// Why a side clone can't be fetched into with credentials, or null when it can (or there is none
+// yet): its .git isn't a plain folder, its local config holds a key ship didn't write, or its hooks
+// folder or info/attributes holds anything (ship clones it with no template). Read without
+// credentials.
 export function cloneTampered(clone, remote, git) {
   const dotGit = join(clone, ".git");
   if (!existsSync(clone)) return null;
@@ -426,6 +432,7 @@ export function cloneTampered(clone, remote, git) {
   }
   const hooks = join(dotGit, "hooks");
   if (existsSync(hooks) && readdirSync(hooks).length) return "has hooks ship didn't write";
+  if (existsSync(join(dotGit, "info", "attributes"))) return "has info/attributes ship didn't write";
   return null;
 }
 
@@ -445,15 +452,16 @@ export function credentialedGit(remote, env = process.env) {
   };
 }
 
-// The copies' clone, fetched: checked first (cloneTampered) and, when anything was planted in it,
+// `area`'s clone, fetched: checked first (cloneTampered) and, when anything was planted in it,
 // deleted and cloned again, with no checkout and no hooks; then `refspecs` alone are fetched, no
 // FETCH_HEAD written. The clone and the fetch are the only git calls with credentials (a private
 // repo needs them). → "cloned" or "fetched".
-export function syncClone(repo, { env = process.env, remote, refspecs, bin = "git", log = () => {} }) {
-  const dirs = copyDirs(repo, env);
-  const why = cloneTampered(dirs.clone, remote, copyGit(repo, env, { bin }));
+export const syncClone = (repo, opts) => syncSideClone(repo, "copies", opts);
+export function syncSideClone(repo, area, { env = process.env, remote, refspecs, bin = "git", log = () => {} }) {
+  const dirs = sideDirs(repo, area, env);
+  const why = cloneTampered(dirs.clone, remote, sideGit(repo, area, env, { bin }));
   if (why) {
-    log(`the copies' clone ${why}: cloning it again`);
+    log(`the ${area === "copies" ? "copies'" : "green jobs'"} clone ${why}: cloning it again`);
     rmSync(dirs.clone, { recursive: true, force: true });
   }
   const cred = credentialedGit(remote, env);

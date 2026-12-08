@@ -88,6 +88,10 @@
 //     Prepared copies of flagged PRs (spec #318): see copies.mjs, which holds their rules; this
 //     script only dispatches their command lines.
 //
+//   green-choice, green-plan, green-start, green-marker, green-comment, green-section
+//     Keeping ready PRs green (spec #317): see green.mjs, which holds their rules; this script only
+//     dispatches their command lines (green-plan with the usage limit read from the log).
+//
 //   log < {"event": "<name>", …}
 //     Appends the event to ~/.ship/shift/shift.log (0600), with its time, and prints it. Events
 //     the shift reads: dispatched {repo, number, host, session|record: {id, log}}, uncertain
@@ -104,7 +108,7 @@ import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { DEFAULT_CONFIG, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { DEFAULT_CONFIG, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
 
 // The config and repo helpers live in config.mjs, which copies.mjs shares; they are part of this
 // script's interface too.
@@ -164,8 +168,6 @@ export function dispatchedComment({ host, reason = "", session, record }) {
 }
 
 // --- dispatch: the queue
-
-const labelNames = (issue) => (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name));
 
 // Where a spec builds and why: a build:mac or build:cloud label beats everything (the owner's
 // choice, a stuck spec too); otherwise day-shift's chooseHost, whose host null means stuck.
@@ -774,6 +776,14 @@ function main(argv) {
       return import("./copies.mjs").then((copies) => copies.main([cmd, ...rest]));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
+    case "green-choice":
+    case "green-plan":
+    case "green-start":
+    case "green-marker":
+    case "green-comment":
+    case "green-section":
+      // green.mjs never imports this script: the usage limit, read from shift.log, is handed over.
+      return import("./green.mjs").then((green) => green.main([cmd, ...rest], { limitReset: () => limitReset(readLog(shiftDirs()), new Date()) }));
     case "start-cloud": {
       const spec = flag(rest, "--spec");
       const bug = flag(rest, "--bug");
@@ -781,7 +791,7 @@ function main(argv) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug) }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n>|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section");
   }
 }
 
