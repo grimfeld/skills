@@ -210,6 +210,9 @@ def render_pr(view) -> str:
     s, run = view["state"], view["run"]
     brief = s.get("brief") or {}
     out = [PR_START, "## Review", ""]
+    n = brief.get("decisions")
+    if type(n) is int and n > 0:
+        out += [f"**{n} decision{'' if n == 1 else 's'} made**, see Decisions", ""]
     out += [f"**{view['verdict']}.** {view['headline']}", ""]
     links = []
     if brief.get("preview_url"):

@@ -21,5 +21,21 @@
   "BOOKKEEPING_FILES": ["README.md"],
   "CLOUD_ENVIRONMENT": "`env_01Muin97QuFfZsc1eidb2f4F` (Default)",
   "TRY_PREVIEWS": "none",
-  "TRY_RUN": "`git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>`"
+  "TRY_RUN": "`git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>`",
+  "BUILDS": "`cloud`",
+  "MAC_BUILDS_AT_ONCE": "1",
+  "BUILD_IMAGE": "none",
+  "BUILD_SETUP": [
+    "command -v node >/dev/null || (apt-get update && apt-get install -y nodejs npm)",
+    "command -v python3 >/dev/null || (apt-get update && apt-get install -y python3)",
+    "command -v actionlint >/dev/null || GOBIN=/usr/local/bin go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.9",
+    "command -v claude >/dev/null || npm install -g @anthropic-ai/claude-code@2.1.330"
+  ],
+  "BUILD_CHECK": [
+    "node --version",
+    "python3 --version",
+    "actionlint --version",
+    "claude --version"
+  ],
+  "BUILD_MAC_ONLY": []
 }
