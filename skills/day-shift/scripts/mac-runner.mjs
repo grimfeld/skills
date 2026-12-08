@@ -27,7 +27,8 @@
 // Each build runs `claude -p <builder prompt> --allowedTools <routines' tools> --permission-mode
 // dontAsk --session-id <uuid>` in its worktree, with night-shift's builder template filled and
 // host `mac`. At most "Mac builds at once" (the clone's default-branch shipping.md) run
-// together. `caffeinate -is -w <runner pid>` holds while any build runs. $SHIP_CLAUDE,
+// together. `caffeinate -is -w <runner pid>` holds while any build runs. A build is not
+// sandboxed: it runs as the owner, so claude and git get only BUILDER_ENV's variables. $SHIP_CLAUDE,
 // $SHIP_CAFFEINATE and $SHIP_GIT name stand-ins for the three commands.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -47,8 +48,22 @@ export const BUILDER_ALLOWED_TOOLS = Object.freeze(["Bash", "Read", "Write", "Ed
 export const RECORD_VERSION = 1;
 const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/; // untrusted-input.md rule 4
-// The parent Claude session's own variables: a build is its own session, not a child of night-shift's.
-const PARENT_SESSION_VARS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT"];
+// A Mac build runs unsandboxed on the owner's Mac, as the owner, so it gets only the variables a
+// build needs, never the rest of the owner's environment (other services' keys, the parent Claude
+// session's own variables: a build is its own session). Exact names, then prefixes.
+export const BUILDER_ENV = Object.freeze([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ",
+  "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", // Claude's auth and its installed plugins
+  "GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", // GitHub: gh, and git over SSH
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+  "SHIP_BUILDER_MARKERS", // build-spec's builder guard
+]);
+export const BUILDER_ENV_PREFIXES = Object.freeze(["LC_", "ANTHROPIC_"]);
+
+export function builderEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k, v]) =>
+    v !== undefined && (BUILDER_ENV.includes(k) || BUILDER_ENV_PREFIXES.some((p) => k.startsWith(p)))));
+}
 
 function checkRepo(repo) {
   if (typeof repo !== "string" || !REPO.test(repo) || repo.includes("..")) throw new Error(`not a repo (owner/name): ${repo}`);
@@ -207,8 +222,7 @@ export async function runQueue(repo, opts = {}) {
   const caffeinateBin = opts.caffeinate ?? env.SHIP_CAFFEINATE ?? "caffeinate";
   const template = opts.template ?? readFileSync(TEMPLATE, "utf8");
   const log = opts.log ?? ((line) => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
-  const childEnv = { ...(opts.childEnv ?? process.env) };
-  for (const k of PARENT_SESSION_VARS) delete childEnv[k];
+  const childEnv = builderEnv(opts.childEnv ?? process.env);
   const remote = opts.remote ?? `https://github.com/${repo}.git`;
 
   mkdirSync(dirs.builds, { recursive: true });

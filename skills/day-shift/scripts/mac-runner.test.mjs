@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   BUILDER_ALLOWED_TOOLS, RECORD_VERSION, normalizeBuilds, fillBuilderPrompt, shipDirs, queueBuilds,
-  readRecords, claudeArgs, runQueue, pidAlive,
+  readRecords, claudeArgs, runQueue, pidAlive, builderEnv,
 } from "./mac-runner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,7 +39,7 @@ function standIns(dir) {
 const fs = require("fs");
 const prompt = process.argv[3];
 const id = (prompt.match(/Build these specs[^:]*: ([^.]*)\\./) || prompt.match(/Fix these bugs[^:]*: ([^.]*)\\./) || [, "?"])[1];
-fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ e: "start", id, argv: process.argv.slice(2), cwd: process.cwd(), env: process.env.CLAUDE_CODE_SESSION_ID || null }) + "\\n");
+fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ e: "start", id, argv: process.argv.slice(2), cwd: process.cwd(), env: process.env.CLAUDE_CODE_SESSION_ID || null, keys: Object.keys(process.env) }) + "\\n");
 setTimeout(() => {
   fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ e: "end", id }) + "\\n");
   console.log("built " + id);
@@ -115,6 +115,20 @@ test("claude arguments: print mode, the routines' allowed tools, dontAsk, a know
   assert.deepEqual(claudeArgs("hi", "1234"), ["-p", "hi", "--allowedTools", BUILDER_ALLOWED_TOOLS.join(","), "--permission-mode", "dontAsk", "--session-id", "1234"]);
 });
 
+test("builder environment: only what a build needs, never the owner's other secrets or the parent session's", () => {
+  const env = builderEnv({
+    PATH: "/bin", HOME: "/Users/o", USER: "o", LOGNAME: "o", SHELL: "/bin/zsh", TERM: "xterm", TMPDIR: "/tmp/x", LANG: "en_US.UTF-8",
+    LC_ALL: "C", LC_CTYPE: "UTF-8", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CODE_OAUTH_TOKEN: "t", CLAUDE_CONFIG_DIR: "/c",
+    GH_TOKEN: "g", GITHUB_TOKEN: "g2", SSH_AUTH_SOCK: "/s", HTTPS_PROXY: "p", SHIP_BUILDER_MARKERS: "/m",
+    AWS_SECRET_ACCESS_KEY: "no", NPM_TOKEN: "no", OPENAI_API_KEY: "no", DATABASE_URL: "no", SHIP_HOME: "no", SHIP_CLAUDE: "no",
+    CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "parent", CLAUDE_CODE_SSE_PORT: "1",
+  });
+  assert.deepEqual(Object.keys(env).sort(), ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR",
+    "GH_TOKEN", "GITHUB_TOKEN", "HOME", "HTTPS_PROXY", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "SHIP_BUILDER_MARKERS",
+    "SSH_AUTH_SOCK", "TERM", "TMPDIR", "USER"].sort());
+  assert.equal(env.GH_TOKEN, "g");
+});
+
 // --- records
 
 test("records: one per build, queued before anything starts, in a ship-owned dir per repo", () => {
@@ -157,7 +171,7 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
   queueBuilds("acme/app", "night", [{ specs: [303, 305] }, { specs: [310] }, { specs: [311] }, { specs: [99] }], { env });
   const result = await runQueue("acme/app", {
     env, remote: remote(2), claude: fake.claude, caffeinate: fake.caffeinate, template,
-    childEnv: { ...process.env, CLAUDE_CODE_SESSION_ID: "parent", CLAUDECODE: "1" },
+    childEnv: { ...process.env, CLAUDE_CODE_SESSION_ID: "parent", CLAUDECODE: "1", AWS_SECRET_ACCESS_KEY: "secret" },
   });
   assert.equal(result.built, 4);
   const events = fake.read();
@@ -170,6 +184,8 @@ test("runner: queue order, chains in one worktree, at most Mac builds at once, a
     assert.equal(s.argv.includes("dontAsk"), true);
     assert.match(s.argv[1], /This session runs on: mac\./);
     assert.equal(s.env, null, "the parent session's id is not passed down");
+    assert.equal(s.keys.includes("AWS_SECRET_ACCESS_KEY"), false, "the owner's other secrets are not passed down");
+    assert.equal(s.keys.includes("CLAUDECODE"), false);
   }
   assert.equal(new Set(starts.map((e) => e.cwd)).size, 4, "one worktree per build");
   // caffeinate: held once, from the first build to the last, then released.
