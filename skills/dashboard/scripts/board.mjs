@@ -559,13 +559,20 @@ export function commentSpecs(project, issues, prs, now) {
 // Times are ISO strings. Fields beyond these are allowed, so the shift can add some before the page reads them.
 export const SHIFT_DOC = "shift/snapshot";
 
+// A build's state: its label, and the tone the panel gives it.
+const BUILD_STATE = {
+  running: { label: "running", tone: null },
+  stalled: { label: "stalled", tone: "warn" },
+  limit: { label: "at the limit", tone: "warn" },
+};
+
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const SNAP = {
   str: (v) => typeof v === "string",
   bool: (v) => typeof v === "boolean",
   time: (v) => typeof v === "string" && v !== "" && !Number.isNaN(Date.parse(v)),
   count: (v) => Number.isInteger(v) && v >= 0,
-  number: (v) => Number.isInteger(v) && v > 0,
+  issueNumber: (v) => Number.isInteger(v) && v > 0,
   hour: (v) => Number.isInteger(v) && v >= 0 && v <= 24,
 };
 const optional = (check) => (v) => v === undefined || v === null || check(v);
@@ -580,15 +587,15 @@ const snapshotShape = shape({
   cap: shape({ now: SNAP.count, day: SNAP.count, night: SNAP.count, dayHours: (v) => Array.isArray(v) && v.length === 2 && v.every(SNAP.hour) }),
   token: shape({ ok: SNAP.bool, expiresAt: nullable(SNAP.time), unreachable: arrayOf(SNAP.str) }),
   builds: arrayOf(shape({
-    repo: SNAP.str, spec: SNAP.number, title: SNAP.str, host: oneOf("cloud", "mac"), startedAt: SNAP.time,
-    state: oneOf("running", "stalled", "limit"), resumesAt: optional(SNAP.time),
+    repo: SNAP.str, spec: SNAP.issueNumber, title: SNAP.str, host: oneOf("cloud", "mac"), startedAt: SNAP.time,
+    state: oneOf(...Object.keys(BUILD_STATE)), resumesAt: optional(SNAP.time),
   })),
-  recoveries: arrayOf(shape({ repo: SNAP.str, spec: SNAP.number, at: SNAP.time, cause: SNAP.str, action: SNAP.str, outcome: SNAP.str })),
+  recoveries: arrayOf(shape({ repo: SNAP.str, spec: SNAP.issueNumber, at: SNAP.time, cause: SNAP.str, action: SNAP.str, outcome: SNAP.str })),
   decisions: arrayOf(shape({
-    repo: SNAP.str, spec: SNAP.number, pr: nullable(SNAP.number), question: SNAP.str, category: SNAP.str,
+    repo: SNAP.str, spec: SNAP.issueNumber, pr: nullable(SNAP.issueNumber), question: SNAP.str, category: SNAP.str,
     options: arrayOf(shape({ key: SNAP.str, text: SNAP.str, recommended: SNAP.bool })), since: SNAP.time,
   })),
-  tryCopies: arrayOf(shape({ repo: SNAP.str, pr: SNAP.number, command: SNAP.str })),
+  tryCopies: arrayOf(shape({ repo: SNAP.str, pr: SNAP.issueNumber, command: SNAP.str })),
 });
 
 // The snapshot, when the whole shape holds; else null (the panel then says "shift: no data").
@@ -608,21 +615,15 @@ export function shiftState(read) {
   return snapshot ? { state: "reported", snapshot } : { state: "malformed" };
 }
 
-// The cap in force: the snapshot's cap.now, called day when the hour (the viewer's local hour, 0-23) is
-// inside dayHours [start, end), night otherwise. A range with start > end wraps midnight; start = end is never day.
-export function capInForce(cap, hour) {
-  const [start, end] = cap.dayHours;
-  const day = start <= end ? hour >= start && hour < end : hour >= start || hour < end;
-  return `cap ${cap.now} (${day ? "day" : "night"})`;
+// The cap in force, named from the snapshot alone: cap.now is the day cap (when day and night differ) or the
+// night cap, so the label never depends on the viewer's clock or time zone.
+export function capInForce(cap) {
+  const named = cap.day === cap.night ? "" : cap.now === cap.day ? " (day)" : cap.now === cap.night ? " (night)" : "";
+  return `cap ${cap.now}${named}`;
 }
 
-// Everything the Shift panel shows for a valid snapshot (validSnapshot's), at now; hour: the viewer's
-// local hour, for the cap. Text only: the page writes it with textContent. url: the spec's issue, only
-// when repo is a plain owner/name (else null, and the page shows it as text). Tones: null, "warn", "bad".
-// A recovery has no tone: its outcome is free text, and nothing in the snapshot says it went well.
-export const SHIFT_STALE = 30 * 60e3; // a last pass older than this shows red
+export const SHIFT_STALE = 30 * 60e3; // a last pass older than this shows red (30 min)
 const TOKEN_SOON = 7 * DAY;
-const BUILD_STATE = { running: "running", stalled: "stalled", limit: "at the limit" };
 const specUrl = (repo, spec) => (normaliseRepo(repo) === repo ? `https://github.com/${repo}/issues/${spec}` : null);
 const clock = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 
@@ -634,20 +635,22 @@ function tokenHealth({ ok, expiresAt }, now) {
   return { text: "token OK", tone: null };
 }
 
-export function shiftView(snapshot, now, hour = new Date(now).getHours()) {
+// Everything the Shift panel shows for a valid snapshot (validSnapshot's), at now. Text only: the page writes it with textContent. url: the spec's issue, only
+// when repo is a plain owner/name (else null, and the page shows it as text). Tones: null, "warn", "bad".
+// A recovery has no tone: its outcome is free text, and nothing in the snapshot says it went well.
+export function shiftView(snapshot, now) {
   const passAge = now - Date.parse(snapshot.passAt);
-  const next = nextPassMinutes(snapshot, now);
   const { unreachable } = snapshot.token;
   return {
-    pass: { at: snapshot.passAt, age: `${ago(passAge)} ago`, stale: passAge > SHIFT_STALE, next: next ? `next in ${next} min` : "next pass due" },
-    cap: capInForce(snapshot.cap, hour),
+    pass: { at: snapshot.passAt, age: `${ago(passAge)} ago`, stale: passAge > SHIFT_STALE, next: nextPassText(snapshot, now) },
+    cap: capInForce(snapshot.cap),
     token: tokenHealth(snapshot.token, now),
     unreachable: unreachable.length ? { text: `${plural(unreachable.length, "repo")} unreachable`, repos: unreachable } : null,
     builds: snapshot.builds.map((b) => ({
       repo: b.repo, spec: b.spec, url: specUrl(b.repo, b.spec), title: b.title, host: b.host,
       elapsed: ago(now - Date.parse(b.startedAt)),
-      state: b.state === "limit" && b.resumesAt ? `${BUILD_STATE.limit}, until ${clock(Date.parse(b.resumesAt))}` : BUILD_STATE[b.state],
-      tone: b.state === "running" ? null : "warn",
+      state: b.state === "limit" && b.resumesAt ? `${BUILD_STATE.limit.label}, until ${clock(Date.parse(b.resumesAt))}` : BUILD_STATE[b.state].label,
+      tone: BUILD_STATE[b.state].tone,
     })),
     recoveries: [...snapshot.recoveries].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map((r) => ({
       repo: r.repo, spec: r.spec, url: specUrl(r.repo, r.spec), cause: r.cause, action: r.action, outcome: r.outcome,
@@ -659,12 +662,17 @@ export function shiftView(snapshot, now, hour = new Date(now).getHours()) {
 // Minutes until the snapshot's next pass, rounded up; 0 once it is due.
 export const nextPassMinutes = (snapshot, now) => Math.max(0, Math.ceil((Date.parse(snapshot.nextPassAt) - now) / 60e3));
 
+// "next pass in N min", or "next pass due": the Shift panel and the empty main column both say it.
+export const nextPassText = (snapshot, now) => {
+  const min = nextPassMinutes(snapshot, now);
+  return min ? `next pass in ${min} min` : "next pass due";
+};
+
 // The main column with nothing to do. building: open spec:building specs across the shown projects;
 // snapshot: a valid one, or null (then as before the shift reported).
 export function clearText(building, snapshot, now) {
   if (!snapshot) return `Nothing needs you. ${building} building.`;
-  const min = nextPassMinutes(snapshot, now);
-  return `Nothing needs you. ${building} building, ${min ? `next pass in ${min} min` : "next pass due"}.`;
+  return `Nothing needs you. ${building} building, ${nextPassText(snapshot, now)}.`;
 }
 
 // ---- Actions: Approve (the label step /ship:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,

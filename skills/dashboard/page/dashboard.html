@@ -269,7 +269,7 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .shift-builds, .shift-recovered ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
 .shift-builds { padding-top: 6px; border-top: 1px solid var(--line); }
 .shift-build { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: start; min-width: 0; }
-.host { font-size: 11px; line-height: 1; padding: 3px 7px; border-radius: 999px; margin-top: 2px; color: var(--host); border: 1px solid color-mix(in srgb, var(--host) 45%, var(--line)); background: color-mix(in srgb, var(--host) 12%, transparent); }
+.host { font-size: 12px; line-height: 1; padding: 3px 7px; border-radius: 999px; margin-top: 2px; color: var(--host); border: 1px solid color-mix(in srgb, var(--host) 45%, var(--line)); background: color-mix(in srgb, var(--host) 12%, transparent); }
 .host-cloud { --host: var(--flight); }
 .host-mac { --host: var(--ready); }
 .shift-build-text { display: grid; gap: 2px; min-width: 0; }
@@ -1339,7 +1339,10 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // A valid snapshot's contents, from board.mjs's shiftView. Every string in it is the shift's data:
   // el's text and title attributes only, never markup.
-  const toneClass = (tone) => (tone ? ` tone-${tone}` : "");
+  const toneClass = (tone) => (tone ? `tone-${tone}` : "");
+  const classes = (...names) => names.filter(Boolean).join(" ");
+  // Whether the "Recovered" list is open: kept here because every render rebuilds the details.
+  let recoveredOpen = false;
   const specRef = (item) => (item.url
     ? el("a", { class: "shift-ref mono", href: item.url, target: "_blank", rel: "noopener", text: `${item.repo} #${item.spec}` })
     : el("span", { class: "shift-ref mono", text: `${item.repo} #${item.spec}` }));
@@ -1347,30 +1350,34 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   function renderSnapshot(snap) {
     const v = shiftView(snap, Date.now());
     const pass = el("p", { class: "shift-pass" }, "Last pass ",
-      el("time", { class: `shift-age${v.pass.stale ? " tone-bad" : ""}`, datetime: v.pass.at, title: new Date(Date.parse(v.pass.at)).toLocaleString(), text: v.pass.age }),
+      el("time", { class: classes("shift-age", toneClass(v.pass.stale && "bad")), datetime: v.pass.at, title: new Date(Date.parse(v.pass.at)).toLocaleString(), text: v.pass.age }),
       " ", el("span", { class: "shift-next", text: `· ${v.pass.next}` }));
-    const meta = el("p", { class: "shift-meta" }, el("span", { text: v.cap }), sep(), el("span", { class: toneClass(v.token.tone).trim(), text: v.token.text }),
+    const meta = el("p", { class: "shift-meta" }, el("span", { text: v.cap }), sep(), el("span", { class: toneClass(v.token.tone), text: v.token.text }),
       ...(v.unreachable ? [sep(), el("span", { class: "tone-warn", title: v.unreachable.repos.join(", "), text: v.unreachable.text })] : []));
     const builds = v.builds.length
       ? el("ul", { class: "shift-builds", "aria-label": "Running builds" }, ...v.builds.map((b) => el("li", { class: "shift-build" },
         el("span", { class: `host host-${b.host} mono`, text: b.host }),
         el("div", { class: "shift-build-text" },
           el("p", { class: "shift-build-what" }, specRef(b), " ", el("span", { text: b.title })),
-          el("p", { class: `shift-state${toneClass(b.tone)}`, text: b.state })),
+          el("p", { class: classes("shift-state", toneClass(b.tone)), text: b.state })),
         el("span", { class: "shift-elapsed mono", title: "Running for", text: b.elapsed }))))
       : el("p", { class: "shift-off", text: "No builds running" });
     const recovered = `Recovered · 7 days: ${v.recoveries.length}`;
-    const recoveries = v.recoveries.length
-      ? el("details", { class: "shift-recovered" }, el("summary", { text: recovered }),
+    const list = v.recoveries.length
+      ? el("details", { class: "shift-recovered", ...(recoveredOpen ? { open: "" } : {}) },
+        el("summary", { "data-key": "shift-recovered", text: recovered }),
         el("ul", {}, ...v.recoveries.map((r) => el("li", {},
           el("p", { class: "shift-recovery-at" }, specRef(r), sep(), el("span", { class: "shift-off", text: r.age })),
           el("p", { class: "shift-chain", text: `${r.cause} → ${r.action} → ${r.outcome}` })))))
       : el("p", { class: "shift-off", text: recovered });
+    list.addEventListener?.("toggle", () => { recoveredOpen = list.open; });
+    const recoveries = list;
     return [pass, meta, builds, recoveries];
   }
 
   const SHIFT_PANEL = {
-    loading: () => [el("div", { class: "shift-skeleton", "aria-label": "Loading" }, el("span"), el("span"))],
+    loading: () => [el("div", { class: "shift-skeleton" }, el("span"), el("span")),
+      el("p", { class: "sr-only", role: "status", text: "Loading the shift's report" })],
     // No database here, no snapshot yet, or a read that failed (its code on hover).
     unreported: ({ code }) => [el("p", { class: "shift-off", ...(code ? { title: `Couldn't read the shift's snapshot (${code})` } : {}) },
       "The shift hasn't reported. Is ", el("code", { text: "/ship:shift install" }), " done?")],
