@@ -1,45 +1,64 @@
-// Answers from the Ship dashboard (spec #319, ticket #344): the owner answers a stuck spec's crucial
-// question on the dashboard, which saves `answers/<owner>~<repo>~<spec>` in its database (#291's
-// Data section). Each pass copies each answer it can use into the spec body's `## Owner decisions`,
-// in build-spec's Resume format, comments on the spec, resumes the build and deletes the document.
-// shift.mjs hands this command line here.
+// Answers from the Ship dashboard (spec #319, ticket #344; carried as comments since #403): the owner
+// answers a stuck spec's crucial question on the dashboard, which posts a comment on the spec starting
+// "<!-- ship:answer {json} -->" (the dashboard's board.mjs, answerComment and parseAnswer). Each pass copies
+// each answer it can use into the spec body's `## Owner decisions`, in build-spec's Resume format, replies
+// on the spec that it did (COPIED_MARK, naming the answer comment's id) and resumes the build. It never
+// deletes the owner's comment: an answer with such a reply is done. shift.mjs hands this command line here.
 //
-//   answers --dir <dir> [--taken <k>] < pass.json
-//     <dir>: where the pass saved the `answers` collection (ArtifactData `list` with `out_dir`:
-//     <dir>/answers/<doc id>.json). --taken: the resumes Recover started this pass, so the free
-//     build slots are those left after them. For each answer it can use (answerPlan), it reads the
-//     spec's body and comments, comments on the spec and edits its body itself with `gh api`
-//     (applyToSpec), so no issue or PR text reaches the pass. Prints {apply: [{id, repo, number,
-//     host, session|record, pr}], left: [{id, why}]}: nothing of the answer document, the spec or
-//     the PR, and each `why` a fixed sentence or the key's repo and number.
-//     The question and the option's text come from the shift's own parse of the PR's Stuck
-//     section (stuckQuestion), never from the answer document; free text is the owner's guidance.
-import { readFileSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+//   answers [--taken <k>] < pass.json
+//     --taken: the resumes Recover started this pass, so the free build slots are those left after them.
+//     It makes its own `gh api` calls, so no issue, comment or PR text reaches the pass: the token's login
+//     (`gh api user`), then, for each spec stuck on a decision (decisionWaits), its comments. Only comments
+//     by that login count (ignoring case): anyone can comment on a public repo. For each answer it can use
+//     (answerPlan), it edits the spec's body and posts the reply (applyToSpec). Prints {apply: [{repo,
+//     number, host, session|record, pr}], left: [{repo, number, why}]}: nothing of the answer, the spec
+//     or the PR, and each `why` a fixed sentence. The question and the option's text come from the
+//     shift's own parse of the PR's Stuck section (stuckQuestion), never from the comment; free text is
+//     the owner's guidance.
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { TRUSTED_AUTHORS } from "../../day-shift/scripts/day-shift.mjs";
-import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, isAnswerKey } from "../../dashboard/scripts/board.mjs";
+import { ANSWER_MAX, TRIED_OPTIONS, parseAnswer, sameLogin } from "../../dashboard/scripts/board.mjs";
 import { isObject, isRepo, sameRepo, shiftDirs } from "./config.mjs";
 import { readLog } from "./log.mjs";
 import { decisionWaits } from "./notify.mjs";
 import { gathered } from "./supervise.mjs";
 import { prBody, stuckQuestion } from "./snapshot.mjs";
 
-const KEY = /^(?:answers\/)?([^/~]+)~([^/~]+)~([1-9]\d{0,9})$/;
 // An ISO-8601 UTC time, as the dashboard's answerDoc writes it (Date#toISOString).
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isUtcTime = (v) => typeof v === "string" && UTC_TIME.test(v) && !Number.isNaN(Date.parse(v));
 const TRIED = new Set(TRIED_OPTIONS.map((o) => o.key));
-// The shift's comment on a spec it wrote an answer into begins so (applyToSpec).
-const COMMENT_HEAD = "The owner answered on the Ship dashboard (";
 export const UNCONFIRMED = "Owner decisions has lines the owner hasn't confirmed on the dashboard";
 
-// An answer document's id (or path) → {repo, spec}, or null.
-export function parseAnswerKey(id) {
-  if (typeof id !== "string" || !isAnswerKey(id.startsWith(`${ANSWERS}/`) ? id : `${ANSWERS}/${id}`)) return null;
-  const m = id.match(KEY);
-  return m && isRepo(`${m[1]}/${m[2]}`) ? { repo: `${m[1]}/${m[2]}`, spec: Number(m[3]) } : null;
+// The shift's reply on a spec whose answer it copied: the marker naming the answer comment's id, then
+// what it did and the line it wrote (applyToSpec reads its own replies' lines back).
+export const COPIED_MARK = "ship:answer-copied";
+const COPIED_RE = new RegExp(`^<!-- ${COPIED_MARK} (\\{[^\\n]*?\\}) -->(\\n|$)`);
+export const copiedComment = (answerId, line, pr) =>
+  `<!-- ${COPIED_MARK} ${JSON.stringify({ answer: answerId })} -->\nThe shift copied the owner's answer (comment ${answerId}) into this spec's Owner decisions and resumes the build on #${pr}:\n\n${line}\n`;
+
+// The answer comment id a copied reply names, else null.
+export function copiedOf(body) {
+  const raw = typeof body === "string" ? body.match(COPIED_RE)?.[1] : null;
+  let data = null;
+  try { data = raw == null ? null : JSON.parse(raw); } catch {}
+  return Number.isInteger(data?.answer) ? data.answer : null;
+}
+
+// A spec's comments ([{id, login, created_at, body}], as main reads them) → the newest answer comment by
+// login with no copied reply by login: {id, at (its created_at), doc (the marker's JSON)}, else null. An
+// older answer than the newest is never used: the owner answered again.
+export function pendingAnswer(comments, login) {
+  const own = (comments ?? []).filter((c) => sameLogin(c?.login, login));
+  const done = new Set(own.map((c) => copiedOf(c.body)).filter((id) => id != null));
+  let best = null;
+  for (const c of own) {
+    const doc = parseAnswer(c.body);
+    if (!doc || !Number.isInteger(c.id) || Number.isNaN(Date.parse(c.created_at))) continue;
+    if (!best || Date.parse(c.created_at) > Date.parse(best.at)) best = { id: c.id, at: c.created_at, doc };
+  }
+  return best && !done.has(best.id) ? best : null;
 }
 
 // One line of plain text: no markdown, comment marker or token-shaped text.
@@ -93,112 +112,112 @@ export function withDecision(body, line) {
   return { body: lines.join("\n"), added: true };
 }
 
-// Why one answer isn't used, checked in order, or what to apply it to. ctx: answerPlan's, with
-// waits (decisionWaits'). → {why}, or {build, entry, wait}.
-function refusal(id, doc, { repos, builds, questionOf, waits }) {
-  const k = parseAnswerKey(id);
-  if (!k) return { why: "its key isn't <owner>~<repo>~<spec>" };
-  if (isObject(doc) && TRIED.has(String(doc.option).toLowerCase())) return { why: "retry and close answers aren't applied yet" };
-  if (!repos.some((r) => sameRepo(r.repo, k.repo))) return { why: `${k.repo} isn't a repo this pass reached` };
-  const wait = waits.find((w) => sameRepo(w.repo, k.repo) && w.number === k.spec);
-  if (!wait) return { why: `#${k.spec} isn't spec:stuck on a decision` };
-  const build = builds.find((x) => sameRepo(x.repo, k.repo) && x.number === k.spec && x.state === "stuck" && x.pr);
-  if (!build) return { why: `#${k.spec} has no stuck build with a PR to resume` };
-  const entry = decisionEntry(doc, questionOf(build.repo, build.pr));
+// Why one answer isn't used, checked in order, or what to apply it to. a: {repo, number, at, doc};
+// ctx: answerPlan's, with waits (decisionWaits'). → {why}, or {build, entry}.
+function refusal(a, { builds, questionOf, waits }) {
+  if (isObject(a.doc) && TRIED.has(String(a.doc.option).toLowerCase())) return { why: "retry and close answers aren't applied yet" };
+  const wait = waits.find((w) => sameRepo(w.repo, a.repo) && w.number === a.number);
+  if (!wait) return { why: `#${a.number} isn't spec:stuck on a decision` };
+  const build = builds.find((x) => sameRepo(x.repo, a.repo) && x.number === a.number && x.state === "stuck" && x.pr);
+  if (!build) return { why: `#${a.number} has no stuck build with a PR to resume` };
+  const entry = decisionEntry(a.doc, questionOf(build.repo, build.pr));
   if (entry.why) return { why: entry.why };
-  // The stuck status is the question the dashboard shows; an answer older than it answered an earlier one.
-  if (Date.parse(doc.answeredAt) < Date.parse(wait.at)) return { why: "answered before the current question" };
+  // The stuck status is the question the dashboard shows; an answer posted before it answered an earlier one.
+  if (Date.parse(a.at) < Date.parse(wait.at)) return { why: "answered before the current question" };
   return { build, entry };
 }
 
-// The pass's answers ([{id, doc}]) → {apply, left}. Used only for a managed repo this pass reached,
-// on a spec whose latest trusted stuck status is a decision (decisionWaits), answered after that
-// status, with a stuck build and its PR (builds: classify's) and a free build slot;
-// questionOf(repo, pr) → stuckQuestion's, or null. Each apply entry carries the line, by and
-// answeredAt for applyToSpec; main prints none of them.
+// The pass's answers ([{repo, number, id, at, doc}], pendingAnswer's for each spec) → {apply, left}. Used
+// only on a spec whose latest trusted stuck status is a decision (decisionWaits), posted after that status,
+// with a stuck build and its PR (builds: classify's) and a free build slot; questionOf(repo, pr) →
+// stuckQuestion's, or null. Each apply entry carries the line and the answer comment's id for applyToSpec;
+// main prints neither.
 export function answerPlan(answers, { repos = [], builds = [], questionOf, free = 0, limitReset = null }) {
-  const ctx = { repos, builds, questionOf, waits: decisionWaits(repos) };
+  const ctx = { builds, questionOf, waits: decisionWaits(repos) };
   const plan = { apply: [], left: [] };
-  for (const { id, doc } of answers) {
-    const r = refusal(id, doc, ctx);
+  for (const a of answers) {
+    const r = refusal(a, ctx);
     const why = r.why ?? (limitReset ? `the usage limit, until ${limitReset}` : free <= 0 ? "no free build slot" : null);
-    if (why) { plan.left.push({ id, why }); continue; }
+    if (why) { plan.left.push({ repo: a.repo, number: a.number, why }); continue; }
     free--;
     const b = r.build;
     plan.apply.push({
-      id, repo: b.repo, number: b.number, host: b.host, ...(b.host === "mac" ? { record: b.record } : { session: b.session }), pr: b.pr,
-      line: r.entry.line, by: plain(doc.by, 100), answeredAt: new Date(doc.answeredAt).toISOString(),
+      repo: b.repo, number: b.number, host: b.host, ...(b.host === "mac" ? { record: b.record } : { session: b.session }), pr: b.pr,
+      comment: a.id, line: r.entry.line,
     });
   }
   return plan;
 }
 
-// The lines the shift itself wrote into Owner decisions: the `- ` lines of its own comments (a trusted
-// author's, beginning COMMENT_HEAD). comments: gh's --jq output, one {author_association, body} a line.
-function shiftLines(comments) {
+// The lines the shift itself wrote into Owner decisions: the `- ` lines of its own copied replies (by login).
+function shiftLines(comments, login) {
   const out = new Set();
-  for (const raw of String(comments).split("\n")) {
-    let c = null;
-    try { c = JSON.parse(raw); } catch { continue; }
-    if (!TRUSTED_AUTHORS.has(c?.author_association) || typeof c.body !== "string" || !c.body.startsWith(COMMENT_HEAD)) continue;
+  for (const c of comments ?? []) {
+    if (!sameLogin(c?.login, login) || copiedOf(c.body) == null) continue;
     for (const l of c.body.split("\n")) if (l.startsWith("- ")) out.add(l.trim());
   }
   return out;
 }
 
-// Writes one apply entry (answerPlan's) into its spec with gh(args, input) → {status, stdout}: reads
-// the body and comments, leaves it when Owner decisions holds a line neither the shift wrote nor this
-// answer adds, then comments (unless an earlier pass already did) and edits the body, in that order,
-// so a failed comment leaves the body as it was and the next pass tries both again. A line already
-// there writes nothing. → null when done, else why.
-export function applyToSpec(a, gh) {
+// Writes one apply entry (answerPlan's) into its spec with gh(args, input) → {status, stdout}; comments:
+// the spec's, as main read them; login: the token's. Reads the body, leaves it when Owner decisions holds
+// a line neither the shift wrote nor this answer adds, then edits the body (unless the line is already
+// there) and posts the copied reply, in that order: a failed edit posts no reply, so the next pass tries
+// again, and a failed reply leaves the line, which the next pass finds and only replies. Never deletes or
+// edits a comment. → null when done, else why.
+export function applyToSpec(a, { gh, comments, login }) {
   const issue = `repos/${a.repo}/issues/${a.number}`;
   const read = gh([issue, "--jq", ".body // \"\""]);
   if (read.status !== 0) return "couldn't read the spec";
-  const comments = gh(["--paginate", `${issue}/comments`, "--jq", ".[] | {author_association, body}"]);
-  if (comments.status !== 0) return "couldn't read the spec's comments";
-  const ours = shiftLines(comments.stdout);
+  const ours = shiftLines(comments, login);
   const body = read.stdout.replace(/\n$/, "");
   if (ownerDecisionLines(body).some((l) => l !== a.line && !ours.has(l))) return UNCONFIRMED;
   const next = withDecision(body, a.line);
-  if (!next.added) return null;
-  const comment = `${COMMENT_HEAD}${a.answeredAt}, by \`${a.by || "unknown"}\`). The shift copied the answer into this spec's Owner decisions and resumes the build on #${a.pr}:\n\n${a.line}\n`;
-  if (!ours.has(a.line) && gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: comment })).status !== 0) return "couldn't comment on the spec";
-  if (gh(["-X", "PATCH", issue, "--input", "-", "--jq", ".number"], JSON.stringify({ body: next.body })).status !== 0) return "couldn't edit the spec's body";
+  if (next.added && gh(["-X", "PATCH", issue, "--input", "-", "--jq", ".number"], JSON.stringify({ body: next.body })).status !== 0) return "couldn't edit the spec's body";
+  if (gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: copiedComment(a.comment, a.line, a.pr) })).status !== 0) return "couldn't post the copied reply on the spec";
   return null;
 }
 
-// Reads one saved answer file, parses it (null when it can't) and removes it, so a later pass never
-// takes an answer its own listing no longer has. → {id, doc}.
-export function takeAnswer(dir, file) {
-  let doc = null;
-  try { doc = JSON.parse(readFileSync(join(dir, file), "utf8")); } catch {}
-  rmSync(join(dir, file), { force: true });
-  return { id: file.slice(0, -".json".length), doc };
-}
-
 const gh = (args, input) => spawnSync(process.env.SHIP_GH || "gh", ["api", ...args], { encoding: "utf8", input, maxBuffer: 16 * 1024 * 1024 });
-const PRINTED = ["id", "repo", "number", "host", "session", "record", "pr"];
+const PRINTED = ["repo", "number", "host", "session", "record", "pr"];
+
+// A spec's comments with gh, one {id, login, created_at, body} a line; null when the read fails.
+function specComments(repo, number) {
+  const r = gh(["--paginate", `repos/${repo}/issues/${number}/comments`, "--jq", ".[] | {id, login: .user.login, created_at, body}"]);
+  if (r.status !== 0) return null;
+  const out = [];
+  for (const line of r.stdout.split("\n")) { try { if (line.trim()) out.push(JSON.parse(line)); } catch {} }
+  return out;
+}
 
 // ctx, from shift.mjs (this script never imports it): slots(input, lines, now) → {free, limitReset}, as Recover's.
 export function main(argv, { slots }) {
-  const flag = (n) => argv[argv.indexOf(n) + 1];
-  const dir = join(flag("--dir") ?? ".", "answers");
+  const flag = (n) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : undefined);
   const input = JSON.parse(readFileSync(0, "utf8") || "{}");
   const repos = (input.repos ?? []).filter((r) => isRepo(r?.repo));
-  let files = [];
-  try { files = readdirSync(dir).filter((f) => f.endsWith(".json")); } catch {}
-  const answers = files.map((f) => takeAnswer(dir, f));
+  const print = (out) => process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  const user = gh(["user", "--jq", ".login"]);
+  const login = user.status === 0 ? user.stdout.trim() : "";
+  if (!login) return print({ apply: [], left: [{ why: "couldn't read the token's login" }] });
+  const out = { apply: [], left: [] };
+  const answers = [];
+  for (const w of decisionWaits(repos)) {
+    const comments = specComments(w.repo, w.number);
+    if (!comments) { out.left.push({ repo: w.repo, number: w.number, why: "couldn't read the spec's comments" }); continue; }
+    const p = pendingAnswer(comments, login);
+    if (p) answers.push({ repo: w.repo, number: w.number, ...p, comments });
+  }
   const now = new Date();
   const lines = readLog(shiftDirs());
   const { free, limitReset } = slots({ repos }, lines, now);
   const questionOf = (repo, pr) => { const body = prBody(repo, pr); return body == null ? null : stuckQuestion(body); };
   const plan = answerPlan(answers, { repos, builds: gathered(input, now, lines), questionOf, free: free - (Number(flag("--taken")) || 0), limitReset });
-  const out = { apply: [], left: plan.left };
+  out.left.push(...plan.left);
   for (const a of plan.apply) {
-    const why = applyToSpec(a, gh);
-    if (why) out.left.push({ id: a.id, why });
+    const comments = answers.find((x) => x.id === a.comment)?.comments ?? [];
+    const why = applyToSpec(a, { gh, comments, login });
+    if (why) out.left.push({ repo: a.repo, number: a.number, why });
     else out.apply.push(Object.fromEntries(PRINTED.filter((k) => k in a).map((k) => [k, a[k]])));
   }
-  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  print(out);
 }

@@ -3,8 +3,8 @@
 // the dialogue; this script reads and writes the shift's own files and makes no GitHub API call,
 // except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
 // `gh api` and fetches PR branches into the copies' own clone with git; answers.mjs (answers), which
-// reads and edits the bodies of specs the owner answered on the Ship dashboard, reads their comments
-// and comments on them; and snapshot.mjs (snapshot), which reads the bodies of PRs stuck on a
+// reads the token's login and the comments of specs stuck on a decision, and edits the bodies of those
+// the owner answered on the Ship dashboard and replies on them; and snapshot.mjs (snapshot), which reads the bodies of PRs stuck on a
 // decision. Each calls `gh api` itself, so no spec or PR text reaches the pass.
 //
 //   config
@@ -26,9 +26,9 @@
 //     Writes the pass's snapshot for the Ship dashboard as one comment on the home repo's "Ship
 //     shift" issue, edited in place, and prints one line: see snapshot.mjs, which holds its rules.
 //
-//   answers --dir <dir> [--taken <k>] < pass.json
-//     Copies the owner's answers from the dashboard into their specs' Owner decisions: see
-//     answers.mjs, which reads and edits the spec bodies and comments itself with `gh api`.
+//   answers [--taken <k>] < pass.json
+//     Copies the owner's answer comments from the dashboard into their specs' Owner decisions: see
+//     answers.mjs, which reads the comments, edits the spec bodies and replies itself with `gh api`.
 //
 //   remove <owner/repo>
 //     Drops the repo from the config, in any letter case. Prints {removed, repo, repos}.
@@ -795,7 +795,7 @@ function route(cmd, rest) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|home --repo <owner/repo>|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|home --repo <owner/repo>|snapshot|answers [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
   }
 }
 
