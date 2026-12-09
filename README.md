@@ -120,6 +120,7 @@ Sizes each `spec:ready` spec against prior PRs in the same areas. The rule is on
 - **Too big:** it proposes splitting into specs that ship on their own, split by behaviour and never by layer. It only splits once you approve.
 - **Tickets:** it then calls `to-tickets` for each spec. Tickets become commits on the spec's branch, not PRs.
 - **Spec bodies:** it adds its Slicing section between markers without rewriting the rest of the spec, reads the body back after each write, and puts the saved body back if a heading went missing.
+- **Unattended** (`/ship:slice #<n> unattended`): it asks nothing. It applies its own keep-or-split decision and publishes `to-tickets`' breakdown as drafted, noting each in a `Sliced: unattended` line of the Slicing section. Builders run it this way on a `spec:ready` spec that has no Slicing section, so the shift builds unsliced specs without you: a spec kept whole is built in the same session; one split into parts is closed out with a `not-started` comment, and the parts, left `spec:ready`, are dispatched on later passes.
 
 ### `/ship:night-shift`
 
