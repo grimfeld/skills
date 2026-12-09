@@ -123,7 +123,8 @@ import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlink
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords } from "../../day-shift/scripts/mac-runner.mjs";
+import { BUILDER_ALLOWED_TOOLS, fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords } from "../../day-shift/scripts/mac-runner.mjs";
+import { randomUUID } from "node:crypto";
 import { DEFAULT_CONFIG, INTERVAL, PRIVATE_FILE, addRepo, checkRepo, editRoutines, isDashboardUrl, readShipping, routinesFor, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
 import { STARTS, readNotified, refuseWhileFailing } from "./notify.mjs";
 import { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom } from "./log.mjs";
@@ -366,6 +367,33 @@ const buildOf = ({ kind, number, resume = false }) => normalizeBuilds([kind === 
 // session itself checks it has the ship plugin and no connectors, and stops stuck if not), then
 // night-shift's builder prompt for the one spec or bug, filled as the Mac runner fills it, host cloud;
 // with resume (a spec only: a recovery, recover.mjs), `build-spec #<n> unattended resume`.
+// The model cloud builds run on, unless shipping.md names another (a `Model:` line).
+export const BUILDER_MODEL = "claude-opus-5-5";
+
+// The body of the RemoteTrigger `update` that starts a build (or a land session) on a builder routine,
+// built whole from the repo and its shipping.md, so a pass never reads a routine (its answer carries the
+// routine's whole prompt) and never reuses a body an earlier pass saved. It is the configuration
+// night-shift's step 4.2 creates a routine with: the shipping.md "Cloud environment", the builders'
+// allowed tools, the model, the repo as its one source, no connectors; and one user message, the prompt.
+// → the body; throws when shipping.md has no Cloud environment.
+export function cloudUpdate({ repo, prompt, shipping, uuid = randomUUID() }) {
+  checkRepo(repo);
+  if (typeof prompt !== "string" || !prompt.trim()) throw new Error("cloud-update needs a prompt");
+  const env = String(shipping ?? "").match(/\*\*Cloud environment:\*\*\s*`(env_[A-Za-z0-9]+)`/);
+  if (!env) throw new Error(`${repo} has no Cloud environment in shipping.md: run /ship:setup-ship there`);
+  const model = String(shipping).match(/\*\*Model:\*\*\s*`(claude-[a-z0-9.-]+)`/)?.[1] ?? BUILDER_MODEL;
+  return {
+    clear_mcp_connections: true,
+    job_config: {
+      ccr: {
+        environment_id: env[1],
+        session_context: { allowed_tools: [...BUILDER_ALLOWED_TOOLS], model, sources: [{ git_repository: { url: `https://github.com/${repo}` } }] },
+        events: [{ data: { message: { content: prompt, role: "user" }, parent_tool_use_id: null, session_id: "", type: "user", uuid } }],
+      },
+    },
+  };
+}
+
 export function cloudPrompt({ repo, kind = "spec", number, resume = false }, { builder = readFileSync(BUILDER_TEMPLATE, "utf8"), check = readFileSync(SESSION_CHECK_TEMPLATE, "utf8") } = {}) {
   checkRepo(repo);
   if (resume && kind !== "spec") throw new Error("only a spec resumes");
@@ -595,13 +623,21 @@ function route(cmd, rest) {
       if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("cloud-prompt takes --repo <owner/repo> and --spec <n> or --bug <n>, with --resume for a spec's resume");
       return process.stdout.write(cloudPrompt({ repo: checkRepo(flag(rest, "--repo")), kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
     }
+    case "cloud-update": {
+      // The whole `update` body for a builder routine (cloudUpdate): the pass passes it to RemoteTrigger as is.
+      const repo = checkRepo(flag(rest, "--repo"));
+      const promptFile = flag(rest, "--prompt");
+      const shippingFile = flag(rest, "--shipping");
+      if (!promptFile || !shippingFile) throw new Error("cloud-update takes --repo <owner/repo> --prompt <file> --shipping <file>");
+      return print(cloudUpdate({ repo, prompt: readFileSync(promptFile, "utf8"), shipping: readFileSync(shippingFile, "utf8") }));
+    }
     case "shipping": {
       const text = readShipping(rest[0]);
       if (text === null) throw new Error(`${rest[0]} has no docs/agents/shipping.md on its default branch`);
       return process.stdout.write(text);
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|land-prompt --repo <r>|landable --repo <r>|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|cloud-prompt --repo <owner/repo> --spec <n> [--resume]|--bug <n>|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|land-prompt --repo <r>|landable --repo <r>|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|cloud-prompt --repo <owner/repo> --spec <n> [--resume]|--bug <n>|cloud-update --repo <r> --prompt <file> --shipping <file>|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
   }
 }
 

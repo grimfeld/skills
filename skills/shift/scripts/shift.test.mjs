@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
 import { editRoutines, isRoutineId, readShipping, routinesFor, shippingArgs } from "./config.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, cloudUpdate, BUILDER_MODEL } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -868,4 +868,38 @@ test("cli: taking the lock empties the pass's tmp folder, so no earlier pass's s
   assert.deepEqual(readdirSync(tmp), []);
   assert.equal(statSync(tmp).mode & 0o777, 0o700);
   cli(home, "unlock", "--pid", String(process.pid));
+});
+
+test("cloud-update: the whole update body comes from the repo and its shipping.md, never from the routine", () => {
+  const shipping = "## Night builds\n\n- **Cloud environment:** `env_01Abc` (Default)\n";
+  const b = cloudUpdate({ repo: "acme/app", prompt: "build #12\n", shipping, uuid: "u-1" });
+  assert.equal(b.clear_mcp_connections, true);
+  assert.equal(b.job_config.ccr.environment_id, "env_01Abc");
+  assert.deepEqual(b.job_config.ccr.session_context, {
+    allowed_tools: ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent", "ToolSearch", "WebFetch"],
+    model: BUILDER_MODEL,
+    sources: [{ git_repository: { url: "https://github.com/acme/app" } }],
+  });
+  assert.deepEqual(b.job_config.ccr.events, [{ data: { message: { content: "build #12\n", role: "user" }, parent_tool_use_id: null, session_id: "", type: "user", uuid: "u-1" } }]);
+  // A Model line overrides the default; each body gets a fresh uuid.
+  assert.equal(cloudUpdate({ repo: "acme/app", prompt: "p", shipping: shipping + "- **Model:** `claude-sonnet-5-5`\n" }).job_config.ccr.session_context.model, "claude-sonnet-5-5");
+  const u1 = cloudUpdate({ repo: "acme/app", prompt: "p", shipping }).job_config.ccr.events[0].data.uuid;
+  const u2 = cloudUpdate({ repo: "acme/app", prompt: "p", shipping }).job_config.ccr.events[0].data.uuid;
+  assert.notEqual(u1, u2);
+  assert.throws(() => cloudUpdate({ repo: "acme/app", prompt: "p", shipping: "no env here" }), /no Cloud environment in shipping\.md/);
+  assert.throws(() => cloudUpdate({ repo: "acme/app", prompt: " ", shipping }), /needs a prompt/);
+  assert.throws(() => cloudUpdate({ repo: "not a repo", prompt: "p", shipping }));
+});
+
+test("cli: cloud-update prints the body from a prompt file and a shipping file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "shift-cu-"));
+  writeFileSync(join(dir, "p.md"), "build #7\n");
+  writeFileSync(join(dir, "s.md"), "- **Cloud environment:** `env_01Xyz`\n");
+  const out = spawnSync("node", [script, "cloud-update", "--repo", "acme/app", "--prompt", join(dir, "p.md"), "--shipping", join(dir, "s.md")], { encoding: "utf8" });
+  assert.equal(out.status, 0, out.stderr);
+  const b = JSON.parse(out.stdout);
+  assert.equal(b.job_config.ccr.environment_id, "env_01Xyz");
+  assert.equal(b.job_config.ccr.events[0].data.message.content, "build #7\n");
+  const bad = spawnSync("node", [script, "cloud-update", "--repo", "acme/app", "--prompt", join(dir, "p.md")], { encoding: "utf8" });
+  assert.notEqual(bad.status, 0);
 });
