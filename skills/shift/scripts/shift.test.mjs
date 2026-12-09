@@ -1,14 +1,14 @@
 // node --test skills/shift/scripts/shift.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, utimesSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools, jobFor } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -255,8 +255,6 @@ test("pass: the tools allow every command dispatch runs, and claude only through
     "gh api repos/acme/app/labels -f name=priority:high",
   ]) assert.ok(passAllows(cmd), cmd);
   assert.ok(TOOLS.includes("Read"));
-  // The dashboard's database, for the snapshot each pass writes.
-  assert.ok(TOOLS.includes("ArtifactData"));
   // A pass never runs claude itself: start-cloud spawns `claude --cloud` with a fixed argument list.
   assert.equal(passAllows("claude --cloud x"), false);
   assert.equal(passAllows("claude -p x"), false);
@@ -274,6 +272,20 @@ test("pass: no Keychain, no other node code, and files written only in the shift
   for (const tool of ["Write", "Edit", "Bash(node:*)"]) assert.equal(TOOLS.includes(tool), false, tool);
   // The installed plugin's own scripts, by default.
   assert.ok(passAllows(`node ${join(dirname(script), "shift.mjs")} queue`, passTools({ tmp: "/h/tmp" })));
+});
+
+test("pass: the tools are exactly the plugin's scripts, gh api, Read and edits in tmp: no MCP, ToolSearch or ArtifactData", () => {
+  // Headless claude -p loads no artifact database tools, so the pass names none and adds no
+  // MCP tool or ToolSearch in their place.
+  assert.deepEqual(TOOLS, [
+    "Bash(node /p/skills/shift/scripts/shift.mjs:*)",
+    "Bash(node /p/skills/day-shift/scripts/mac-runner.mjs:*)",
+    "Bash(node /p/skills/day-shift/scripts/day-shift.mjs:*)",
+    "Bash(gh api:*)",
+    "Read",
+    "Edit(//h/.ship/shift/tmp/**)",
+  ]);
+  for (const t of TOOLS) assert.doesNotMatch(t, /ArtifactData|ToolSearch|^mcp__/, t);
 });
 
 test("pass: refuses a plugin or tmp path a rule can't hold", () => {
@@ -343,6 +355,21 @@ test("plist: values are escaped, so a path with & or < stays one string", () => 
 test("plist: refuses a relative path or a missing field", () => {
   assert.throws(() => renderPlist({ ...job, workingDirectory: "shift" }), /absolute/);
   assert.throws(() => renderPlist({ ...job, label: "" }), /label/);
+});
+
+test("job: PATH begins with the real folder of an fnm-style symlinked node, then the installing shell's PATH", () => {
+  // fnm puts node in a per-shell folder (fnm_multishells/<pid>_<ms>/bin) that is a symlink into
+  // the installed version, and cleans it up later: the job must name the real folder.
+  const real = dirname(realpathSync(process.execPath));
+  const shell = join(mkdtempSync(join(tmpdir(), "shift-fnm-")), "fnm_multishells", "4242_1700000000000");
+  mkdirSync(shell, { recursive: true });
+  symlinkSync(real, join(shell, "bin"));
+  const node = join(shell, "bin", "node");
+  const dirs = shiftDirs({ SHIP_HOME: "/h/.ship", HOME: "/h" });
+  const j = jobFor(dirs, { PATH: `${join(shell, "bin")}:/opt/homebrew/bin:/usr/bin:/bin`, HOME: "/h" }, node);
+  assert.deepEqual(j.env, { PATH: `${real}:${join(shell, "bin")}:/opt/homebrew/bin:/usr/bin:/bin`, HOME: "/h" });
+  // No PATH in the installing shell: node's folder, then the system's.
+  assert.equal(jobFor(dirs, { HOME: "/h" }, node).env.PATH, `${real}:/usr/bin:/bin:/usr/sbin:/sbin`);
 });
 
 test("plist: plutil -lint accepts the rendered job", (t) => {
@@ -460,7 +487,7 @@ test("unlock: only the pass holding the lock releases it", () => {
 // --- cli: lock, install-files, plist, paths
 
 const cliEnv = (home, user, ...argv) =>
-  spawnSync("node", [script, ...argv], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home, HOME: user } });
+  spawnSync(process.execPath, [script, ...argv], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home, HOME: user } });
 
 test("cli: lock and unlock by pid, as JSON", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
@@ -497,6 +524,8 @@ test("cli: install-files writes the wrapper in the shift's directory and the job
   assert.equal(p.StartInterval, 600);
   assert.equal(p.StandardOutPath, join(home, "shift", "launchd.log"));
   assert.equal(p.EnvironmentVariables.HOME, user);
+  // The node that ran install, symlinks resolved, comes first; the shell's PATH follows.
+  assert.equal(p.EnvironmentVariables.PATH, `${dirname(realpathSync(process.execPath))}:${process.env.PATH}`);
   assert.ok(!readFileSync(r.wrapper, "utf8").includes("--bare"));
 });
 
