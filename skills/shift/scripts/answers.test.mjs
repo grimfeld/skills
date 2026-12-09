@@ -28,7 +28,7 @@ const edited = (c) => ({ ...c, updated_at: "2026-12-08T12:30:00Z" });
 test("copiedComment: the ship:answer-copied marker naming the answer comment, then what the shift did, with the line", () => {
   const body = copiedComment(901, "- Q?: A", 9);
   assert.equal(COPIED_MARK, "ship:answer-copied");
-  assert.equal(body, '<!-- ship:answer-copied {"answer":901} -->\nThe shift copied the owner\'s answer (comment 901) into this spec\'s Owner decisions and resumes the build on #9:\n\n- Q?: A\n');
+  assert.equal(body, '<!-- ship:answer-copied {"answer":901} -->\nThe shift copied the owner\'s answer (comment 901) into this spec\'s Owner decisions and resumed the build on #9:\n\n- Q?: A\n');
   assert.equal(copiedOf(body), 901);
   for (const b of ["x", '<!-- ship:answer-copied {"answer":"901"} -->', 'hi <!-- ship:answer-copied {"answer":901} -->', null]) assert.equal(copiedOf(b), null, String(b));
 });
@@ -206,27 +206,23 @@ function stubGh({ body = "## Problem\nx\n", fail = [] } = {}) {
 const writesOf = (calls) => calls.filter((c) => c.method !== "GET");
 const apply = (a, gh, comments = []) => applyToSpec(a, { gh, comments, login: "owner" });
 
-test("applyToSpec: edits the body, then posts the copied reply naming the answer comment; deletes nothing", () => {
+test("applyToSpec: edits the body and posts nothing: the copied reply waits for the resume (answer-copied); deletes nothing", () => {
   const { gh, calls } = stubGh();
   assert.equal(apply(ans, gh), null);
-  assert.deepEqual(writesOf(calls).map((c) => [c.method, c.path]), [["PATCH", "repos/acme/app/issues/4"], ["POST", "repos/acme/app/issues/4/comments"]]);
+  assert.deepEqual(writesOf(calls).map((c) => [c.method, c.path]), [["PATCH", "repos/acme/app/issues/4"]]);
   assert.equal(JSON.parse(calls.find((c) => c.method === "PATCH").input).body, "## Problem\nx\n\n## Owner decisions\n\n- Q?: A\n");
-  assert.equal(copiedOf(JSON.parse(calls.find((c) => c.method === "POST").input).body), 904);
-  assert.ok(!calls.some((c) => c.method === "DELETE" || (c.path ?? "").includes("comments/")), "the owner's comment is never touched");
+  assert.ok(!calls.some((c) => c.method === "DELETE" || (c.path ?? "").includes("comments")), "no comment is touched");
 });
 
-test("applyToSpec: each failed call is its why; a failed body edit posts no reply, so the next pass tries again", () => {
+test("applyToSpec: each failed call is its why", () => {
   assert.equal(apply(ans, stubGh({ fail: ["GET repos/acme/app/issues/4"] }).gh), "couldn't read the spec");
-  const e = stubGh({ fail: ["PATCH repos/acme/app/issues/4"] });
-  assert.equal(apply(ans, e.gh), "couldn't edit the spec's body");
-  assert.ok(!e.calls.some((x) => x.method === "POST"));
-  assert.equal(apply(ans, stubGh({ fail: ["POST repos/acme/app/issues/4/comments"] }).gh), "couldn't post the copied reply on the spec");
+  assert.equal(apply(ans, stubGh({ fail: ["PATCH repos/acme/app/issues/4"] }).gh), "couldn't edit the spec's body");
 });
 
-test("applyToSpec: the line already there (a reply failed last pass) → the body isn't edited, the reply is posted", () => {
+test("applyToSpec: the line already there (its resume failed last pass) → nothing written, applied again", () => {
   const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Q?: A\n" });
   assert.equal(apply(ans, gh), null);
-  assert.deepEqual(writesOf(calls).map((c) => c.method), ["POST"]);
+  assert.deepEqual(writesOf(calls), []);
 });
 
 test("applyToSpec: Owner decisions holding a line the shift didn't write → left, nothing written", () => {
@@ -296,21 +292,68 @@ const runAnswers = (home, gh, ...extra) => spawnSync("node", [shiftScript, "answ
 const COMMENTS = "repos/acme/app/issues/4/comments";
 const state = (comments) => ({ login: "owner", comments: { [COMMENTS]: comments }, bodies: { "repos/acme/app/issues/4": "## Problem\nx\n\n<!-- Below this line -->" }, prs: { "repos/acme/app/pulls/9": PR_BODY } });
 
-test("cli: an owner's answer comment is applied once; a second pass skips it", () => {
+const runCopied = (home, gh, ...args) => spawnSync("node", [shiftScript, "answer-copied", "--repo", "acme/app", "--spec", "4", ...args], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home, SHIP_GH: gh } });
+const LINE = "- Should old rows be dropped or migrated?: Migrate them: keeps every row";
+
+test("cli: an owner's answer comment is copied into the spec, with no reply until answer-copied; then a second pass skips it", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
   const { gh, writes, read } = fakeGh(home, state([answer(801, "Owner", doc)]));
   const r = runAnswers(home, gh);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), { apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9 }], left: [] }, "no line or answer text reaches the pass");
-  const w = writes();
-  assert.deepEqual(w.map((c) => [c.method, c.path]), [["PATCH", "repos/acme/app/issues/4"], ["POST", COMMENTS]]);
-  assert.equal(JSON.parse(w[0].input).body, "## Problem\nx\n\n## Owner decisions\n\n- Should old rows be dropped or migrated?: Migrate them: keeps every row\n\n<!-- Below this line -->");
-  assert.equal(copiedOf(JSON.parse(w[1].input).body), 801);
+  assert.deepEqual(JSON.parse(r.stdout), { apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9, comment: 801 }], left: [] }, "no line or answer text reaches the pass");
+  assert.deepEqual(writes().map((c) => [c.method, c.path]), [["PATCH", "repos/acme/app/issues/4"]], "no reply before the resume");
+  assert.equal(JSON.parse(writes()[0].input).body, `## Problem\nx\n\n## Owner decisions\n\n${LINE}\n\n<!-- Below this line -->`);
   assert.ok(read().calls.some((c) => c.path === "user"), "the login is the token's, from gh api user");
+  const c = runCopied(home, gh, "--comment", "801", "--pr", "9");
+  assert.equal(c.status, 0, c.stderr);
+  assert.deepEqual(JSON.parse(c.stdout), { copied: true, repo: "acme/app", number: 4, comment: 801 });
+  const reply = writes()[1];
+  assert.deepEqual([reply.method, reply.path], ["POST", COMMENTS]);
+  assert.equal(JSON.parse(reply.input).body, copiedComment(801, LINE, 9), "the script builds the reply, with the line it wrote");
   const again = runAnswers(home, gh);
   assert.deepEqual(JSON.parse(again.stdout), { apply: [], left: [] });
   assert.equal(writes().length, 2, "nothing written on the second pass");
   assert.equal(read().comments[COMMENTS][0].id, 801, "the owner's comment is kept");
+});
+
+test("cli: a failed resume (no answer-copied) → the next pass offers the same answer again, without a second line", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(808, "owner", doc)]));
+  const first = JSON.parse(runAnswers(home, gh).stdout);
+  assert.deepEqual(first.apply.map((a) => a.comment), [808]);
+  const again = JSON.parse(runAnswers(home, gh).stdout);
+  assert.deepEqual(again, first, "offered again, not held as an unconfirmed line");
+  assert.deepEqual(writes().map((c) => c.method), ["PATCH"], "the line is written once");
+  assert.equal(read().bodies["repos/acme/app/issues/4"].split(LINE).length, 2, "one line in the body");
+});
+
+test("cli: answer-copied twice posts one reply", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes } = fakeGh(home, state([answer(809, "owner", doc)]));
+  runAnswers(home, gh);
+  runCopied(home, gh, "--comment", "809", "--pr", "9");
+  assert.deepEqual(JSON.parse(runCopied(home, gh, "--comment", "809", "--pr", "9").stdout), { copied: true, repo: "acme/app", number: 4, comment: 809 });
+  assert.deepEqual(writes().map((c) => c.method), ["PATCH", "POST"]);
+});
+
+test("cli: answer-copied refuses, posting nothing: a comment not the login's unedited answer, a line not in Owner decisions, a failed post", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes } = fakeGh(home, state([answer(810, "collab", doc), edited(answer(811, "owner", doc)), answer(812, "owner", doc)]));
+  for (const [id, why] of [
+    ["810", "the comment isn't an unedited answer by the token's login"],
+    ["811", "the comment isn't an unedited answer by the token's login"],
+    ["999", "the comment isn't an unedited answer by the token's login"],
+    ["812", "the answer's line isn't in the spec's Owner decisions"],
+  ]) {
+    const r = runCopied(home, gh, "--comment", id, "--pr", "9");
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { copied: false, repo: "acme/app", number: 4, comment: Number(id), why }, id);
+  }
+  assert.deepEqual(writes(), []);
+  const failing = fakeGh(mkdtempSync(join(tmpdir(), "shift-answers-")), state([answer(813, "owner", doc)]), [`POST ${COMMENTS}`]);
+  runAnswers(home, failing.gh);
+  assert.equal(JSON.parse(runCopied(home, failing.gh, "--comment", "813", "--pr", "9").stdout).why, "couldn't post the copied reply on the spec");
+  assert.throws(() => { const r = runCopied(home, gh, "--comment", "812"); if (r.status !== 0) throw new Error(r.stderr); }, /--pr/, "the PR is required");
 });
 
 test("cli: a collaborator's answer comment is ignored: nothing applied, left or written", () => {
@@ -343,15 +386,14 @@ test("cli: --taken exhausting the build slots leaves the answer", () => {
   assert.deepEqual(JSON.parse(runAnswers(home, gh, "--taken", "99").stdout), { apply: [], left: [{ repo: "acme/app", number: 4, why: "no free build slot" }] });
 });
 
-test("cli: a reply that fails is posted on the next pass, without editing the body again", () => {
+test("cli: a body edit that fails is left, and the next pass edits it", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
-  const { gh, writes } = fakeGh(home, state([answer(805, "owner", doc)]), [`POST ${COMMENTS}`]);
+  const { gh, writes } = fakeGh(home, state([answer(805, "owner", doc)]), ["PATCH repos/acme/app/issues/4"]);
   let out = JSON.parse(runAnswers(home, gh).stdout);
-  assert.deepEqual(out.left, [{ repo: "acme/app", number: 4, why: "couldn't post the copied reply on the spec" }]);
-  assert.deepEqual(writes().map((c) => c.method), ["PATCH", "POST"]);
+  assert.deepEqual(out, { apply: [], left: [{ repo: "acme/app", number: 4, why: "couldn't edit the spec's body" }] });
   out = JSON.parse(runAnswers(home, gh).stdout);
   assert.deepEqual(out.apply.map((a) => a.number), [4]);
-  assert.deepEqual(writes().map((c) => c.method), ["PATCH", "POST", "POST"]);
+  assert.deepEqual(writes().map((c) => c.method), ["PATCH", "PATCH"]);
 });
 
 test("cli: the token's login unreadable → nothing applied, and says so", () => {

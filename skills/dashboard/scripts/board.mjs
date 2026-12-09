@@ -917,7 +917,7 @@ export function clearText(building, snapshot, now) {
 // wait on (decisions); the page shows one on its spec's Decide row and posts the owner's answer as a comment
 // on the spec (#403): answerComment's body, starting "<!-- ship:answer {json} -->". The next pass reads it
 // with gh (skills/shift/scripts/answers.mjs, with parseAnswer), copies it into the spec's Owner decisions,
-// replies that it did and resumes the build. Only comments by the shift token's own login count there, and
+// resumes the build and replies that it did. Only comments by the shift token's own login count there, and
 // only the viewer's own here. The answer:
 //   { option?: <an option's key>, text?: <free text>, answeredAt: ISO time }
 // with exactly one of option and text.

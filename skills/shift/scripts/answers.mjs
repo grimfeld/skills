@@ -1,20 +1,27 @@
 // Answers from the Ship dashboard (spec #319, ticket #344; carried as comments since #403): the owner
 // answers a stuck spec's crucial question on the dashboard, which posts a comment on the spec starting
 // "<!-- ship:answer {json} -->" (the dashboard's board.mjs, answerComment and parseAnswer). Each pass copies
-// each answer it can use into the spec body's `## Owner decisions`, in build-spec's Resume format, replies
-// on the spec that it did (COPIED_MARK, naming the answer comment's id) and resumes the build. It never
-// deletes the owner's comment: an answer with such a reply is done. shift.mjs hands this command line here.
+// each answer it can use into the spec body's `## Owner decisions`, in build-spec's Resume format, and
+// resumes the build; once the resume has started, it replies on the spec that it did (COPIED_MARK, naming
+// the answer comment's id). It never deletes the owner's comment: an answer with such a reply is done, and
+// one without (its resume failed) is offered again on the next pass. shift.mjs hands these command lines here.
 //
 //   answers [--taken <k>] < pass.json
 //     --taken: the resumes Recover started this pass, so the free build slots are those left after them.
 //     It makes its own `gh api` calls, so no issue, comment or PR text reaches the pass: the token's login
-//     (`gh api user`), then, for each spec stuck on a decision (decisionWaits), its comments. Only comments
-//     by that login count (ignoring case): anyone can comment on a public repo. For each answer it can use
-//     (answerPlan), it edits the spec's body and posts the reply (applyToSpec). Prints {apply: [{repo,
-//     number, host, session|record, pr}], left: [{repo, number, why}]}: nothing of the answer, the spec
-//     or the PR, and each `why` a fixed sentence. The question and the option's text come from the
-//     shift's own parse of the PR's Stuck section (stuckQuestion), never from the comment; free text is
-//     the owner's guidance.
+//     (`gh api user`), then, for each spec stuck on a decision (decisionWaits), its comments. Only unedited
+//     comments by that login count (ignoring case): anyone can comment on a public repo. For each answer it
+//     can use (answerPlan), it writes its line into the spec's body, unless it is already there
+//     (applyToSpec). Prints {apply: [{repo, number, host, session|record, pr, comment}], left: [{repo,
+//     number, why}]}: nothing of the answer, the spec or the PR but the answer comment's id, and each `why`
+//     a fixed sentence. The question and the option's text come from the shift's own parse of the PR's
+//     Stuck section (stuckQuestion), never from the comment; free text is the owner's guidance.
+//
+//   answer-copied --repo <owner/repo> --spec <n> --comment <id> --pr <n>
+//     Run by the pass once an `apply` entry's resume has started: builds and posts the copied reply on the
+//     spec (markCopied), naming the answer comment and the line it wrote. Prints {copied, repo, number,
+//     comment} and, when nothing was posted, `why` (a fixed sentence). A reply already there isn't posted
+//     again.
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
@@ -36,7 +43,7 @@ export const UNCONFIRMED = "Owner decisions has lines the owner hasn't confirmed
 export const COPIED_MARK = "ship:answer-copied";
 const COPIED_RE = new RegExp(`^<!-- ${COPIED_MARK} (\\{[^\\n]*?\\}) -->(\\n|$)`);
 export const copiedComment = (answerId, line, pr) =>
-  `<!-- ${COPIED_MARK} ${JSON.stringify({ answer: answerId })} -->\nThe shift copied the owner's answer (comment ${answerId}) into this spec's Owner decisions and resumes the build on #${pr}:\n\n${line}\n`;
+  `<!-- ${COPIED_MARK} ${JSON.stringify({ answer: answerId })} -->\nThe shift copied the owner's answer (comment ${answerId}) into this spec's Owner decisions and resumed the build on #${pr}:\n\n${line}\n`;
 
 // The answer comment id a copied reply names, else null.
 export function copiedOf(body) {
@@ -164,31 +171,61 @@ function shiftLines(comments, login) {
   return out;
 }
 
+// A spec's body with gh, else null.
+function specBody(gh, repo, number) {
+  const read = gh([`repos/${repo}/issues/${number}`, "--jq", ".body // \"\""]);
+  return read.status === 0 ? read.stdout.replace(/\n$/, "") : null;
+}
+
 // Writes one apply entry (answerPlan's) into its spec with gh(args, input) → {status, stdout}; comments:
 // the spec's, as main read them; login: the token's. Reads the body, leaves it when Owner decisions holds
-// a line neither the shift wrote nor this answer adds, then edits the body (unless the line is already
-// there) and posts the copied reply, in that order: a failed edit posts no reply, so the next pass tries
-// again, and a failed reply leaves the line, which the next pass finds and only replies. Never deletes or
-// edits a comment. → null when done, else why.
+// a line neither the shift wrote (its copied replies name those) nor this answer adds, then edits the body
+// unless the line is already there. It posts no reply: answer-copied does, once the resume has started
+// (markCopied). So a failed edit or a failed resume leaves the answer without a reply, and the next pass
+// offers it again; the line it wrote last time is this answer's own, so it neither holds the answer nor
+// is written twice. Never deletes or edits a comment. → null when done, else why.
 export function applyToSpec(a, { gh, comments, login }) {
-  const issue = `repos/${a.repo}/issues/${a.number}`;
-  const read = gh([issue, "--jq", ".body // \"\""]);
-  if (read.status !== 0) return "couldn't read the spec";
+  const body = specBody(gh, a.repo, a.number);
+  if (body == null) return "couldn't read the spec";
   const ours = shiftLines(comments, login);
-  const body = read.stdout.replace(/\n$/, "");
   if (ownerDecisionLines(body).some((l) => l !== a.line && !ours.has(l))) return UNCONFIRMED;
   const next = withDecision(body, a.line);
-  if (next.added && gh(["-X", "PATCH", issue, "--input", "-", "--jq", ".number"], JSON.stringify({ body: next.body })).status !== 0) return "couldn't edit the spec's body";
-  if (gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: copiedComment(a.comment, a.line, a.pr) })).status !== 0) return "couldn't post the copied reply on the spec";
+  if (next.added && gh(["-X", "PATCH", `repos/${a.repo}/issues/${a.number}`, "--input", "-", "--jq", ".number"], JSON.stringify({ body: next.body })).status !== 0) return "couldn't edit the spec's body";
+  return null;
+}
+
+// Posts the copied reply for an answer whose resume has started, with gh; m: {repo, number, comment (the
+// answer comment's id), pr}; questionOf(repo, pr) as answerPlan's. The answer comment must be an unedited
+// answer by the token's login, and its line (decisionEntry's, rebuilt as answers built it) in the spec's
+// Owner decisions, so the reply names only a line the shift wrote. A reply already there isn't posted
+// again. → null when the reply is there, else why (a fixed sentence).
+export function markCopied(m, { gh, questionOf }) {
+  const user = gh(["user", "--jq", ".login"]);
+  const login = user.status === 0 ? user.stdout.trim() : "";
+  if (!login) return "couldn't read the token's login";
+  const comments = specComments(m.repo, m.number, gh);
+  if (!comments) return "couldn't read the spec's comments";
+  const own = trusted(comments, login);
+  const c = own.find((x) => x.id === m.comment);
+  const doc = c ? parseAnswer(c.body) : null;
+  if (!doc) return "the comment isn't an unedited answer by the token's login";
+  if (own.some((x) => copiedOf(x.body) === m.comment)) return null;
+  const entry = decisionEntry(doc, questionOf(m.repo, m.pr));
+  if (entry.why) return entry.why;
+  const body = specBody(gh, m.repo, m.number);
+  if (body == null) return "couldn't read the spec";
+  if (!ownerDecisionLines(body).includes(entry.line)) return "the answer's line isn't in the spec's Owner decisions";
+  if (gh([`repos/${m.repo}/issues/${m.number}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: copiedComment(m.comment, entry.line, m.pr) })).status !== 0) return "couldn't post the copied reply on the spec";
   return null;
 }
 
 const gh = (args, input) => spawnSync(process.env.SHIP_GH || "gh", ["api", ...args], { encoding: "utf8", input, maxBuffer: 16 * 1024 * 1024 });
-const PRINTED = ["repo", "number", "host", "session", "record", "pr"];
+const PRINTED = ["repo", "number", "host", "session", "record", "pr", "comment"];
+const questionOf = (repo, pr) => { const body = prBody(repo, pr); return body == null ? null : stuckQuestion(body); };
 
 // A spec's comments with gh, one {id, login, created_at, updated_at, body} a line; null when the read fails.
-function specComments(repo, number) {
-  const r = gh(["--paginate", `repos/${repo}/issues/${number}/comments`, "--jq", ".[] | {id, login: .user.login, created_at, updated_at, body}"]);
+function specComments(repo, number, run = gh) {
+  const r = run(["--paginate", `repos/${repo}/issues/${number}/comments`, "--jq", ".[] | {id, login: .user.login, created_at, updated_at, body}"]);
   if (r.status !== 0) return null;
   const out = [];
   for (const line of r.stdout.split("\n")) { try { if (line.trim()) out.push(JSON.parse(line)); } catch {} }
@@ -215,7 +252,6 @@ export function main(argv, { slots }) {
   const now = new Date();
   const lines = readLog(shiftDirs());
   const { free, limitReset } = slots({ repos }, lines, now);
-  const questionOf = (repo, pr) => { const body = prBody(repo, pr); return body == null ? null : stuckQuestion(body); };
   const plan = answerPlan(answers, { repos, builds: gathered(input, now, lines), questionOf, free: free - (Number(flag("--taken")) || 0), limitReset });
   out.left.push(...plan.left);
   for (const a of plan.apply) {
@@ -225,4 +261,16 @@ export function main(argv, { slots }) {
     else out.apply.push(Object.fromEntries(PRINTED.filter((k) => k in a).map((k) => [k, a[k]])));
   }
   print(out);
+}
+
+// answer-copied's command line → prints {copied, repo, number, comment[, why]}.
+export function copiedMain(argv) {
+  const flag = (n) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : undefined);
+  const repo = flag("--repo");
+  const [number, comment, pr] = ["--spec", "--comment", "--pr"].map((n) => Number(flag(n)));
+  if (!isRepo(repo) || ![number, comment, pr].every((n) => Number.isInteger(n) && n > 0)) {
+    throw new Error("answer-copied takes --repo <owner/repo> --spec <n> --comment <id> --pr <n>, from an answers apply entry");
+  }
+  const why = markCopied({ repo, number, comment, pr }, { gh, questionOf });
+  process.stdout.write(JSON.stringify({ copied: why == null, repo, number, comment, ...(why ? { why } : {}) }, null, 2) + "\n");
 }

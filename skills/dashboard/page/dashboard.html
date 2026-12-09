@@ -943,7 +943,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // Answer, on a Decide row with the shift's question or a tried-twice spec (board.mjs's decisionFor): one
   // comment on the spec (add_issue_comment), its body answerComment's "<!-- ship:answer {json} -->" and a
   // readable line. The shift's next pass reads it (only when the shift's own login wrote it), copies it into
-  // the spec, replies that it did and resumes the build. The choice comes from the row's form state
+  // the spec, resumes the build and replies that it did. The choice comes from the row's form state
   // (answerForms); nothing chosen posts nothing and says so under the button. A failed post shows the
   // connector's error there and keeps the choice.
   // answersPosted: what this tab posted, by answerKey ({ doc, at }), shown until the spec's comments read it back.

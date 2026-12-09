@@ -2,10 +2,12 @@
 // The deterministic rules behind /ship:shift. The skill makes dispatch's GitHub calls and keeps
 // the dialogue; this script reads and writes the shift's own files and makes no GitHub API call,
 // except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
-// `gh api` and fetches PR branches into the copies' own clone with git; answers.mjs (answers), which
-// reads the token's login and the comments of specs stuck on a decision, and edits the bodies of those
-// the owner answered on the Ship dashboard and replies on them; and snapshot.mjs (snapshot), which reads the bodies of PRs stuck on a
-// decision. Each calls `gh api` itself, so no spec or PR text reaches the pass.
+// `gh api` and fetches PR branches into the copies' own clone with git; answers.mjs (answers,
+// answer-copied), which reads the token's login and the comments of specs stuck on a decision, edits the
+// bodies of those the owner answered on the Ship dashboard and, once their resume started, replies on them;
+// and snapshot.mjs (snapshot), which reads the bodies of PRs stuck on a decision and writes the snapshot
+// comment on the home repo's Ship shift issue (creating the issue when missing). Each calls `gh api`
+// itself, so no spec or PR text reaches the pass.
 //
 //   config
 //     The shift's config, from ~/.ship/shift/config.json ($SHIP_HOME moves ~/.ship), read by
@@ -28,7 +30,11 @@
 //
 //   answers [--taken <k>] < pass.json
 //     Copies the owner's answer comments from the dashboard into their specs' Owner decisions: see
-//     answers.mjs, which reads the comments, edits the spec bodies and replies itself with `gh api`.
+//     answers.mjs, which reads the comments and edits the spec bodies itself with `gh api`.
+//
+//   answer-copied --repo <owner/repo> --spec <n> --comment <id> --pr <n>
+//     After an answers apply entry's resume started: posts the shift's copied reply on the spec, naming
+//     the answer comment, so later passes skip it. See answers.mjs, which builds the reply itself.
 //
 //   remove <owner/repo>
 //     Drops the repo from the config, in any letter case. Prints {removed, repo, repos}.
@@ -767,6 +773,8 @@ function route(cmd, rest) {
       }));
     case "answers":
       return import("./answers.mjs").then((answers) => answers.main(rest, { slots }));
+    case "answer-copied":
+      return import("./answers.mjs").then((answers) => answers.copiedMain(rest));
     case "recovered":
     case "recovery-status":
     case "recovery-section":
@@ -795,7 +803,7 @@ function route(cmd, rest) {
       return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|home --repo <owner/repo>|snapshot|answers [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|home --repo <owner/repo>|snapshot|answers [--taken <k>]|answer-copied --repo <owner/repo> --spec <n> --comment <id> --pr <n>|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
   }
 }
 
