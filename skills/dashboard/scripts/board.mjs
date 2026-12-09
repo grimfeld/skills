@@ -729,15 +729,14 @@ export function filterRepo(selected, list) {
   return picked ? [picked] : [...(list ?? [])];
 }
 
-// ---- The Shift panel: the always-on shift (#292) writes one snapshot per pass into the dashboard's
-// database, at SHIFT_DOC; the page only reads it (its own writes are answers, below). The shape is the spec's (#302, Data):
+// ---- The Shift panel: the always-on shift (#292) writes one snapshot per pass, as a comment on its Ship shift
+// issue (shiftSnapshot, below); the page only reads it. The shape is the spec's (#302, Data):
 //   { passAt, nextPassAt, cap: { now, day, night, dayHours: [start, end] }, token: { ok, expiresAt, unreachable: [repo] },
 //     builds: [{ repo, spec, title, host: "cloud"|"mac", startedAt, state: "running"|"stalled"|"limit", resumesAt? }],
 //     recoveries: [{ repo, spec, at, cause, action, outcome }],
 //     decisions: [{ repo, spec, pr, question, category, options: [{ key, text, recommended }], since }],
 //     tryCopies: [{ repo, pr, command }] }
 // Times are ISO strings. Fields beyond these are allowed, so the shift can add some before the page reads them.
-export const SHIFT_DOC = "shift/snapshot";
 
 // A build's state: its label, and the tone the panel gives it.
 const BUILD_STATE = {
@@ -781,18 +780,77 @@ const snapshotShape = shape({
 // The snapshot, when the whole shape holds; else null (the panel then says "shift: no data").
 export const validSnapshot = (doc) => (snapshotShape(doc) ? doc : null);
 
-// The Shift panel's state from one read of SHIFT_DOC:
+// The Shift panel's state from one read of the snapshot (readShift):
 //   { loading: true }            → loading (a skeleton panel)
-//   { db: false }                → the page has no database here (unreported)
 //   { error: code }              → the read failed (unreported, with the code for the line's title)
-//   { exists, data }             → the document: missing (unreported), malformed, or reported
+//   { exists, data }             → the comment: missing (unreported), malformed, or reported
 export function shiftState(read) {
   if (read.loading) return { state: "loading" };
-  if (read.db === false) return { state: "unreported", code: null };
   if ("error" in read) return { state: "unreported", code: read.error ?? "unavailable" };
   if (!read.exists) return { state: "unreported", code: null };
   const snapshot = validSnapshot(read.data);
   return snapshot ? { state: "reported", snapshot } : { state: "malformed" };
+}
+
+// ---- The snapshot's transport (#403): each pass, the shift (skills/shift/scripts/snapshot.mjs) edits one
+// comment on its "Ship shift" issue: an open issue whose body holds SHIFT_HOME_MARK, written by the shift's own
+// login. The comment starts "<!-- ship:shift-snapshot {json} -->" ("--" in the JSON written "-\u002d", which
+// JSON.parse undoes). Only the viewer's own issue and comments count: anyone can comment on a public repo.
+export const SHIFT_HOME_MARK = "<!-- ship:shift-home -->";
+const SNAPSHOT_MARK = /^<!-- ship:shift-snapshot (.*?) -->(\n|$)/s;
+// GitHub logins ignore case.
+export const sameLogin = (a, b) => typeof a === "string" && typeof b === "string" && a !== "" && a.toLowerCase() === b.toLowerCase();
+
+// The read shiftState takes, from the Ship shift issue's comments (issue_read get_comments): the newest-edited
+// snapshot comment by login → { exists: true, data } (data undefined when its JSON doesn't parse, so
+// shiftState calls it malformed), else { exists: false }.
+export function shiftSnapshot(comments, login) {
+  let best = null;
+  for (const c of comments ?? []) {
+    if (!sameLogin(c?.user?.login, login)) continue;
+    const raw = String(c?.body ?? "").match(SNAPSHOT_MARK)?.[1];
+    if (raw == null) continue;
+    const at = Date.parse(c.updated_at ?? c.created_at) || 0;
+    if (!best || at > best.at) best = { at, data: json(raw) ?? undefined };
+  }
+  return best ? { exists: true, data: best.data } : { exists: false };
+}
+
+const hasHomeMark = (issue) => String(issue?.body ?? "").includes(SHIFT_HOME_MARK);
+const isOpenIssue = (issue) => String(issue?.state).toLowerCase() === "open";
+
+// The issues that may be the Ship shift issue, from the open-issue lists the page reads (list_issues, whose
+// issues carry no author): lists [{ full, issues (null until read) }] → { candidates: [{ full, number }] in
+// list order, lowest number first within a repo, complete: every list is in }.
+export function shiftHomes(lists) {
+  const candidates = [];
+  for (const { full, issues } of lists ?? []) {
+    const marked = (issues ?? []).filter((i) => isOpenIssue(i) && hasHomeMark(i)).map((i) => i.number).sort((a, b) => a - b);
+    candidates.push(...marked.map((number) => ({ full, number })));
+  }
+  return { candidates, complete: (lists ?? []).every((l) => Array.isArray(l.issues)) };
+}
+
+// Whether an issue (issue_read get, which carries user.login) is the viewer's Ship shift issue. Never by title.
+export const isShiftHome = (issue, login) => isOpenIssue(issue) && hasHomeMark(issue) && sameLogin(issue?.user?.login, login);
+
+// The viewer's login from get_me's reply, else null.
+export const loginOf = (payload) => (typeof payload?.login === "string" && payload.login !== "" ? payload.login : null);
+
+// One read of the snapshot, for shiftState: the first candidate (shiftHomes) that isShiftHome for login, then
+// its comments' snapshot (shiftSnapshot). issue(candidate) and comments(candidate) are the page's connector
+// reads. Never rejects: a failed read is { error: code }, no login with candidates { error: "no login" }.
+export async function readShift({ login, candidates, issue, comments }) {
+  if (!candidates?.length) return { exists: false };
+  if (!login) return { error: "no login" };
+  try {
+    for (const c of candidates) {
+      if (isShiftHome(await issue(c), login)) return shiftSnapshot(await comments(c), login);
+    }
+    return { exists: false };
+  } catch (e) {
+    return { error: e?.code ?? "unavailable" };
+  }
 }
 
 // The cap in force, named from the snapshot alone: cap.now is the day cap (when day and night differ) or the

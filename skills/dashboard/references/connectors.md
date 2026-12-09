@@ -57,9 +57,10 @@ Observed 2026-11-23.
 
 Observed 2026-11-23.
 
-- **Arguments:** `{ method: "get_comments", owner, repo, issue_number, perPage: 100 }` (the morning-page link, and night-shift's status comment on stuck specs and on the specs of PRs to review).
+- **Arguments:** `{ method: "get_comments", owner, repo, issue_number, perPage: 100 }` (the morning-page link, night-shift's status comment on stuck specs and on the specs of PRs to review, and the shift's snapshot comment on the Ship shift issue, read with `cache: false`).
 - **Response:** a bare array of comments, `[]` when there are none.
-- **Each comment:** `{ id, body, html_url, user: { login, ... }, author_association, reactions, created_at, updated_at }`. `author_association` is a string such as `"OWNER"`; `morningPage` and `statusComment` trust a night-shift comment only when it is `OWNER`, `MEMBER` or `COLLABORATOR`.
+- **Each comment:** `{ id, body, html_url, user: { login, ... }, author_association, reactions, created_at, updated_at }`. `author_association` is a string such as `"OWNER"`; `morningPage` and `statusComment` trust a night-shift comment only when it is `OWNER`, `MEMBER` or `COLLABORATOR`. `shiftSnapshot` trusts a snapshot comment only when `user.login` is the viewer's (`get_me`), ignoring case.
+- **`get`** (not observed): `{ method: "get", owner, repo, issue_number }`, for each open issue whose body carries `<!-- ship:shift-home -->` (`shiftHomes` in `board.mjs`), since `list_issues` returns no author. The page assumes one issue object with `state`, `body` and `user: { login }`; `isShiftHome` reads those three, so an issue without them is not the Ship shift issue and the panel says the shift hasn't reported yet.
 
 ### `issue_write`
 
@@ -68,6 +69,13 @@ Observed 2026-11-23, through a real label update on a spec issue.
 - **Arguments:** only `{ method: "update", owner, repo, issue_number, labels }`, through `callWrite`, which refuses anything else. `labels` replaces the whole list, so the page sends every label the PR keeps.
 - **Response:** `{ id, url }`, with `id` a string and `url` the issue's (or PR's) `github.com` page. The page doesn't read it: success is the call resolving.
 - **Errors:** shown through `writeError` (`board.mjs`). A code in `WRITE_DEFINITE` (`tool_error`, `bad_request`, `rate_limited` and the connector refusals) means nothing was written. Any other code (a timeout, `upstream_error`) may have written, so the page says so and reads the project again.
+
+### `get_me`
+
+**Not observed.** Read once per boot, only when an open issue carries the Ship shift marker.
+
+- **Arguments:** `{}`.
+- **What the page assumes:** the authenticated user, with `login` (`loginOf` in `board.mjs` reads `payload.login`). Without a login the Shift panel says the shift hasn't reported yet, with `no login` in the line's title; a failed read shows its code there, and the next read tries again.
 
 ## Claude Code Remote (`Claude Code Remote`)
 
@@ -94,13 +102,16 @@ Observed 2026-11-23.
 - **What the page assumes:** the tool's description says it "returns the new session's ID and status". `sessionLink` in `board.mjs` looks for the id as `session_id`, `id`, `session.id` or `session.session_id`, in `payload` or in a JSON text block, and links `https://claude.ai/code/<id>` only when it is a plain id. Otherwise the page links the viewer's sessions at `https://claude.ai/code`. The tests assume `{ session_id: "session_…", status }`.
 - **Errors:** shown through `writeError`, as for `issue_write`. A code in `WRITE_DEFINITE` is a definite refusal. Any other code is shown as "it may have gone through". The page never retries, since a failed start may still have made a session.
 
+## The shift's snapshot (GitHub, not the database)
+
+- **Where:** the shift (`${CLAUDE_PLUGIN_ROOT}/skills/shift/scripts/snapshot.mjs`) edits one comment per pass on its "Ship shift" issue: an open issue whose body carries `<!-- ship:shift-home -->`, in one of the repos the page reads. The comment starts `<!-- ship:shift-snapshot {json} -->`, with every `--` in the JSON written `-\u002d`, which `JSON.parse` undoes. Its shape is the one `validSnapshot` in `board.mjs` checks (all of it, `decisions` and `tryCopies` included; extra fields are allowed).
+- **Read** (`readSnapshot` in the page, `readShift` in `board.mjs`): the candidates from the open-issue lists (`shiftHomes`), each checked with `issue_read` `get` until one is the viewer's (`isShiftHome`: open, marked, `user.login` the viewer's from `get_me`), then its comments (`get_comments`), of which only the viewer's snapshot comment counts (`shiftSnapshot`, the last edited when there are several). A look-alike issue or comment by anyone else is never read as the snapshot.
+- **When:** on load, once the open-issue lists show a Ship shift issue (or all are in without one), when they show a different one, on Refresh and on the 5-minute timer. The read is never retried on its own.
+- **What the page shows** (`shiftState` in `board.mjs`): no such issue or comment, or a failed read: "The shift hasn't reported yet. Is `/ship:shift install` done?", with a failed read's code in the line's title (`timeout` when the first read hasn't answered in 10 seconds; a later answer still replaces it). A comment whose JSON doesn't parse or fails `validSnapshot`: "shift: no data".
+
 ## The dashboard's database (`db`)
 
-Not a connector: the page's own database, declared beside `mcp` in `SKILL.md`, with one rule (`read` and `write` at `admin`: the owner and editors only). The page reaches it in three functions, which `build.test.mjs` pins: `readSnapshot` (one `get` of the snapshot), `readAnswers` (one `get` of the `answers` collection) and `writeAnswer` (one `set` of one answer document). Nothing else on the page reads or writes it, and it never updates, deletes or subscribes.
-
-- **Document:** `shift/snapshot` (`SHIFT_DOC` in `board.mjs`), written by the shift (#292) on each pass. Its shape is the one `validSnapshot` in `board.mjs` checks (all of it, `decisions` and `tryCopies` included; extra fields are allowed).
-- **Read:** `(await claude.use("db")).doc("shift/snapshot").get()` resolves `{ exists, data() }`. A missing document and one this viewer may not read look the same (`exists: false`). A failure rejects with `{ code, message }` (`not_granted`, `unavailable`, `revoked`, ...).
-- **What the page shows** (`shiftState` in `board.mjs`): no database on this view, no document, or a failed read: "The shift hasn't reported. Is `/ship:shift install` done?", with a failed read's code in the line's title (`timeout` when the first read hasn't answered in 10 seconds; a later answer still replaces it). A document that fails `validSnapshot`: "shift: no data". The read is never retried on its own; Refresh and the 5-minute timer read again.
+Not a connector: the page's own database, declared beside `mcp` in `SKILL.md`, with one rule (`read` and `write` at `admin`: the owner and editors only). The page reaches it in two functions, which `build.test.mjs` pins: `readAnswers` (one `get` of the `answers` collection) and `writeAnswer` (one `set` of one answer document). Nothing else on the page reads or writes it, and it never updates, deletes or subscribes.
 
 ### Answers
 

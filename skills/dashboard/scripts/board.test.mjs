@@ -1,7 +1,7 @@
 // node --test skills/dashboard/scripts/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
+import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, nextPassMinutes, nextPassText, clearText, capInForce, shiftView, shiftSnapshot, shiftHomes, isShiftHome, readShift, loginOf, SHIFT_HOME_MARK } from "./board.mjs";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW - h * 3600e3).toISOString();
@@ -1082,16 +1082,114 @@ test("validSnapshot: a missing or mistyped field anywhere makes it malformed", (
   for (const bad of [null, undefined, "{}", [], 3]) assert.equal(validSnapshot(bad), null, JSON.stringify(bad));
 });
 
-test("shiftState: loading, not reported (no database, no document, a read error), malformed, reported", () => {
-  assert.equal(SHIFT_DOC, "shift/snapshot");
+test("shiftState: loading, not reported (no comment, a read error), malformed, reported", () => {
   assert.deepEqual(shiftState({ loading: true }), { state: "loading" });
-  assert.deepEqual(shiftState({ db: false }), { state: "unreported", code: null });
   assert.deepEqual(shiftState({ exists: false }), { state: "unreported", code: null });
   assert.deepEqual(shiftState({ error: "not_granted" }), { state: "unreported", code: "not_granted" });
   assert.deepEqual(shiftState({ error: undefined }), { state: "unreported", code: "unavailable" });
   assert.deepEqual(shiftState({ exists: true, data: { passAt: "x" } }), { state: "malformed" });
   const snap = SNAPSHOT();
   assert.deepEqual(shiftState({ exists: true, data: snap }), { state: "reported", snapshot: snap });
+});
+
+// ---- The snapshot's transport (#407): a marked comment on the Ship shift issue, as shift's snapshot.mjs writes it.
+const snapshotBody = (doc) => `<!-- ship:shift-snapshot ${JSON.stringify(doc).replace(/--/g, "-\\u002d")} -->\nShift snapshot, last pass ${doc.passAt}.`;
+const snapComment = (login, body, extra = {}) => ({ id: 1, body, user: { login }, author_association: "OWNER", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", ...extra });
+
+test("shiftSnapshot: reads the viewer's snapshot comment, undoing the -- escaping", () => {
+  const snap = { ...SNAPSHOT(), note: "a -- b <!-- x -->" };
+  const body = snapshotBody(snap);
+  assert.doesNotMatch(body.slice("<!-- ".length, body.indexOf(" -->")), /--/, "the fixture escapes as the shift does");
+  assert.deepEqual(shiftSnapshot([snapComment("Grimfeld", body)], "grimfeld"), { exists: true, data: snap });
+  assert.deepEqual(shiftState(shiftSnapshot([snapComment("grimfeld", body)], "grimfeld")), { state: "reported", snapshot: snap });
+});
+
+test("shiftSnapshot: a collaborator's snapshot comment is not read, whatever its association", () => {
+  const body = snapshotBody(SNAPSHOT());
+  assert.deepEqual(shiftSnapshot([snapComment("mallory", body, { author_association: "COLLABORATOR" })], "grimfeld"), { exists: false });
+  const mine = { ...SNAPSHOT(), passAt: "2026-12-02T00:00:00Z" };
+  const read = shiftSnapshot([snapComment("grimfeld", snapshotBody(mine)), snapComment("mallory", body, { updated_at: "2026-12-03T00:00:00Z" })], "grimfeld");
+  assert.deepEqual(read, { exists: true, data: mine });
+});
+
+test("shiftSnapshot: no comments, no marker, or no viewer login: not reported", () => {
+  for (const [comments, login] of [[[], "grimfeld"], [null, "grimfeld"], [[snapComment("grimfeld", "just a note")], "grimfeld"],
+    [[snapComment("grimfeld", snapshotBody(SNAPSHOT()))], null], [[snapComment("grimfeld", snapshotBody(SNAPSHOT()))], ""]]) {
+    const read = shiftSnapshot(comments, login);
+    assert.deepEqual(read, { exists: false });
+    assert.deepEqual(shiftState(read), { state: "unreported", code: null });
+  }
+});
+
+test("shiftSnapshot: bad JSON or a shape validSnapshot rejects shows as unreadable", () => {
+  for (const body of ["<!-- ship:shift-snapshot {nope -->\nx", snapshotBody({ passAt: "x" })]) {
+    assert.deepEqual(shiftState(shiftSnapshot([snapComment("grimfeld", body)], "grimfeld")), { state: "malformed" }, body);
+  }
+});
+
+test("shiftSnapshot: with several of the viewer's, the last edited wins", () => {
+  const older = { ...SNAPSHOT(), passAt: "2026-12-01T00:00:00Z" };
+  const newer = { ...SNAPSHOT(), passAt: "2026-12-02T00:00:00Z" };
+  const read = shiftSnapshot([snapComment("grimfeld", snapshotBody(newer), { updated_at: "2026-12-02T00:00:00Z" }), snapComment("grimfeld", snapshotBody(older))], "grimfeld");
+  assert.deepEqual(read.data, newer);
+});
+
+const homeIssue = (number, login = "grimfeld", extra = {}) => ({ number, title: "Ship shift", body: `What this is.\n\n${SHIFT_HOME_MARK}`, state: "OPEN", user: { login }, ...extra });
+
+test("shiftHomes: the open issues carrying the home marker, across the repos read, lowest number first; complete once every repo's open issues are in", () => {
+  const lists = [
+    { full: "acme/app", issues: [{ number: 9, body: "spec" }, homeIssue(12), homeIssue(4)] },
+    { full: "acme/web", issues: [{ number: 2, body: null }, homeIssue(7, "grimfeld", { state: "CLOSED" })] },
+  ];
+  assert.deepEqual(shiftHomes(lists), { candidates: [{ full: "acme/app", number: 4 }, { full: "acme/app", number: 12 }], complete: true });
+  assert.deepEqual(shiftHomes([...lists, { full: "acme/api", issues: null }]).complete, false);
+  assert.deepEqual(shiftHomes([]), { candidates: [], complete: true });
+});
+
+test("isShiftHome: the marker, open, and written by the viewer's login (any case)", () => {
+  assert.equal(isShiftHome(homeIssue(4, "GrimFeld"), "grimfeld"), true);
+  assert.equal(isShiftHome(homeIssue(4, "mallory"), "grimfeld"), false, "a collaborator's look-alike issue");
+  assert.equal(isShiftHome(homeIssue(4, "grimfeld", { state: "closed" }), "grimfeld"), false);
+  assert.equal(isShiftHome(homeIssue(4, "grimfeld", { body: "Ship shift" }), "grimfeld"), false, "never by title alone");
+  assert.equal(isShiftHome(homeIssue(4), null), false);
+});
+
+test("loginOf: get_me's login, else null", () => {
+  assert.equal(loginOf({ login: "grimfeld", id: 1 }), "grimfeld");
+  for (const bad of [null, {}, { login: "" }, { login: 3 }, "grimfeld"]) assert.equal(loginOf(bad), null);
+});
+
+// An in-memory GitHub for readShift: issues and comments by "owner/repo#n".
+const fakeShiftGitHub = (issues, comments, calls = []) => ({
+  issue: async ({ full, number }) => { calls.push(`issue ${full}#${number}`); const i = issues[`${full}#${number}`]; if (!i) throw { code: "tool_error" }; return i; },
+  comments: async ({ full, number }) => { calls.push(`comments ${full}#${number}`); return comments[`${full}#${number}`] ?? []; },
+});
+
+test("readShift: the first candidate written by the viewer, then its snapshot comment by the viewer", async () => {
+  const snap = SNAPSHOT();
+  const calls = [];
+  const gh = fakeShiftGitHub(
+    { "acme/app#4": homeIssue(4, "mallory"), "acme/app#12": homeIssue(12) },
+    { "acme/app#4": [snapComment("mallory", snapshotBody({ ...snap, passAt: "2026-12-05T00:00:00Z" }))], "acme/app#12": [snapComment("grimfeld", snapshotBody(snap))] },
+    calls);
+  const read = await readShift({ login: "grimfeld", candidates: [{ full: "acme/app", number: 4 }, { full: "acme/app", number: 12 }], ...gh });
+  assert.deepEqual(shiftState(read), { state: "reported", snapshot: snap });
+  assert.deepEqual(calls, ["issue acme/app#4", "issue acme/app#12", "comments acme/app#12"], "a collaborator's issue's comments are never read");
+});
+
+test("readShift: no candidate, none by the viewer, or no snapshot comment: the shift hasn't reported yet", async () => {
+  const gh = fakeShiftGitHub({ "acme/app#4": homeIssue(4, "mallory"), "acme/app#5": homeIssue(5) }, { "acme/app#5": [snapComment("mallory", snapshotBody(SNAPSHOT()))] });
+  for (const candidates of [[], [{ full: "acme/app", number: 4 }], [{ full: "acme/app", number: 5 }]]) {
+    assert.deepEqual(shiftState(await readShift({ login: "grimfeld", candidates, ...gh })), { state: "unreported", code: null }, JSON.stringify(candidates));
+  }
+});
+
+test("readShift: no viewer login, or a failed read, is unreported with its code; never rejects", async () => {
+  const gh = fakeShiftGitHub({}, {});
+  assert.deepEqual(await readShift({ login: null, candidates: [{ full: "acme/app", number: 4 }], ...gh }), { error: "no login" });
+  assert.deepEqual(await readShift({ login: "grimfeld", candidates: [{ full: "acme/app", number: 4 }], ...gh }), { error: "tool_error" });
+  const boom = { issue: async () => homeIssue(4), comments: async () => { throw new Error("x"); } };
+  assert.deepEqual(await readShift({ login: "grimfeld", candidates: [{ full: "acme/app", number: 4 }], ...boom }), { error: "unavailable" });
 });
 
 // ---- The Shift panel's contents (#373): what a valid snapshot shows, and the empty main column.

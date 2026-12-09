@@ -226,7 +226,7 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .rail .project .land { grid-column: 1 / -1; width: 100%; }
 .rail .project.is-error .btn { justify-self: end; }
 .project .name .row-error { font-family: var(--font-body); font-weight: 400; }
-/* Rail panels: the Shift panel first (the shift's snapshot, from the dashboard's database). */
+/* Rail panels: the Shift panel first (the shift's snapshot, from its comment on the Ship shift issue). */
 .panel { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0; }
 .panel > h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
 .shift-body { display: grid; gap: 6px; min-width: 0; }
@@ -426,7 +426,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // (build.test.mjs checks they match). Each tool's arguments, reply shape and errors are in
   // references/connectors.md: add a tool there when you add it here.
   const CONNECTORS = {
-    github: { server: "github", tools: ["list_issues", "list_pull_requests", "pull_request_read", "get_file_contents", "issue_read", "issue_write"] },
+    github: { server: "github", tools: ["list_issues", "list_pull_requests", "pull_request_read", "get_file_contents", "issue_read", "issue_write", "get_me"] },
     remote: { server: "Claude Code Remote", tools: ["list_repos", "list_environments", "create_session"] },
   };
   const GH = CONNECTORS.github.server;
@@ -439,7 +439,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const TOOL_REFUSED = new Set(["not_in_manifest", "blocked_by_policy", "approval_required", "consent_required"]);
 
   const $ = (id) => document.getElementById(id);
-  const state = { mcp: null, tools: { github: new Set(), remote: new Set() }, fileReads: null };
+  // login: the viewer's GitHub login (get_me), read once per boot (viewerLogin).
+  const state = { mcp: null, tools: { github: new Set(), remote: new Set() }, fileReads: null, login: null };
 
   async function use(name) {
     try { return window.claude?.use ? await window.claude.use(name) : null; } catch { return null; }
@@ -731,6 +732,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       load.storedAt = Math.max(load.storedAt ?? 0, result.cache?.storedAt ?? Date.now());
       if (part === "prsOpen") readChecks(load);
       if (part.startsWith("issues") || part === "prsOpen") readComments(load);
+      if (part === "issuesOpen") shiftListsChanged();
       scheduleRender();
     };
     const fail = (part, error) => {
@@ -741,6 +743,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       if (DENIED.has(code)) return showConnector(code);
       // Anything else: this part's error shows on the project's row, which keeps the rows and items it has.
       load.errors[part] = { code, message: error?.message ?? "" };
+      if (part === "issuesOpen") shiftListsChanged();
       scheduleRender();
     };
     if (load.watched) {
@@ -1330,26 +1333,48 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     for (const load of loads.values()) { load.poll?.(true); readChecks(load, true); readShip(load); }
   }
 
-  // ---- The Shift panel: each pass, the shift (#292) writes board.mjs's SHIFT_DOC into this page's
-  // database. The page only reads it, in readSnapshot and nowhere else (build.test.mjs checks): once
-  // per load, on Refresh and on the 5-minute timer. With it, readAnswers reads the answers already
-  // given (board.mjs's ANSWERS); the page's one database write is writeAnswer's (Actions). `user`
+  // ---- The Shift panel: each pass, the shift (#292) edits its snapshot comment on its Ship shift issue,
+  // an issue in one of the repos this page reads (board.mjs's shiftHomes, isShiftHome, shiftSnapshot). Only
+  // the viewer's own issue and comment count. The page reads it in readSnapshot and nowhere else
+  // (build.test.mjs checks): on load, when the open-issue lists show a different Ship shift issue, on
+  // Refresh and on the 5-minute timer. With it, readAnswers reads the answers already given (board.mjs's
+  // ANSWERS) from the page's database; the page's one database write is writeAnswer's (Actions). `user`
   // names who gave an answer (`by`).
 
-  const SHIFT_WAIT = 10e3; // the database can stay silent (viewer not answering, network): stop the skeleton
+  const SHIFT_WAIT = 10e3; // GitHub can stay silent (viewer not answering, network): stop the skeleton
   let shiftRead = { loading: true };
   let shiftSeq = 0;
 
-  // A single read of the snapshot. Never rejects.
-  async function readSnapshot() {
-    const db = await use("db");
-    if (!db) return { db: false };
-    try {
-      const doc = await db.doc(SHIFT_DOC).get();
-      return { exists: doc.exists, data: doc.exists ? doc.data() : undefined };
-    } catch (e) {
-      return { error: e?.code };
-    }
+  // The viewer's GitHub login, read once per boot. Rejects with the read's code.
+  async function viewerLogin() {
+    if (!state.login) state.login = loginOf((await readOnce("get_me", {})).payload) ?? null;
+    return state.login;
+  }
+
+  // A single read of the snapshot from the candidate issues (shiftHomes'). Never rejects.
+  async function readSnapshot(candidates) {
+    if (!candidates.length) return { exists: false };
+    for (const tool of ["get_me", "issue_read"]) if (!state.tools.github.has(tool)) return { error: `no ${tool}` };
+    let login;
+    try { login = await viewerLogin(); } catch (e) { return { error: codeOf(e) }; }
+    return readShift({
+      login,
+      candidates,
+      issue: async ({ full, number }) => (await readOnce("issue_read", { method: "get", ...splitRepo(full), issue_number: number })).payload,
+      comments: async ({ full, number }) => listOf((await readOnce("issue_read", { method: "get_comments", ...splitRepo(full), issue_number: number, perPage: 100 }, { cache: false })).payload, "comments"),
+    });
+  }
+
+  // The Ship shift issues the open-issue lists show (shiftHomes), and the ones the last read used.
+  const shiftLists = () => shiftHomes(projects().map((full) => {
+    const load = loads.get(full);
+    return { full, issues: load?.parts.issuesOpen ?? (load?.errors.issuesOpen ? [] : null) };
+  }));
+  // What a read depends on: the candidates, or, with none, whether every list is in.
+  const shiftKeyOf = (homes) => JSON.stringify(homes.candidates.length ? homes.candidates : homes);
+  let shiftKey = null;
+  function shiftListsChanged() {
+    if (shiftKeyOf(shiftLists()) !== shiftKey) loadShift();
   }
 
   // The answers written and not yet taken by the shift, by answerKey (board.mjs's answersFrom). Never
@@ -1381,13 +1406,17 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const answerOf = (key) => answersShown.get(key) ?? null;
 
   // Reads it again; until the answer, the panel keeps what it shows (the skeleton only on the first load).
+  // With no Ship shift issue among the lists read so far and some still to come, it waits for them.
   async function loadShift() {
     loadAnswers();
+    const homes = shiftLists();
+    shiftKey = shiftKeyOf(homes);
+    if (!homes.candidates.length && !homes.complete) return;
     const seq = ++shiftSeq;
     const timer = setTimeout(() => {
       if (seq === shiftSeq && shiftRead.loading) { shiftRead = { error: "timeout" }; renderShift(); }
     }, SHIFT_WAIT);
-    const read = await readSnapshot();
+    const read = await readSnapshot(homes.candidates);
     clearTimeout(timer);
     if (seq !== shiftSeq) return;
     shiftRead = read;
@@ -1436,9 +1465,9 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const SHIFT_PANEL = {
     loading: () => [el("div", { class: "shift-skeleton" }, el("span"), el("span")),
       el("p", { class: "sr-only", role: "status", text: "Loading the shift's report" })],
-    // No database here, no snapshot yet, or a read that failed (its code on hover).
+    // No Ship shift issue or snapshot comment by the viewer yet, or a read that failed (its code on hover).
     unreported: ({ code }) => [el("p", { class: "shift-off", ...(code ? { title: `Couldn't read the shift's snapshot (${code})` } : {}) },
-      "The shift hasn't reported. Is ", el("code", { text: "/ship:shift install" }), " done?")],
+      "The shift hasn't reported yet. Is ", el("code", { text: "/ship:shift install" }), " done?")],
     malformed: () => [el("p", { class: "shift-off", text: "shift: no data" })],
     reported: ({ snapshot }) => renderSnapshot(snapshot),
   };
@@ -1975,6 +2004,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     stopAll();
     state.mcp = null;
     state.fileReads = null;
+    state.login = null;
     note("");
     const problem = await connect();
     if (problem) return showConnector(problem);

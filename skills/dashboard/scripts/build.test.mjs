@@ -172,29 +172,27 @@ test("Continue and Start are the row's renderSkill under move- data-keys; Unbloc
   assert.match(checks, /readOnce\("pull_request_read", \{ method, owner, repo, pullNumber: p\.number \}/);
 });
 
-test("the database: reads in readSnapshot and readAnswers, one write in writeAnswer (answers/ documents only); its GitHub writes are the ones above", () => {
+test("the database: read in readAnswers, one write in writeAnswer (answers/ documents only); its GitHub writes are the ones above", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
   const fn = (name) => page.match(new RegExp(`async function ${name}\\([^)]*\\) \\{[^]*?\\n  \\}\\n`))?.[0];
-  const read = fn("readSnapshot");
   const answers = fn("readAnswers");
   const write = fn("writeAnswer");
-  assert.ok(read && answers && write, "readSnapshot, readAnswers and writeAnswer are found");
-  // The database is reached in three places only, each its own use("db"), which never leaves the function.
-  assert.equal([...page.matchAll(/use\("db"\)/g)].length, 3, "three use(\"db\")");
-  for (const body of [read, answers, write]) {
+  assert.ok(answers && write, "readAnswers and writeAnswer are found");
+  // The database is reached in two places only, each its own use("db"), which never leaves the function.
+  assert.equal([...page.matchAll(/use\("db"\)/g)].length, 2, "two use(\"db\")");
+  for (const body of [answers, write]) {
     assert.match(body, /const db = await use\("db"\);/);
     assert.doesNotMatch(body, /return db\b|= db\b|\(db\)|, db\b/, "db is never handed on");
   }
   assert.doesNotMatch(page, /use\(["'](?!db")\w*["']\)[^;]*\.(doc|collection)\(/);
   assert.doesNotMatch(page, /claude\.use\("db"\)/);
-  // Every database call on the page: the snapshot's get, the answers' list, the answer's set.
+  // Every database call on the page: the answers' list, the answer's set.
   const calls = [...page.matchAll(/\bdb\.(\w+)\(([^)]*)\)\.(\w+)\(([^)]*)\)/g)].map((m) => m.slice(1).join(" "));
-  assert.deepEqual(calls.sort(), ["collection ANSWERS get ", "doc SHIFT_DOC get ", "doc key set doc"]);
-  assert.equal([...page.matchAll(/\.doc\(/g)].length, 2, "two .doc( on the page");
+  assert.deepEqual(calls.sort(), ["collection ANSWERS get ", "doc key set doc"]);
+  assert.equal([...page.matchAll(/\.doc\(/g)].length, 1, "one .doc( on the page");
   assert.equal([...page.matchAll(/\.collection\(/g)].length, 1, "one .collection( on the page");
-  assert.match(read, /db\.doc\(SHIFT_DOC\)\.get\(\)/);
   assert.match(answers, /db\.collection\(ANSWERS\)\.get\(\)/);
-  assert.doesNotMatch(read + answers, /\.(set|update|delete|add|acquire|onSnapshot)\(/, "the reads write nothing");
+  assert.doesNotMatch(answers, /\.(set|update|delete|add|acquire|onSnapshot)\(/, "the reads write nothing");
   assert.doesNotMatch(page, /onSnapshot|\.acquire\(|\bdb\.\w+\([^)]*\)\.(update|delete)\(/, "no subscription, update or delete anywhere");
   // The one write: refused unless the path is an answers/<owner>~<repo>~<spec> document and the body a valid answer.
   assert.match(board, /const ANSWER_KEY = new RegExp\(`\^\$\{ANSWERS\}\/\[\^\/~\]\+~\[\^\/~\]\+~\\\\d\+\$`\);\nexport const isAnswerKey = \(key\) => typeof key === "string" && ANSWER_KEY\.test\(key\);/);
@@ -208,14 +206,26 @@ test("the database: reads in readSnapshot and readAnswers, one write in writeAns
   assert.match(answer, /answerDoc\(choice, Date\.now\(\), user \? await user\.id\(\) : null\)/, "by is the viewer's user id");
   assert.match(answer, /\{ refetch: false \}/, "an answer reads nothing again from GitHub");
   assert.doesNotMatch(answer, /callTool|callWrite|readOnce|startSession/, "an answer never reaches GitHub");
-  // Who calls what: readSnapshot from loadShift; readAnswers from loadAnswers, which loadShift and a failed write call.
-  assert.equal([...page.matchAll(/(?<!function )readSnapshot\(\)/g)].length, 1);
+  // Who calls what: readAnswers from loadAnswers, which loadShift and a failed write call.
   assert.equal([...page.matchAll(/(?<!function )readAnswers\(\)/g)].length, 1);
   assert.equal([...page.matchAll(/(?<!function )loadAnswers\(\)/g)].length, 2, "loadShift, and a write that may have saved");
-  assert.equal([...page.matchAll(/(?<!function )loadShift\(\)/g)].length, 3, "boot, refresh, the REFETCH timer");
-  assert.equal(board.match(/export const SHIFT_DOC = "([^"]+)";/)?.[1], "shift/snapshot");
+  assert.equal([...page.matchAll(/(?<!function )loadShift\(\)/g)].length, 4, "boot, refresh, the REFETCH timer, a change in the Ship shift issues");
   assert.equal(board.match(/export const ANSWERS = "([^"]+)";/)?.[1], "answers");
   assert.match(board, /export const answerKey = \(project, spec\) => `\$\{ANSWERS\}\/\$\{project\.split\("\/"\)\.join\("~"\)\}~\$\{spec\}`;/);
+});
+
+test("the snapshot is read from GitHub in readSnapshot: get_me, then issue_read's get and get_comments through board.mjs's readShift, never the database", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const read = page.match(/async function readSnapshot\([^)]*\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(read, "readSnapshot is found");
+  assert.doesNotMatch(read, /use\(|\bdb\b/, "no database");
+  assert.match(read, /return readShift\(\{/);
+  assert.deepEqual([...read.matchAll(/readOnce\("(\w+)", \{ method: "(\w+)"/g)].map((m) => m.slice(1).join(" ")), ["issue_read get", "issue_read get_comments"]);
+  const login = page.match(/async function viewerLogin\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(login, "viewerLogin is found");
+  assert.match(login, /loginOf\(\(await readOnce\("get_me", \{\}\)\)\.payload\)/);
+  assert.equal([...page.matchAll(/(?<!function )readSnapshot\(/g)].length, 1, "from loadShift only");
+  assert.doesNotMatch(page + board, /SHIFT_DOC|shift\/snapshot/);
 });
 
 test("the pipeline panels make no connector call of their own: Un-approve is the PR's renderLabelAction, under a stage- data-key", () => {
