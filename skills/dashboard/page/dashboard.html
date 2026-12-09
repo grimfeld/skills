@@ -426,7 +426,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // (build.test.mjs checks they match). Each tool's arguments, reply shape and errors are in
   // references/connectors.md: add a tool there when you add it here.
   const CONNECTORS = {
-    github: { server: "github", tools: ["list_issues", "list_pull_requests", "pull_request_read", "get_file_contents", "issue_read", "issue_write", "get_me"] },
+    github: { server: "github", tools: ["list_issues", "list_pull_requests", "pull_request_read", "get_file_contents", "issue_read", "issue_write", "add_issue_comment", "get_me"] },
     remote: { server: "Claude Code Remote", tools: ["list_repos", "list_environments", "create_session"] },
   };
   const GH = CONNECTORS.github.server;
@@ -812,11 +812,12 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   // The page's only GitHub writes. Its capability grants the whole issue_write tool (a capability
-  // can't be narrowed to methods), so the page holds itself to issue_write's update with labels, here
-  // and nowhere else (build.test.mjs checks every call site). Its other write, a session start, is
-  // startSession's one create_session.
+  // can't be narrowed to methods), so the page holds itself to issue_write's update with labels, and to
+  // add_issue_comment for an answer (answerAction's, its body answerComment's), here and nowhere else
+  // (build.test.mjs checks every call site). Its other write, a session start, is startSession's one create_session.
   const WRITES = {
     issue_write: { method: "update", keys: ["method", "owner", "repo", "issue_number", "labels"] },
+    add_issue_comment: { keys: ["owner", "repo", "issue_number", "body"] },
   };
   async function callWrite(tool, input, verb) {
     const allowed = WRITES[tool];
@@ -939,40 +940,25 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     });
   }
 
-  // Answer, on a Decide row with the shift's question or a tried-twice spec (board.mjs's decisionFor): the page's one database
-  // write, a set of the answer document (answerDoc) at the row's answerKey, never anything on GitHub.
-  // writeAnswer refuses any other path (board.mjs's isAnswerKey) or shape (build.test.mjs checks it is
-  // the only write); the shift reads the document, checks it, copies it into the spec and deletes it.
-  async function writeAnswer(key, doc) {
-    if (!isAnswerKey(key) || !validAnswer(doc)) throw { shown: "This page doesn't write that." };
-    const db = await use("db");
-    if (!db) throw { shown: DB_UNREACHABLE };
-    try {
-      await db.doc(key).set(doc);
-    } catch (e) {
-      throw { shown: answerWriteError(e), reread: true };
-    }
-  }
-
-  // The choice comes from the row's form state (answerForms); nothing chosen, or a viewer the page can't
-  // name, writes nothing and says so under the button. The choice stays either way.
+  // Answer, on a Decide row with the shift's question or a tried-twice spec (board.mjs's decisionFor): one
+  // comment on the spec (add_issue_comment), its body answerComment's "<!-- ship:answer {json} -->" and a
+  // readable line. The shift's next pass reads it (only when the shift's own login wrote it), copies it into
+  // the spec, replies that it did and resumes the build. The choice comes from the row's form state
+  // (answerForms); nothing chosen posts nothing and says so under the button. A failed post shows the
+  // connector's error there and keeps the choice.
+  // answersPosted: what this tab posted, by answerKey ({ doc, at }), shown until the spec's comments read it back.
+  const answersPosted = new Map();
   function answerAction(row) {
     const { key } = row.ask;
-    runAction(`answer:${key}`, "answer", row.project, { label: `#${row.number}`, running: "Saving the answer for" }, async () => {
-      const choice = choiceOf(answerForms.get(key));
-      const user = await use("user");
-      const made = answerDoc(choice, Date.now(), user ? await user.id() : null);
+    runAction(`answer:${key}`, "answer", row.project, { label: `#${row.number}`, running: "Posting the answer for" }, async () => {
+      const made = answerDoc(choiceOf(answerForms.get(key)), Date.now());
       if (made.error) throw { shown: made.error };
-      try {
-        await writeAnswer(key, made.doc);
-      } catch (e) {
-        if (e?.reread) loadAnswers();
-        throw e;
-      }
-      answersSaved.set(key, { doc: made.doc, at: Date.now() });
-      answersShown.set(key, made.doc);
+      if (!state.tools.github.has("add_issue_comment")) throw { shown: "Your GitHub connector has no add_issue_comment, so this can't answer from here." };
+      const { owner, repo } = splitRepo(row.project);
+      await callWrite("add_issue_comment", { owner, repo, issue_number: row.number, body: answerComment(made.doc, row.ask) }, "post the answer");
+      answersPosted.set(key, { doc: made.doc, at: Date.now() });
       return { text: "Answered", said: `Answered #${row.number}: waiting for the shift` };
-    }, { refetch: false });
+    });
   }
 
   // ---- Run a skill: a Your move row's Continue or Start, or a project row's Land, starts a Claude cloud
@@ -1337,9 +1323,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // an issue in one of the repos this page reads (board.mjs's shiftHomes, isShiftHome, shiftSnapshot). Only
   // the viewer's own issue and comment count. The page reads it in readSnapshot and nowhere else
   // (build.test.mjs checks): on load, when the open-issue lists show a different Ship shift issue, on
-  // Refresh and on the 5-minute timer. With it, readAnswers reads the answers already given (board.mjs's
-  // ANSWERS) from the page's database; the page's one database write is writeAnswer's (Actions). `user`
-  // names who gave an answer (`by`).
+  // Refresh and on the 5-minute timer. The answers already given are the viewer's own ship:answer comments on
+  // each stuck spec, read with its other comments (readComments, board.mjs's shownAnswer).
 
   const SHIFT_WAIT = 10e3; // GitHub can stay silent (viewer not answering, network): stop the skeleton
   let shiftRead = { loading: true };
@@ -1377,38 +1362,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     if (shiftKeyOf(shiftLists()) !== shiftKey) loadShift();
   }
 
-  // The answers written and not yet taken by the shift, by answerKey (board.mjs's answersFrom). Never
-  // rejects: null when the database isn't here or the read failed (the Decide rows then show their form).
-  async function readAnswers() {
-    const db = await use("db");
-    if (!db) return null;
-    try {
-      return answersFrom((await db.collection(ANSWERS).get()).docs);
-    } catch {
-      return null;
-    }
-  }
-
-  // answersShown: what the Decide rows show as answered; answersSaved: the answers this page wrote, { doc, at },
-  // shown at once and kept until a read begun after the write no longer has them (board.mjs's
-  // mergeAnswers), so a spec whose answer the shift took asks again when it gets a new question.
-  let answersShown = new Map();
-  let answersSaved = new Map();
-  let answersSeq = 0;
-  async function loadAnswers() {
-    const seq = ++answersSeq;
-    const startedAt = Date.now();
-    const read = await readAnswers();
-    if (seq !== answersSeq) return;
-    ({ shown: answersShown, keptSaved: answersSaved } = mergeAnswers(answersSaved, read, startedAt));
-    scheduleRender();
-  }
-  const answerOf = (key) => answersShown.get(key) ?? null;
+  // What a Decide row shows as answered: the viewer's newest answer comment since the spec got stuck, or what
+  // this tab just posted (board.mjs's shownAnswer). Only the viewer's login counts: a collaborator's isn't shown.
+  const answerOf = (row) => shownAnswer({ comments: loads.get(row.project)?.comments?.[row.number], login: state.login, since: row.ask.since, posted: answersPosted.get(row.ask.key) });
 
   // Reads it again; until the answer, the panel keeps what it shows (the skeleton only on the first load).
   // With no Ship shift issue among the lists read so far and some still to come, it waits for them.
   async function loadShift() {
-    loadAnswers();
     const homes = shiftLists();
     shiftKey = shiftKeyOf(homes);
     if (!homes.candidates.length && !homes.complete) return;
@@ -1670,7 +1630,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   function answerBody(row) {
     const { key, options, other, otherAt = options.length } = row.ask;
-    const answer = answerOf(key);
+    const answer = answerOf(row);
     if (answer) {
       return [el("p", { class: "move-answered" }, el("strong", { text: "Answered, waiting for the shift" })),
         el("p", { class: "move-answer-given" }, "Your answer: ", el("span", { text: answeredText(answer, row.ask) }))];
@@ -1702,11 +1662,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     // A tried-twice row opens its PR when one is known (the cause is on it); a question's, the spec.
     const open = openLink(row, { preferPr: kind === "tried" });
     open?.classList.add("small");
-    if (answerOf(key)) return [open];
+    if (answerOf(row)) return [open];
     const act = actions.get(`answer:${key}`);
     const running = act?.status === "running";
     const [button] = actionButton({ key: `move-act:${row.project}#${row.number}`, text: running ? "Answering…" : "Answer", primary: true, busy: running,
-      hint: "Saves your answer for the shift's next pass", onClick: () => answerAction(row) });
+      hint: "Posts your answer on the spec for the shift's next pass", onClick: () => answerAction(row) });
     return [button, act?.status === "error" ? el("p", { class: "act-error", text: act.text }) : null, open];
   }
 

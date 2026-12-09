@@ -32,14 +32,11 @@ test("build fails when the page has no placeholder", () => {
   );
 });
 
-test("SKILL.md's capabilities name exactly the connector tools the page calls, and declare the database and the viewer", () => {
+test("SKILL.md's capabilities name exactly the connector tools the page calls, and nothing else: no database, no viewer", () => {
   const skill = readFileSync(join(here, "..", "SKILL.md"), "utf8");
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
   const capabilities = JSON.parse(skill.match(/```json\n([^]*?)\n```/)[1]);
-  assert.deepEqual(Object.keys(capabilities).sort(), ["db", "mcp", "user"]);
-  // Only the owner and editors (admin) write the database, and only they read it.
-  assert.deepEqual(capabilities.db, { rules: [{ path: "", read: "admin", write: "admin" }] });
-  assert.deepEqual(capabilities.user, {});
+  assert.deepEqual(Object.keys(capabilities), ["mcp"]);
   const declared = capabilities.mcp.servers;
   const literal = page.match(/const CONNECTORS = (\{[^]*?\n\s*\});/)[1];
   const called = Object.values(new Function(`return ${literal}`)());
@@ -57,7 +54,7 @@ test("references/connectors.md has an entry for every connector tool the page ca
   assert.deepEqual(documented, called);
 });
 
-test("the page writes only through callWrite (issue_write's update with labels) and its one create_session, which Land starts too", () => {
+test("the page writes only through callWrite (issue_write's update with labels, add_issue_comment's answer) and its one create_session, which Land starts too", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
   // Every connector call: reads go through readOnce, discovery through list_repos, GitHub writes
   // through callWrite, and a session start through its one create_session.
@@ -76,11 +73,23 @@ test("the page writes only through callWrite (issue_write's update with labels) 
   assert.equal(input.title, "`${skill.command} · ${target.project}`");
   assert.equal(input.source_url, "`https://github.com/${target.project}`");
   assert.equal(input.environment_id, "env.environment_id");
-  const writes = [...page.matchAll(/callWrite\(([^)]*?)\{ method: "(\w+)"([^}]*)\}/g)].map((m) => [m[1].trim(), m[2], m[3]]);
-  assert.equal(writes.length, [...page.matchAll(/await callWrite\(/g)].length, "every callWrite call names its method inline");
-  assert.deepEqual(writes.map(([tool, method]) => `${tool} ${method}`), ['"issue_write", update']);
-  const issue = writes[0][2];
-  assert.deepEqual(issue.split(",").map((k) => k.split(":")[0].trim()).filter(Boolean), ["owner", "repo", "issue_number", "labels"]);
+  const sites = [...page.matchAll(/await callWrite\("(\w+)", \{ ([^}]*) \}, ([^)]+)\)/g)].map((m) => [m[1], m[2], m[3]]);
+  assert.equal(sites.length, [...page.matchAll(/await callWrite\(/g)].length, "every callWrite call names its tool and input inline");
+  assert.deepEqual(sites.map(([tool]) => tool).sort(), ["add_issue_comment", "issue_write"]);
+  const keysOf = (input) => input.split(/,\s*/).map((k) => k.split(":")[0].trim()).filter(Boolean);
+  const [, labels] = sites.find(([tool]) => tool === "issue_write");
+  assert.deepEqual(keysOf(labels), ["method", "owner", "repo", "issue_number", "labels"]);
+  assert.match(labels, /^method: "update", /);
+  // The answer: one comment on the row's own spec, its body answerComment's, never typed text alone.
+  const [, comment] = sites.find(([tool]) => tool === "add_issue_comment");
+  assert.equal(comment, "owner, repo, issue_number: row.number, body: answerComment(made.doc, row.ask)");
+  const writes = page.match(/const WRITES = \{[^]*?\n  \};/)?.[0];
+  assert.ok(writes, "WRITES is found");
+  const allowed = new Function(`return ${writes.slice(writes.indexOf("{"), -1)}`)();
+  assert.deepEqual(allowed, {
+    issue_write: { method: "update", keys: ["method", "owner", "repo", "issue_number", "labels"] },
+    add_issue_comment: { keys: ["owner", "repo", "issue_number", "body"] },
+  });
   // No workflow runs: Land is a session start, through skillAction's one startSession, like a row's Continue or Start.
   assert.doesNotMatch(page, /actions_run_trigger|actions_list|run_workflow/);
   const starts = [...page.matchAll(/(?<!function )startSession\(([^)]*)\)/g)].map((m) => m[1]);
@@ -137,7 +146,7 @@ test("Approve selected writes nothing of its own: it runs each selected PR's lab
   const label = page.match(/function labelAction\(card\) \{[^]*?\n  \}\n/)?.[0];
   assert.match(label, /return runAction\(prKey\(card\), /, "its run can be awaited");
   assert.match(label, /const write = labelWrite\(card, fresh\);/);
-  assert.equal([...page.matchAll(/await callWrite\(/g)].length, 1, "still one GitHub write call site");
+  assert.equal([...page.matchAll(/await callWrite\("issue_write"/g)].length, 1, "still one label write call site");
   // The rows it may run: only those whose Approve is on (its gate), never a row it would refuse.
   assert.match(page, /selectableReviews\(rows\.filter\(\(r\) => gateOf\(r\.project, "issue_write"\)\.ok\)\)/);
   // On the run path too: Approve selected is handed the group's rows, so labelAction checks the gate
@@ -172,46 +181,21 @@ test("Continue and Start are the row's renderSkill under move- data-keys; Unbloc
   assert.match(checks, /readOnce\("pull_request_read", \{ method, owner, repo, pullNumber: p\.number \}/);
 });
 
-test("the database: read in readAnswers, one write in writeAnswer (answers/ documents only); its GitHub writes are the ones above", () => {
+test("the built page declares no database and makes no database calls; an answer is a comment posted from answerAction", () => {
+  const out = join(mkdtempSync(join(tmpdir(), "dashboard-")), "dashboard.html");
+  execFileSync("node", [script, out]);
+  const built = readFileSync(out, "utf8");
+  assert.doesNotMatch(built, /use\(["'](db|user)["']\)|\.collection\(|\.doc\(|onSnapshot|\b(readAnswers|writeAnswer|loadAnswers|answersFrom|mergeAnswers|answerWriteError|DB_UNREACHABLE|isAnswerKey)\b/);
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
-  const fn = (name) => page.match(new RegExp(`async function ${name}\\([^)]*\\) \\{[^]*?\\n  \\}\\n`))?.[0];
-  const answers = fn("readAnswers");
-  const write = fn("writeAnswer");
-  assert.ok(answers && write, "readAnswers and writeAnswer are found");
-  // The database is reached in two places only, each its own use("db"), which never leaves the function.
-  assert.equal([...page.matchAll(/use\("db"\)/g)].length, 2, "two use(\"db\")");
-  for (const body of [answers, write]) {
-    assert.match(body, /const db = await use\("db"\);/);
-    assert.doesNotMatch(body, /return db\b|= db\b|\(db\)|, db\b/, "db is never handed on");
-  }
-  assert.doesNotMatch(page, /use\(["'](?!db")\w*["']\)[^;]*\.(doc|collection)\(/);
-  assert.doesNotMatch(page, /claude\.use\("db"\)/);
-  // Every database call on the page: the answers' list, the answer's set.
-  const calls = [...page.matchAll(/\bdb\.(\w+)\(([^)]*)\)\.(\w+)\(([^)]*)\)/g)].map((m) => m.slice(1).join(" "));
-  assert.deepEqual(calls.sort(), ["collection ANSWERS get ", "doc key set doc"]);
-  assert.equal([...page.matchAll(/\.doc\(/g)].length, 1, "one .doc( on the page");
-  assert.equal([...page.matchAll(/\.collection\(/g)].length, 1, "one .collection( on the page");
-  assert.match(answers, /db\.collection\(ANSWERS\)\.get\(\)/);
-  assert.doesNotMatch(answers, /\.(set|update|delete|add|acquire|onSnapshot)\(/, "the reads write nothing");
-  assert.doesNotMatch(page, /onSnapshot|\.acquire\(|\bdb\.\w+\([^)]*\)\.(update|delete)\(/, "no subscription, update or delete anywhere");
-  // The one write: refused unless the path is an answers/<owner>~<repo>~<spec> document and the body a valid answer.
-  assert.match(board, /const ANSWER_KEY = new RegExp\(`\^\$\{ANSWERS\}\/\[\^\/~\]\+~\[\^\/~\]\+~\\\\d\+\$`\);\nexport const isAnswerKey = \(key\) => typeof key === "string" && ANSWER_KEY\.test\(key\);/);
-  assert.doesNotMatch(page, /\b(const|let|function) (isAnswerKey|ANSWER_KEY)\b/, "the page doesn't define its own");
-  assert.match(write, /^async function writeAnswer\(key, doc\) \{\n\s*if \(!isAnswerKey\(key\) \|\| !validAnswer\(doc\)\) throw [^\n]*\n\s*const db = await use\("db"\);/,
-    "the path and the shape are checked before the database is reached");
-  assert.equal([...page.matchAll(/(?<!function )writeAnswer\(/g)].length, 1, "one writeAnswer call");
   const answer = page.match(/function answerAction\(row\) \{[^]*?\n  \}\n/)?.[0];
   assert.ok(answer, "answerAction is found");
-  assert.match(answer, /await writeAnswer\(key, made\.doc\);/, "from answerAction, with answerDoc's document");
-  assert.match(answer, /answerDoc\(choice, Date\.now\(\), user \? await user\.id\(\) : null\)/, "by is the viewer's user id");
-  assert.match(answer, /\{ refetch: false \}/, "an answer reads nothing again from GitHub");
-  assert.doesNotMatch(answer, /callTool|callWrite|readOnce|startSession/, "an answer never reaches GitHub");
-  // Who calls what: readAnswers from loadAnswers, which loadShift and a failed write call.
-  assert.equal([...page.matchAll(/(?<!function )readAnswers\(\)/g)].length, 1);
-  assert.equal([...page.matchAll(/(?<!function )loadAnswers\(\)/g)].length, 2, "loadShift, and a write that may have saved");
+  assert.match(answer, /const made = answerDoc\(choiceOf\(answerForms\.get\(key\)\), Date\.now\(\)\);/);
+  assert.match(answer, /await callWrite\("add_issue_comment", /, "the answer's one write");
+  assert.doesNotMatch(answer, /readOnce|startSession|callTool/);
+  assert.equal([...page.matchAll(/(?<!function )answerAction\(/g)].length, 1, "from the Answer button only");
   assert.equal([...page.matchAll(/(?<!function )loadShift\(\)/g)].length, 4, "boot, refresh, the REFETCH timer, a change in the Ship shift issues");
-  assert.equal(board.match(/export const ANSWERS = "([^"]+)";/)?.[1], "answers");
-  assert.match(board, /export const answerKey = \(project, spec\) => `\$\{ANSWERS\}\/\$\{project\.split\("\/"\)\.join\("~"\)\}~\$\{spec\}`;/);
+  // What a row shows as answered: board.mjs's shownAnswer, with the viewer's login (only their comments count).
+  assert.match(page, /shownAnswer\(\{ comments: loads\.get\(row\.project\)\?\.comments\?\.\[row\.number\], login: state\.login, since: row\.ask\.since, posted: answersPosted\.get\(row\.ask\.key\) \}\)/);
 });
 
 test("the snapshot is read from GitHub in readSnapshot: get_me, then issue_read's get and get_comments through board.mjs's readShift, never the database", () => {
