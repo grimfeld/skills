@@ -2,9 +2,9 @@
 process.env.TZ = "UTC";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stuckQuestion, snapshotDoc, snapshotComment, writeSnapshot, SHIFT_HOME_MARKER } from "./snapshot.mjs";
+import { stuckQuestion, snapshotDoc, snapshotComment, writeSnapshot, exposesPrivate } from "./snapshot.mjs";
 import { parseConfig } from "./config.mjs";
-import { validSnapshot } from "../../dashboard/scripts/board.mjs";
+import { validSnapshot, shiftSnapshot, isShiftHome, SHIFT_HOME_MARK as SHIFT_HOME_MARKER } from "../../dashboard/scripts/board.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -143,6 +143,14 @@ test("snapshotComment: over GitHub's limit, the oldest recoveries go first, the 
   assert.ok(snapshotComment(doc).length <= 65536);
 });
 
+test("snapshotComment round trip: the dashboard's shiftSnapshot reads back the document the shift wrote", () => {
+  const doc = snapshotDoc(state());
+  const withText = { ...doc, builds: doc.builds.map((b) => ({ ...b, title: "a -- b --> <!-- x" })) };
+  const comment = { id: 1, user: { login: "Owner" }, body: snapshotComment(withText), created_at: ago(1), updated_at: ago(0) };
+  assert.deepEqual(shiftSnapshot([comment], "owner"), { exists: true, data: withText });
+  assert.ok(validSnapshot(withText));
+});
+
 // A GitHub in memory behind gh(args, input), as `gh api` answers the calls writeSnapshot makes:
 // issues and comments as the API lists them, the writes applied.
 function fakeGitHub({ login = "owner", issues = [], comments = {}, fail = [] } = {}) {
@@ -189,6 +197,7 @@ test("writeSnapshot: with no Ship shift issue it creates one, titled, explained 
   assert.equal(hub.issues[0].title, "Ship shift");
   assert.ok(hub.issues[0].body.includes(SHIFT_HOME_MARKER));
   assert.match(hub.issues[0].body, /snapshot/i);
+  assert.ok(isShiftHome({ state: "open", user: { login: "owner" }, body: hub.issues[0].body }, "owner"), "the dashboard finds the issue it created");
   assert.deepEqual(snapshotsOn(hub.comments, 100).map((c) => c.body), [BODY_1]);
 });
 
@@ -237,6 +246,33 @@ test("writeSnapshot: each failed call is a fixed why, never GitHub's text", () =
   assert.deepEqual(writeSnapshot("o/a", BODY_2, again.gh), { why: "couldn't edit the snapshot comment" });
 });
 
+// --- a public home repo never carries private repos' builds
+
+// gh answering `repos/<r> --jq .private` from a map (a repo missing from it fails).
+const visibility = (map) => {
+  const calls = [];
+  const gh = (args) => {
+    const repo = args[0].replace(/^repos\//, "");
+    calls.push(repo);
+    return repo in map ? { status: 0, stdout: `${map[repo]}\n` } : { status: 1, stdout: "" };
+  };
+  return { gh, calls };
+};
+const PUBLIC_WHY = "o/a is public and the shift manages private repos";
+
+test("exposesPrivate: a private home repo, or a public one with only public managed repos → null", () => {
+  const priv = visibility({ "o/a": true });
+  assert.equal(exposesPrivate("o/a", ["o/a", "o/b"], priv.gh), null);
+  assert.deepEqual(priv.calls, ["o/a"], "a private home needs no other read");
+  assert.equal(exposesPrivate("o/a", ["O/A", "o/b"], visibility({ "o/a": false, "o/b": false }).gh), null);
+});
+
+test("exposesPrivate: a public home repo with a private managed repo, or one whose visibility can't be read → why", () => {
+  assert.equal(exposesPrivate("o/a", ["o/a", "o/b"], visibility({ "o/a": false, "o/b": true }).gh), PUBLIC_WHY);
+  assert.equal(exposesPrivate("o/a", ["o/a", "o/b"], visibility({ "o/a": false }).gh), PUBLIC_WHY, "unknown counts as private");
+  assert.equal(exposesPrivate("o/a", ["o/a"], visibility({}).gh), "couldn't read o/a's visibility");
+});
+
 // --- the command: one line, and the pass goes on
 
 const shiftScript = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -259,7 +295,7 @@ test("cli: snapshot with no home repo (an old config's dashboard link included) 
 test("cli: snapshot that can't reach GitHub prints exactly one Snapshot not written line and exits 0", () => {
   const out = runSnapshot({ repos: ["o/a"], home: "o/a" }, "echo 'secret text from github' >&2; exit 1");
   assert.equal(out.status, 0, out.stderr);
-  assert.equal(out.stdout, "Snapshot not written: couldn't read the token's login\n");
+  assert.equal(out.stdout, "Snapshot not written: couldn't read o/a's visibility\n");
 });
 
 // gh as a script over a JSON file of issues and comments: `api` calls only, as writeSnapshot makes them.
@@ -267,6 +303,7 @@ const FAKE_GH = `const fs = require("fs"); const f = process.env.FAKE_STATE; con
 const a = process.argv.slice(2); const path = a.find((x) => /^(repos\\/|user$)/.test(x)).replace(/\\?.*$/, "");
 const input = a.includes("--input") ? JSON.parse(fs.readFileSync(0, "utf8")) : null; let m; const out = (x) => process.stdout.write(x + "\\n");
 if (path === "user") out("owner");
+else if (path.split("/").length === 3) { const p = (s.private ?? {})[path.slice(6)]; if (p == null) process.exit(1); out(p); }
 else if (path === "repos/o/a/issues" && !input) s.issues.forEach((i) => out(JSON.stringify({ number: i.number, user: "owner", body: i.body, pr: false })));
 else if (path === "repos/o/a/issues") { s.issues.push({ number: 1 + s.issues.length, ...input, comments: [] }); out(s.issues.length); }
 else if ((m = path.match(/issues\\/(\\d+)\\/comments$/)) && !input) s.issues[m[1] - 1].comments.forEach((c) => out(JSON.stringify({ id: c.id, user: "owner", body: c.body })));
@@ -278,7 +315,7 @@ fs.writeFileSync(f, JSON.stringify(s));`;
 test("cli: two passes post the snapshot comment, then edit it: one issue, one comment the dashboard reads", () => {
   const dir = mkdtempSync(join(tmpdir(), "snapshot-"));
   const state = join(dir, "state.json");
-  writeFileSync(state, JSON.stringify({ issues: [] }));
+  writeFileSync(state, JSON.stringify({ issues: [], private: { "o/a": false } }));
   writeFileSync(join(dir, "fake-gh.cjs"), FAKE_GH);
   const script = `FAKE_STATE=${state} exec "${process.execPath}" ${join(dir, "fake-gh.cjs")} "$@"`;
   const first = runSnapshot({ repos: ["o/a"], home: "o/a" }, script, dir);
@@ -289,4 +326,16 @@ test("cli: two passes post the snapshot comment, then edit it: one issue, one co
   assert.equal(issues.length, 1);
   assert.equal(issues[0].comments.length, 1);
   assert.ok(validSnapshot(JSON.parse(issues[0].comments[0].body.match(MARKED)[1])));
+});
+
+test("cli: a public home repo with a private managed repo writes nothing and says so", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snapshot-"));
+  const state = join(dir, "state.json");
+  writeFileSync(state, JSON.stringify({ issues: [], private: { "o/a": false, "o/b": true } }));
+  writeFileSync(join(dir, "fake-gh.cjs"), FAKE_GH);
+  const script = `FAKE_STATE=${state} exec "${process.execPath}" ${join(dir, "fake-gh.cjs")} "$@"`;
+  const out = runSnapshot({ repos: ["o/a", "o/b"], home: "o/a" }, script, dir);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout, "Snapshot not written: o/a is public and the shift manages private repos\n");
+  assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).issues, [], "no issue or comment");
 });

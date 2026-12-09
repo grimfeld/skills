@@ -182,8 +182,8 @@ test("cli: an old config holding only dashboard reads home null, and a write dro
   assert.equal("dashboard" in stored, false);
 });
 
-// Runs `snapshot` with home acme/app and a gh that answers the PR read (prBody, when given) and the
-// first pass's calls on an empty Ship shift issue, keeping the posted comment's body: → {out, doc}.
+// Runs `snapshot` with home acme/app (private) and a gh that answers the PR read (prBody, when given)
+// and the first pass's calls on an empty Ship shift issue, keeping the posted comment's body: → {out, doc}.
 function snapshotRun(input, prBody = null) {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   mkdirSync(join(home, "shift"), { recursive: true });
@@ -193,6 +193,7 @@ function snapshotRun(input, prBody = null) {
   writeFileSync(gh, `#!${process.execPath}
 const fs = require("fs"); const a = process.argv.slice(2); const say = (x) => process.stdout.write(x + "\\n");
 if (a.includes("user")) say("owner");
+else if (a.includes("repos/acme/app")) say("true");
 else if (a.includes("repos/acme/app/pulls/9") && ${JSON.stringify(prBody)} != null) process.stdout.write(${JSON.stringify(prBody)});
 else if (a.some((x) => x.startsWith("repos/acme/app/issues?"))) say("");
 else if (a.includes("repos/acme/app/issues")) { fs.readFileSync(0); say("1"); }

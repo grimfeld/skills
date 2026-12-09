@@ -797,7 +797,9 @@ export function shiftState(read) {
 // login. The comment starts "<!-- ship:shift-snapshot {json} -->" ("--" in the JSON written "-\u002d", which
 // JSON.parse undoes). Only the viewer's own issue and comments count: anyone can comment on a public repo.
 export const SHIFT_HOME_MARK = "<!-- ship:shift-home -->";
-const SNAPSHOT_MARK = /^<!-- ship:shift-snapshot (.*?) -->(\n|$)/s;
+// How a snapshot comment's body starts, the JSON following it (the shift's snapshotComment writes it).
+export const SNAPSHOT_PREFIX = "<!-- ship:shift-snapshot ";
+const SNAPSHOT_MARK = new RegExp(`^${SNAPSHOT_PREFIX}(.*?) -->(\n|$)`, "s");
 // GitHub logins ignore case.
 export const sameLogin = (a, b) => typeof a === "string" && typeof b === "string" && a !== "" && a.toLowerCase() === b.toLowerCase();
 
