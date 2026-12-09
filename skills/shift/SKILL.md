@@ -8,9 +8,9 @@ argument-hint: "[setup <owner/repo>|add <owner/repo>|remove <owner/repo>|list|st
 
 How ship works for a managed repo:
 1. The owner grills a spec until it's `spec:ready`.
-2. GitHub fires the repo's **build routine**: a cloud session slices, builds, reviews and fixes it, and leaves a PR for the owner (`templates/build-trigger.md`).
+2. GitHub fires the repo's **build routine**: a cloud session slices, builds, reviews and fixes it, and leaves a PR for the owner. Its instructions are `templates/build-trigger.md`, which the routine fetches from main each time, so they change by merging.
 3. The owner tries the PR and adds `ship`.
-4. GitHub fires the repo's **land routine**: a cloud session lands it (`templates/land-trigger.md`).
+4. GitHub fires the repo's **land routine**: a cloud session lands it (`templates/land-trigger.md`, fetched the same way).
 
 Nothing on the Mac has to run for that. The shift's own part is what GitHub can't trigger: recovering builds that died or stuck for a mechanical reason, copying the owner's dashboard answers into stuck specs, keeping testable copies of PRs flagged for manual testing, and writing the dashboard's snapshot. With no argument, `/ship:shift` runs one **pass** of that; the arguments manage the shift. Run what the argument names, then stop.
 
@@ -36,7 +36,7 @@ Use `gh api` as `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, naming `<owne
 
 ## setup <owner/repo>
 
-Creates the repo's build and land routines, so GitHub starts its builds and landings. Run it once per repo, and again after the trigger prompts change (an older pair is retired first).
+Creates the repo's build and land routines, so GitHub starts its builds and landings. Run it once per repo: the routines fetch their instructions from main, so changing those needs no new setup. Running it again replaces the pair (the older one is retired).
 
 1. `add <owner/repo>` (below) if it isn't managed yet.
 2. Save `shift.mjs shipping <owner/repo>` to a file in a new `mktemp -d` folder. For each kind, `build` then `land`:

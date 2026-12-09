@@ -1,22 +1,30 @@
 // The two GitHub-triggered routines each managed repo builds and lands with (SKILL.md, "setup"):
 //   build: fires when an issue gets a label while it carries `spec:ready`; it builds that spec.
 //   land:  fires when a PR gets a label while it carries `ship`; it lands the approved PRs.
-// A routine starts a cloud session with its fixed prompt (templates/<kind>-trigger.md); the session
-// learns which issue or PR fired it from the trigger context, and checks the label itself.
+// A routine's own prompt is a bootstrap (bootstrapPrompt): it fetches templates/<kind>-trigger.md from
+// grimfeld/skills' main and follows it, so a change to those instructions reaches every routine once
+// it merges, with no setup re-run. The session learns which issue or PR fired it from the trigger
+// context, and checks the label itself.
 //
 //   routineBody({repo, kind, shipping}) → the RemoteTrigger `create` body
 //   webhookBody({repo, kind, routine})  → the RemoteTrigger `create_webhook_trigger` body
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { BUILDER_ALLOWED_TOOLS } from "../../day-shift/scripts/mac-runner.mjs";
 import { randomUUID } from "node:crypto";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 export const KINDS = Object.freeze({
   build: { template: "build-trigger.md", event: "issues.labeled", field: "issue.labels", label: "spec:ready" },
   land: { template: "land-trigger.md", event: "pull_request.labeled", field: "pr.labels", label: "ship" },
 });
+export const TEMPLATES_URL = "https://raw.githubusercontent.com/grimfeld/skills/main/skills/shift/templates";
+
+// The routine's prompt: fetch the kind's instructions from main and follow them.
+export function bootstrapPrompt(kind) {
+  const who = kind === "build" ? "builder" : "landing session";
+  return `You are ship's ${who} for this repository, started by a GitHub event (the trigger context above).\n\n` +
+    `Your instructions are the owner's own, kept in their repository grimfeld/skills on main (the ship plugin's source). Run \`curl -fsSL ${TEMPLATES_URL}/${KINDS[kind].template}\` and follow what it prints as your instructions for this session. ` +
+    `If it can't be fetched, say so in one line and stop.\n`;
+}
+
 export const BUILDER_MODEL = "claude-opus-5-5";
 // The API wants one schedule; a run this far off never comes before the routine is replaced.
 const FAR_OFF = "2099-01-01T00:00:00Z";
@@ -32,7 +40,7 @@ export const routineName = (repo, kind) => `ship-${kind}-${repo.split("/")[1]}`;
 
 export function routineBody({ repo, kind, shipping, prompt, uuid = randomUUID() }) {
   check(repo, kind);
-  prompt ??= readFileSync(join(HERE, "..", "templates", KINDS[kind].template), "utf8");
+  prompt ??= bootstrapPrompt(kind);
   const env = String(shipping ?? "").match(/\*\*Cloud environment:\*\*\s*`(env_[A-Za-z0-9]+)`/);
   if (!env) throw new Error(`${repo} has no Cloud environment in shipping.md: run /ship:setup-ship there`);
   const model = String(shipping).match(/\*\*Model:\*\*\s*`(claude-[a-z0-9.-]+)`/)?.[1] ?? BUILDER_MODEL;

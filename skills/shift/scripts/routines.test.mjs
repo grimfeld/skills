@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { BUILDER_MODEL, routineBody, routineName, webhookBody } from "./routines.mjs";
+import { BUILDER_MODEL, bootstrapPrompt, routineBody, routineName, webhookBody } from "./routines.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SHIFT = join(HERE, "shift.mjs");
@@ -26,17 +26,22 @@ test("routines: a build routine runs the build prompt in the repo's cloud enviro
   const [event] = b.job_config.ccr.events;
   assert.equal(event.data.uuid, "u-1");
   assert.equal(event.data.message.role, "user");
-  assert.equal(event.data.message.content, readFileSync(join(HERE, "..", "templates", "build-trigger.md"), "utf8"));
-  assert.match(event.data.message.content, /\$CCR_TRIGGER_ISSUE_NUMBER/);
-  assert.match(event.data.message.content, /the last label added was `spec:ready`/);
+  assert.equal(event.data.message.content, bootstrapPrompt("build"));
+  assert.match(event.data.message.content, /curl -fsSL https:\/\/raw\.githubusercontent\.com\/grimfeld\/skills\/main\/skills\/shift\/templates\/build-trigger\.md/);
+  // The template it fetches holds the guard.
+  const template = readFileSync(join(HERE, "..", "templates", "build-trigger.md"), "utf8");
+  assert.match(template, /\$CCR_TRIGGER_ISSUE_NUMBER/);
+  assert.match(template, /the last label added was `spec:ready`/);
 });
 
 test("routines: a land routine runs the land prompt; a Model line overrides the model", () => {
   const b = routineBody({ repo: "acme/app", kind: "land", shipping: SHIPPING + "- **Model:** `claude-sonnet-5-5`\n" });
   assert.equal(b.name, "ship-land-app");
   assert.equal(b.job_config.ccr.session_context.model, "claude-sonnet-5-5");
-  assert.match(b.job_config.ccr.events[0].data.message.content, /skills\/land\/SKILL\.md/);
-  assert.match(b.job_config.ccr.events[0].data.message.content, /the last label added was `ship`/);
+  assert.match(b.job_config.ccr.events[0].data.message.content, /templates\/land-trigger\.md/);
+  const template = readFileSync(join(HERE, "..", "templates", "land-trigger.md"), "utf8");
+  assert.match(template, /skills\/land\/SKILL\.md/);
+  assert.match(template, /the last label added was `ship`/);
 });
 
 test("routines: refusals: no Cloud environment, a bad repo, a bad kind", () => {
