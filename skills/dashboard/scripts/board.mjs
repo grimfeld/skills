@@ -446,7 +446,7 @@ function decideRow(project, issue, { prs, comments, now, snapshot }) {
   const ask = decisionFor(project, issue.number, snapshot);
   if (!ask) return row;
   const { pr: askPr, ...rest } = ask;
-  return { ...row, what: ask.question, pr: askPr ?? pr, ask: rest };
+  return { ...row, what: ask.question, pr: askPr ?? pr, ask: { ...rest, since: stuck?.at ?? null } };
 }
 
 // Review: a reviewed PR waiting for the owner's verdict, with its evidence (reviewEvidence: the status
@@ -914,21 +914,19 @@ export function clearText(building, snapshot, now) {
 }
 
 // ---- Decide: answering a crucial decision (#306). The shift's snapshot lists the questions stuck specs
-// wait on (decisions); the page shows one on its spec's Decide row and writes the owner's answer to
-// the dashboard's database at answerKey, never to GitHub. The next pass copies it into the spec's
-// Owner decisions, resumes the build and deletes the document (the shift's side, #292). The answer:
-//   { option?: <an option's key>, text?: <free text>, answeredAt: ISO time, by: <the viewer's user id> }
+// wait on (decisions); the page shows one on its spec's Decide row and posts the owner's answer as a comment
+// on the spec (#403): answerComment's body, starting "<!-- ship:answer {json} -->". The next pass reads it
+// with gh (skills/shift/scripts/answers.mjs, with parseAnswer), copies it into the spec's Owner decisions,
+// replies that it did and resumes the build. Only comments by the shift token's own login count there, and
+// only the viewer's own here. The answer:
+//   { option?: <an option's key>, text?: <free text>, answeredAt: ISO time }
 // with exactly one of option and text.
-export const ANSWERS = "answers";
+export const ANSWER_MARK = "ship:answer";
 export const ANSWER_MAX = 2000; // free text, in characters
 const SHOWN_OPTIONS = 4;
 
-// The answer document's path for a project's spec: answers/<owner>~<repo>~<spec>, owner and repo
-// spelled as the project is.
-export const answerKey = (project, spec) => `${ANSWERS}/${project.split("/").join("~")}~${spec}`;
-// Whether key is such a path (the only documents the page writes).
-const ANSWER_KEY = new RegExp(`^${ANSWERS}/[^/~]+~[^/~]+~\\d+$`);
-export const isAnswerKey = (key) => typeof key === "string" && ANSWER_KEY.test(key);
+// A Decide row's own key (its form's state and its Answer action): <project>#<spec>.
+export const answerKey = (project, spec) => `${project}#${spec}`;
 
 // The options a question shows: the first SHOWN_OPTIONS in order, or, when the recommended one is past
 // them, the first SHOWN_OPTIONS - 1 and the recommended one (the owner always sees the shift's pick).
@@ -970,7 +968,7 @@ function triedTwice(project, spec, recoveries) {
 }
 
 const answerText = (v) => typeof v === "string" && v !== "" && v.length <= ANSWER_MAX;
-const answerShape = shape({ option: optional((v) => typeof v === "string" && v !== ""), text: optional(answerText), answeredAt: SNAP.time, by: (v) => typeof v === "string" && v !== "" });
+const answerShape = shape({ option: optional((v) => typeof v === "string" && v !== ""), text: optional(answerText), answeredAt: SNAP.time });
 
 // The answer, when its shape holds (exactly one of option and text); else null.
 export const validAnswer = (doc) => (answerShape(doc) && (doc.option != null) !== (doc.text != null) ? doc : null);
@@ -984,60 +982,62 @@ export function choiceOf(form) {
   return typeof form?.choice === "string" && form.choice !== "" ? { option: form.choice } : {};
 }
 
-// The answer document for a choice ({ option } or { text }), at now (ms), by (the viewer's id).
-// → { doc }, or { error }, the sentence to show under Answer as it is, when nothing is written.
-export function answerDoc(choice, now, by) {
+// The answer for a choice ({ option } or { text }), at now (ms).
+// → { doc }, or { error }, the sentence to show under Answer as it is, when nothing is posted.
+export function answerDoc(choice, now) {
   const option = typeof choice?.option === "string" && choice.option !== "" ? choice.option : null;
   const text = !option && typeof choice?.text === "string" ? choice.text.trim() : "";
   if (!option && !text) return { error: "Pick an option or write an answer." };
   if (text.length > ANSWER_MAX) return { error: `Keep the answer under ${ANSWER_MAX} characters.` };
-  if (typeof by !== "string" || by === "") return { error: "Couldn't tell who you are: try again." };
-  return { doc: { ...(option ? { option } : { text }), answeredAt: new Date(now).toISOString(), by } };
-}
-
-// A read of the answers collection (its document snapshots) → Map(answerKey → answer), valid ones only.
-export function answersFrom(docs) {
-  const out = new Map();
-  for (const d of docs ?? []) {
-    const answer = d?.exists ? validAnswer(d.data()) : null;
-    if (answer) out.set(`${ANSWERS}/${d.id}`, answer);
-  }
-  return out;
-}
-
-// The answers to show after a read of the answers collection. saved: Map(answerKey → { doc, at }), the
-// answers this tab wrote, at (ms) when each write finished; read: answersFrom's Map, or null when the
-// read failed; readStartedAt (ms): when that read began. A saved answer is kept until a read that
-// succeeded and started after its write no longer has it (the shift took it); a failed read, or one
-// begun before the write, keeps it. → { shown: Map(answerKey → answer), the read's with the kept saved
-// ones over it, keptSaved: saved without the dropped ones }.
-export function mergeAnswers(saved, read, readStartedAt) {
-  const keptSaved = new Map([...(saved ?? [])].filter(([key, { at }]) => !read || readStartedAt <= at || read.has(key)));
-  const shown = new Map(read ?? []);
-  for (const [key, { doc }] of keptSaved) shown.set(key, doc);
-  return { shown, keptSaved };
-}
-
-// The words for a failed answer write, by the database's error code (db.d.ts's DbErrorCode). The
-// answers rule is admin, so a viewer below it is refused invalid_argument. Codes not listed (unavailable,
-// one added later) may have saved: reload before answering again.
-export const DB_UNREACHABLE = "This page can't reach its database: reload it, then answer again.";
-const ANSWER_REFUSED = {
-  invalid_argument: "Only the dashboard's owner and editors can answer here. Nothing was saved.",
-  quota_exceeded: "The dashboard's database is full, so the answer wasn't saved. Answer on the PR instead.",
-  resource_exhausted: "Too many saves just now: wait a minute, then answer again.",
-  not_granted: DB_UNREACHABLE,
-  capability_disabled: DB_UNREACHABLE,
-  capability_removed: DB_UNREACHABLE,
-  revoked: DB_UNREACHABLE,
-};
-export function answerWriteError(e) {
-  const code = e?.code ?? "unavailable";
-  return Object.hasOwn(ANSWER_REFUSED, code) ? ANSWER_REFUSED[code] : `No clear answer from the dashboard's database (${code}${e?.message ? `: ${e.message}` : ""}): it may have saved. Reload the page before answering again.`;
+  return { doc: { ...(option ? { option } : { text }), answeredAt: new Date(now).toISOString() } };
 }
 
 // What was answered, in words: the option's text (its key when the snapshot no longer lists it), or the free text.
 export const answeredText = (answer, ask) => answer.text ?? ask?.options.find((o) => o.key === answer.option)?.text ?? answer.option;
+
+// JSON for a comment marker: every "--" written "-\u002d" (JSON.parse undoes it), so the text can't close the
+// HTML comment, as the shift's snapshot and night-shift's status comments write theirs.
+const markerJson = (value) => JSON.stringify(value).replace(/--/g, "-\\u002d");
+const ANSWER_RE = new RegExp(`^<!-- ${ANSWER_MARK} (.*?) -->(\n|$)`, "s");
+
+// The comment the page posts for an answer: the marker, then one readable line (the answer in words, with
+// no line break or comment marker of its own). ask: the row's, for an option's words.
+export function answerComment(answer, ask) {
+  const words = String(answeredText(answer, ask)).replace(/<!--|-->/g, " ").replace(/\s+/g, " ").trim();
+  return `<!-- ${ANSWER_MARK} ${markerJson(answer)} -->\nAnswered on the Ship dashboard, for the shift's next pass: ${words}`;
+}
+
+// The JSON of an answer comment's marker (the body must start with it), else null. Shared with the shift.
+export function parseAnswer(body) {
+  const raw = typeof body === "string" ? body.match(ANSWER_RE)?.[1] : null;
+  const data = raw == null ? null : json(raw);
+  return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+}
+
+// The viewer's newest valid answer comment on a spec (issue_read get_comments), posted at or after since
+// (the stuck status's time; null: any), → { ...answer, id, at (the comment's created_at) }, else null.
+// Only comments by login count: anyone can comment on a public repo.
+export function postedAnswer(comments, login, since) {
+  const from = since ? Date.parse(since) : -Infinity;
+  let best = null;
+  for (const c of comments ?? []) {
+    if (!sameLogin(c?.user?.login, login)) continue;
+    const answer = validAnswer(parseAnswer(c.body));
+    const at = Date.parse(c.created_at);
+    if (!answer || !(at >= from) || (best && !(at > Date.parse(best.at)))) continue;
+    best = { ...answer, id: c.id, at: c.created_at };
+  }
+  return best;
+}
+
+// The answer a Decide row shows: the newer of the viewer's comment (postedAnswer) and posted, what this tab
+// posted ({ doc, at (ms) }, until the comments read back), each only when given since the spec got stuck.
+export function shownAnswer({ comments, login, since, posted }) {
+  const read = postedAnswer(comments, login, since);
+  const mine = posted && (!since || posted.at >= Date.parse(since)) ? posted : null;
+  if (mine && (!read || mine.at > Date.parse(read.at))) return mine.doc;
+  return read;
+}
 
 // ---- Actions: Approve (the label step /ship:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,
 // which starts /ship:land itself.

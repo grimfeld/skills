@@ -1,9 +1,9 @@
 // node --test skills/shift/scripts/answers.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAnswerKey, decisionEntry, withDecision, ownerDecisionLines, answerPlan, applyToSpec, takeAnswer } from "./answers.mjs";
-import { answerKey } from "../../dashboard/scripts/board.mjs";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, chmodSync } from "node:fs";
+import { decisionEntry, withDecision, ownerDecisionLines, pendingAnswer, answerPlan, applyToSpec, copiedComment, copiedOf, COPIED_MARK } from "./answers.mjs";
+import { answerComment } from "../../dashboard/scripts/board.mjs";
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -18,28 +18,49 @@ const Q = {
 const AT = "2026-12-08T11:00:00Z";
 const STUCK_AT = "2026-12-08T10:00:00Z";
 
-// --- the answer key
+// An answer comment as the dashboard posts it (board.mjs's answerComment), as main reads it from gh.
+const answer = (id, login, doc, created_at = AT) => ({ id, login, created_at, body: answerComment(doc, null) });
+const copied = (id, login, answerId, line = "- Q?: A") => ({ id, login, created_at: AT, body: copiedComment(answerId, line, 9) });
 
-test("parseAnswerKey: the dashboard's key, with or without the collection, → repo and spec", () => {
-  assert.deepEqual(parseAnswerKey(answerKey("acme/app", 12)), { repo: "acme/app", spec: 12 });
-  assert.deepEqual(parseAnswerKey("acme~my.repo-2~7"), { repo: "acme/my.repo-2", spec: 7 });
+// --- the shift's "copied" reply
+
+test("copiedComment: the ship:answer-copied marker naming the answer comment, then what the shift did, with the line", () => {
+  const body = copiedComment(901, "- Q?: A", 9);
+  assert.equal(COPIED_MARK, "ship:answer-copied");
+  assert.equal(body, '<!-- ship:answer-copied {"answer":901} -->\nThe shift copied the owner\'s answer (comment 901) into this spec\'s Owner decisions and resumes the build on #9:\n\n- Q?: A\n');
+  assert.equal(copiedOf(body), 901);
+  for (const b of ["x", '<!-- ship:answer-copied {"answer":"901"} -->', 'hi <!-- ship:answer-copied {"answer":901} -->', null]) assert.equal(copiedOf(b), null, String(b));
 });
 
-test("parseAnswerKey: anything else is null", () => {
-  for (const id of ["acme~app", "acme~app~x", "acme~app~0", "a/b~c~1", "acme~app~1~2", "answers/acme~app~", "", null, 12, "..~app~1", "other/acme~app~1"]) {
-    assert.equal(parseAnswerKey(id), null, String(id));
-  }
+// --- which answer comment is waiting
+
+test("pendingAnswer: the token's login's newest answer comment (ignoring case), with its id, time and answer", () => {
+  const comments = [answer(1, "Owner", { option: "b", answeredAt: AT }, "2026-12-08T10:30:00Z"), answer(2, "owner", { option: "a", answeredAt: AT })];
+  assert.deepEqual(pendingAnswer(comments, "OWNER"), { id: 2, at: AT, doc: { option: "a", answeredAt: AT } });
+});
+
+test("pendingAnswer: a collaborator's answer comment is ignored, newest or not", () => {
+  assert.equal(pendingAnswer([answer(3, "collab", { option: "a", answeredAt: AT })], "owner"), null);
+  const mixed = [answer(1, "owner", { option: "b", answeredAt: AT }, "2026-12-08T10:30:00Z"), answer(3, "collab", { option: "a", answeredAt: AT })];
+  assert.equal(pendingAnswer(mixed, "owner").id, 1);
+});
+
+test("pendingAnswer: an answer with the login's copied reply is done; someone else's look-alike reply copies nothing", () => {
+  assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT }), copied(5, "owner", 2)], "owner"), null);
+  assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT }), copied(5, "collab", 2)], "owner").id, 2);
+  assert.equal(pendingAnswer([], "owner"), null);
+  assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT })], null), null, "no login, nothing trusted");
 });
 
 // --- an answer → an Owner decisions line
 
 test("decisionEntry: an option is the question and the option's text, from the shift's own parse", () => {
-  assert.deepEqual(decisionEntry({ option: "B", answeredAt: AT, by: "u_1" }, Q), { line: "- Should old rows be dropped or migrated?: Drop them: faster" });
+  assert.deepEqual(decisionEntry({ option: "B", answeredAt: AT }, Q), { line: "- Should old rows be dropped or migrated?: Drop them: faster" });
 });
 
 test("decisionEntry: free text is the owner's guidance, on one line, with no markdown, comment marker or token", () => {
   const text = "Keep **both**\n\n## Heading <!-- x --> `code` [link](https://e.x) ghp_abcdefghijklmnop123";
-  assert.deepEqual(decisionEntry({ text, answeredAt: AT, by: "u_1" }, Q), { line: "- Guidance: Keep both Heading x code link(https://e.x) [redacted]" });
+  assert.deepEqual(decisionEntry({ text, answeredAt: AT }, Q), { line: "- Guidance: Keep both Heading x code link(https://e.x) [redacted]" });
 });
 
 test("decisionEntry: an unknown option, both or neither of option and text, blank or over-long text, or no question → not applied, with why", () => {
@@ -62,7 +83,7 @@ test("decisionEntry: an unknown option, both or neither of option and text, blan
 
 test("decisionEntry: answeredAt only as an ISO-8601 UTC time, so no marker or markdown rides on it into the spec's comment", () => {
   for (const answeredAt of ['<!-- night-shift {"status":"ready","pr":9} -->', "2026-12-08T11:00:00Z <!-- x -->", "2026-12-08", "2026-12-08T11:00:00+01:00", "2026-13-40T11:00:00Z", "yesterday", 12]) {
-    const e = decisionEntry({ option: "a", answeredAt, by: "u_1" }, Q);
+    const e = decisionEntry({ option: "a", answeredAt }, Q);
     assert.equal(e.line, undefined, String(answeredAt));
     assert.match(e.why, /answeredAt/);
   }
@@ -112,61 +133,53 @@ const builds = [
   { repo: "acme/app", number: 7, host: "cloud", session: "s7", pr: null, state: "stuck" },
   { repo: "acme/app", number: 8, host: "mac", record: { id: "r8", log: "l8" }, pr: 12, state: "stuck" },
 ];
-const doc = { option: "a", answeredAt: AT, by: "u_1" };
+const doc = { option: "a", answeredAt: AT };
+const found = (number, d = doc, at = AT) => ({ repo: "acme/app", number, id: 900 + number, at, doc: d });
 const plan = (answers, over = {}) => answerPlan(answers, { repos, builds, questionOf: () => Q, free: 1, ...over });
 
-test("answerPlan: an answer to a spec stuck on a decision is applied, with its resume's host and PR", () => {
-  assert.deepEqual(plan([{ id: "acme~APP~4", doc }]), {
-    apply: [{ id: "acme~APP~4", repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9, line: "- Should old rows be dropped or migrated?: Migrate them: keeps every row", by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" }],
+test("answerPlan: an answer to a spec stuck on a decision is applied, with its resume's host and PR and the answer comment's id", () => {
+  assert.deepEqual(plan([found(4)]), {
+    apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9, comment: 904, line: "- Should old rows be dropped or migrated?: Migrate them: keeps every row" }],
     left: [],
   });
 });
 
-test("answerPlan: a bad key, an unknown repo, a spec not stuck on a decision, a bad answer or no free slot → left in place, with why", () => {
-  const out = plan([
-    { id: "junk", doc }, { id: "other~app~4", doc }, { id: "acme~app~5", doc }, { id: "acme~app~9", doc },
-    { id: "acme~app~4", doc: { option: "z", answeredAt: AT } },
-  ]);
+test("answerPlan: a spec not stuck on a decision, a bad answer or no free slot → left, with why", () => {
+  const out = plan([found(5), found(9), found(4, { option: "z", answeredAt: AT })]);
   assert.deepEqual(out.apply, []);
-  assert.deepEqual(out.left.map((l) => l.id), ["junk", "other~app~4", "acme~app~5", "acme~app~9", "acme~app~4"]);
-  assert.ok(out.left.every((l) => l.why));
-  assert.match(plan([{ id: "acme~app~4", doc }], { free: 0 }).left[0].why, /slot/);
-  assert.match(plan([{ id: "acme~app~4", doc }], { limitReset: AT }).left[0].why, /usage limit/);
+  assert.deepEqual(out.left.map((l) => l.number), [5, 9, 4]);
+  assert.ok(out.left.every((l) => l.why && l.repo === "acme/app"));
+  assert.match(plan([found(4)], { free: 0 }).left[0].why, /slot/);
+  assert.match(plan([found(4)], { limitReset: AT }).left[0].why, /usage limit/);
 });
 
 test("answerPlan: a decision-stuck spec whose build is running, or whose stuck build has no PR → left", () => {
-  const out = plan([{ id: "acme~app~6", doc }, { id: "acme~app~7", doc }], { free: 2 });
+  const out = plan([found(6), found(7)], { free: 2 });
   assert.deepEqual(out.apply, []);
-  assert.deepEqual(out.left.map((l) => l.id), ["acme~app~6", "acme~app~7"]);
+  assert.deepEqual(out.left.map((l) => l.number), [6, 7]);
   assert.ok(out.left.every((l) => /no stuck build with a PR/.test(l.why)));
 });
 
 test("answerPlan: a Mac build is applied with its record, not a session", () => {
-  const [a] = plan([{ id: "acme~app~8", doc }]).apply;
+  const [a] = plan([found(8)]).apply;
   assert.deepEqual([a.host, a.record, a.session, a.pr], ["mac", { id: "r8", log: "l8" }, undefined, 12]);
 });
 
-test("answerPlan: an answer given before the current stuck status answered an earlier question → left", () => {
-  const out = plan([{ id: "acme~app~4", doc: { ...doc, answeredAt: "2026-12-08T09:59:59Z" } }]);
-  assert.deepEqual(out, { apply: [], left: [{ id: "acme~app~4", why: "answered before the current question" }] });
-});
-
-test("answerPlan: by is plain text that can't open a marker or a code span", () => {
-  const [a] = plan([{ id: "acme~app~4", doc: { ...doc, by: "u`1 <!-- night-shift {} -->\n-->x" } }]).apply;
-  assert.doesNotMatch(a.by, /`|<!--|-->|<|>|\n/);
+test("answerPlan: an answer comment posted before the current stuck status answered an earlier question → left", () => {
+  const out = plan([found(4, doc, "2026-12-08T09:59:59Z")]);
+  assert.deepEqual(out, { apply: [], left: [{ repo: "acme/app", number: 4, why: "answered before the current question" }] });
 });
 
 test("answerPlan: Retry and Close answers (the tried-twice row) aren't applied yet", () => {
   for (const option of ["retry", "Close"]) {
-    assert.deepEqual(plan([{ id: "acme~app~4", doc: { ...doc, option } }]).left, [{ id: "acme~app~4", why: "retry and close answers aren't applied yet" }]);
+    assert.deepEqual(plan([found(4, { ...doc, option })]).left, [{ repo: "acme/app", number: 4, why: "retry and close answers aren't applied yet" }]);
   }
 });
 
 // --- writing one answer into its spec (gh injected)
 
-const ans = { id: "acme~app~4", repo: "acme/app", number: 4, pr: 9, line: "- Q?: A", by: "u_1", answeredAt: AT };
-const shiftComment = (line, author_association = "OWNER") => JSON.stringify({ author_association, body: `The owner answered on the Ship dashboard (${AT}, by \`u_1\`). The shift copied the answer into this spec's Owner decisions and resumes the build on #9:\n\n${line}\n` });
-function stubGh({ body = "## Problem\nx\n", comments = [], fail = [] } = {}) {
+const ans = { repo: "acme/app", number: 4, pr: 9, comment: 904, line: "- Q?: A" };
+function stubGh({ body = "## Problem\nx\n", fail = [] } = {}) {
   const calls = [];
   const gh = (args, input) => {
     const path = args.find((x) => x.startsWith("repos/"));
@@ -174,86 +187,85 @@ function stubGh({ body = "## Problem\nx\n", comments = [], fail = [] } = {}) {
     calls.push({ method, path, input });
     if (fail.includes(`${method} ${path}`)) return { status: 1, stdout: "" };
     if (method !== "GET") return { status: 0, stdout: "1\n" };
-    return { status: 0, stdout: path.endsWith("/comments") ? comments.map((c) => `${c}\n`).join("") : `${body}\n` };
+    return { status: 0, stdout: `${body}\n` };
   };
   return { gh, calls };
 }
 const writesOf = (calls) => calls.filter((c) => c.method !== "GET");
+const apply = (a, gh, comments = []) => applyToSpec(a, { gh, comments, login: "owner" });
 
-test("applyToSpec: comments first, then edits the body", () => {
+test("applyToSpec: edits the body, then posts the copied reply naming the answer comment; deletes nothing", () => {
   const { gh, calls } = stubGh();
-  assert.equal(applyToSpec(ans, gh), null);
-  assert.deepEqual(writesOf(calls).map((c) => [c.method, c.path]), [["POST", "repos/acme/app/issues/4/comments"], ["PATCH", "repos/acme/app/issues/4"]]);
+  assert.equal(apply(ans, gh), null);
+  assert.deepEqual(writesOf(calls).map((c) => [c.method, c.path]), [["PATCH", "repos/acme/app/issues/4"], ["POST", "repos/acme/app/issues/4/comments"]]);
+  assert.equal(JSON.parse(calls.find((c) => c.method === "PATCH").input).body, "## Problem\nx\n\n## Owner decisions\n\n- Q?: A\n");
+  assert.equal(copiedOf(JSON.parse(calls.find((c) => c.method === "POST").input).body), 904);
+  assert.ok(!calls.some((c) => c.method === "DELETE" || (c.path ?? "").includes("comments/")), "the owner's comment is never touched");
 });
 
-test("applyToSpec: each failed call is its why, and a failed comment edits nothing", () => {
-  assert.equal(applyToSpec(ans, stubGh({ fail: ["GET repos/acme/app/issues/4"] }).gh), "couldn't read the spec");
-  assert.equal(applyToSpec(ans, stubGh({ fail: ["GET repos/acme/app/issues/4/comments"] }).gh), "couldn't read the spec's comments");
-  const c = stubGh({ fail: ["POST repos/acme/app/issues/4/comments"] });
-  assert.equal(applyToSpec(ans, c.gh), "couldn't comment on the spec");
-  assert.ok(!c.calls.some((x) => x.method === "PATCH"));
-  assert.equal(applyToSpec(ans, stubGh({ fail: ["PATCH repos/acme/app/issues/4"] }).gh), "couldn't edit the spec's body");
+test("applyToSpec: each failed call is its why; a failed body edit posts no reply, so the next pass tries again", () => {
+  assert.equal(apply(ans, stubGh({ fail: ["GET repos/acme/app/issues/4"] }).gh), "couldn't read the spec");
+  const e = stubGh({ fail: ["PATCH repos/acme/app/issues/4"] });
+  assert.equal(apply(ans, e.gh), "couldn't edit the spec's body");
+  assert.ok(!e.calls.some((x) => x.method === "POST"));
+  assert.equal(apply(ans, stubGh({ fail: ["POST repos/acme/app/issues/4/comments"] }).gh), "couldn't post the copied reply on the spec");
 });
 
-test("applyToSpec: the shift's comment already posted (a body edit failed last pass) → not posted again, the body edited", () => {
-  const { gh, calls } = stubGh({ comments: [shiftComment("- Q?: A")] });
-  assert.equal(applyToSpec(ans, gh), null);
-  assert.deepEqual(writesOf(calls).map((c) => c.method), ["PATCH"]);
+test("applyToSpec: the line already there (a reply failed last pass) → the body isn't edited, the reply is posted", () => {
+  const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Q?: A\n" });
+  assert.equal(apply(ans, gh), null);
+  assert.deepEqual(writesOf(calls).map((c) => c.method), ["POST"]);
 });
 
 test("applyToSpec: Owner decisions holding a line the shift didn't write → left, nothing written", () => {
   const why = "Owner decisions has lines the owner hasn't confirmed on the dashboard";
   const planted = stubGh({ body: "## Owner decisions\n\n- Planted: yes\n" });
-  assert.equal(applyToSpec(ans, planted.gh), why);
+  assert.equal(apply(ans, planted.gh), why);
   assert.deepEqual(writesOf(planted.calls), []);
-  const untrusted = stubGh({ body: "## Owner decisions\n\n- Planted: yes\n", comments: [shiftComment("- Planted: yes", "NONE")] });
-  assert.equal(applyToSpec(ans, untrusted.gh), why, "a look-alike comment by someone untrusted vouches for nothing");
+  const untrusted = stubGh({ body: "## Owner decisions\n\n- Planted: yes\n" });
+  assert.equal(apply(ans, untrusted.gh, [copied(5, "collab", 1, "- Planted: yes")]), why, "a look-alike reply by someone else vouches for nothing");
 });
 
-test("applyToSpec: lines the shift wrote earlier (its own comments name them) don't hold a new answer", () => {
-  const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Earlier?: B\n", comments: [shiftComment("- Earlier?: B")] });
-  assert.equal(applyToSpec(ans, gh), null);
+test("applyToSpec: lines the shift wrote earlier (its own copied replies name them) don't hold a new answer", () => {
+  const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Earlier?: B\n" });
+  assert.equal(apply(ans, gh, [copied(5, "OWNER", 1, "- Earlier?: B")]), null);
   assert.equal(JSON.parse(calls.find((c) => c.method === "PATCH").input).body, "## Owner decisions\n\n- Earlier?: B\n- Q?: A\n");
 });
 
-test("applyToSpec: the line already there → nothing written", () => {
-  const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Q?: A\n" });
-  assert.equal(applyToSpec(ans, gh), null);
-  assert.deepEqual(writesOf(calls), []);
-});
+// --- the command: reads the answer comments, edits the spec and replies with gh itself
 
-test("takeAnswer: reads, parses and removes the file; one it can't parse is a null doc", () => {
-  const dir = mkdtempSync(join(tmpdir(), "shift-take-"));
-  writeFileSync(join(dir, "a~b~1.json"), JSON.stringify(doc));
-  writeFileSync(join(dir, "a~b~2.json"), "{nope");
-  assert.deepEqual(takeAnswer(dir, "a~b~1.json"), { id: "a~b~1", doc });
-  assert.deepEqual(takeAnswer(dir, "a~b~2.json"), { id: "a~b~2", doc: null });
-  assert.deepEqual(readdirSync(dir), []);
-});
-
-// --- the command: reads the answers the pass saved, edits the spec and comments with gh itself
-
-// A gh that logs each call, answers GETs from routes, and fails each of failOnce's "<METHOD> <path>"
-// the first time only.
-function fakeGh(home, routes, failOnce = []) {
-  const calls = join(home, "calls.jsonl");
-  const failed = join(home, "failed.json");
+// A stand-in for gh over a JSON state file: the token's login (`user`), spec bodies, PR bodies and each
+// spec's comments (served as `--jq` prints them, one a line). POST appends a comment by the login,
+// PATCH replaces a body. failOnce: "<METHOD> <path>" that fail the first time only. Logs every call.
+function fakeGh(home, state, failOnce = []) {
+  const file = join(home, "state.json");
+  writeFileSync(file, JSON.stringify({ comments: {}, bodies: {}, prs: {}, ...state, failed: [], calls: [] }));
   const gh = join(home, "fake-gh");
   writeFileSync(gh, `#!/usr/bin/env node
 const fs = require("fs");
+const s = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, "utf8"));
 const a = process.argv.slice(2);
-const path = a.find((x) => x.startsWith("repos/"));
+const path = a.find((x) => x.startsWith("repos/") || x === "user");
 const input = a.includes("--input") ? fs.readFileSync(0, "utf8") : null;
 const method = a.includes("PATCH") ? "PATCH" : input ? "POST" : "GET";
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ method, path, input }) + "\\n");
-let done = [];
-try { done = JSON.parse(fs.readFileSync(${JSON.stringify(failed)}, "utf8")); } catch {}
+s.calls.push({ method, path, input });
+const save = () => fs.writeFileSync(${JSON.stringify(file)}, JSON.stringify(s));
 const key = method + " " + path;
-if (${JSON.stringify(failOnce)}.includes(key) && !done.includes(key)) { fs.writeFileSync(${JSON.stringify(failed)}, JSON.stringify([...done, key])); process.exit(1); }
-process.stdout.write(input ? "1\\n" : ${JSON.stringify(routes)}[path] ?? "");
+if (${JSON.stringify(failOnce)}.includes(key) && !s.failed.includes(key)) { s.failed.push(key); save(); process.exit(1); }
+let out = "";
+if (path === "user") out = s.login + "\\n";
+else if (path.endsWith("/comments") && method === "POST") { const id = 7000 + s.calls.length; (s.comments[path] ??= []).push({ id, login: s.login, created_at: "2026-12-08T12:00:00Z", body: JSON.parse(input).body }); out = id + "\\n"; }
+else if (path.endsWith("/comments")) out = (s.comments[path] ?? []).map((c) => JSON.stringify(c) + "\\n").join("");
+else if (method === "PATCH") { s.bodies[path] = JSON.parse(input).body; out = "1\\n"; }
+else if (path.includes("/pulls/")) { if (!(path in s.prs)) process.exit(1); out = s.prs[path]; }
+else if (path in s.bodies) out = s.bodies[path] + "\\n";
+else process.exit(1);
+save();
+process.stdout.write(out);
 `);
   chmodSync(gh, 0o755);
-  return { gh, writes: () => readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.input) };
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  return { gh, read, writes: () => read().calls.filter((c) => c.input) };
 }
 
 const PR_BODY = "## Stuck\n**Question:** Should old rows be dropped or migrated?\n**Options:**\n- **A** Migrate them: keeps every row\n- **B** Drop them: faster\n";
@@ -262,51 +274,63 @@ const passInput = JSON.stringify({ repos: [{ repo: "acme/app", issues: [], prs: 
   night({ status: "dispatched", shift: "shift", host: "cloud", session: "s1" }, "2026-12-08T09:00:00Z"),
   night({ status: "stuck", pr: 9, reason: "crucial (data): drop the column?" }, STUCK_AT),
 ] }] }] });
-const runAnswers = (home, gh, ...extra) => spawnSync("node", [shiftScript, "answers", "--dir", join(home, "db"), ...extra], { input: passInput, encoding: "utf8", env: { ...process.env, SHIP_HOME: home, SHIP_GH: gh } });
-const save = (home, id, d) => { mkdirSync(join(home, "db", "answers"), { recursive: true }); writeFileSync(join(home, "db", "answers", `${id}.json`), JSON.stringify(d)); };
+const runAnswers = (home, gh, ...extra) => spawnSync("node", [shiftScript, "answers", ...extra], { input: passInput, encoding: "utf8", env: { ...process.env, SHIP_HOME: home, SHIP_GH: gh } });
+const COMMENTS = "repos/acme/app/issues/4/comments";
+const state = (comments) => ({ login: "owner", comments: { [COMMENTS]: comments }, bodies: { "repos/acme/app/issues/4": "## Problem\nx\n\n<!-- Below this line -->" }, prs: { "repos/acme/app/pulls/9": PR_BODY } });
 
-test("cli: answers applies a saved answer through gh, and leaves one it can't use in place", () => {
+test("cli: an owner's answer comment is applied once; a second pass skips it", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
-  save(home, "acme~app~4", doc);
-  save(home, "junk", doc);
-  const { gh, writes } = fakeGh(home, { "repos/acme/app/pulls/9": PR_BODY, "repos/acme/app/issues/4": "## Problem\nx\n\n<!-- Below this line -->\n" });
+  const { gh, writes, read } = fakeGh(home, state([answer(801, "Owner", doc)]));
   const r = runAnswers(home, gh);
   assert.equal(r.status, 0, r.stderr);
-  const out = JSON.parse(r.stdout);
-  assert.deepEqual(out.apply, [{ id: "acme~app~4", repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9 }], "no line, by or answeredAt reaches the pass");
-  assert.deepEqual(out.left, [{ id: "junk", why: "its key isn't <owner>~<repo>~<spec>" }]);
-  assert.deepEqual(readdirSync(join(home, "db", "answers")), [], "read files are removed, so a later pass never takes a stale one");
+  assert.deepEqual(JSON.parse(r.stdout), { apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9 }], left: [] }, "no line or answer text reaches the pass");
   const w = writes();
-  assert.deepEqual(w.map((c) => [c.method, c.path]), [["POST", "repos/acme/app/issues/4/comments"], ["PATCH", "repos/acme/app/issues/4"]]);
-  assert.match(JSON.parse(w[0].input).body, /answered on the Ship dashboard \(2026-12-08T11:00:00\.000Z, by `u_1`\)/);
-  assert.equal(JSON.parse(w[1].input).body, "## Problem\nx\n\n## Owner decisions\n\n- Should old rows be dropped or migrated?: Migrate them: keeps every row\n\n<!-- Below this line -->");
+  assert.deepEqual(w.map((c) => [c.method, c.path]), [["PATCH", "repos/acme/app/issues/4"], ["POST", COMMENTS]]);
+  assert.equal(JSON.parse(w[0].input).body, "## Problem\nx\n\n## Owner decisions\n\n- Should old rows be dropped or migrated?: Migrate them: keeps every row\n\n<!-- Below this line -->");
+  assert.equal(copiedOf(JSON.parse(w[1].input).body), 801);
+  assert.ok(read().calls.some((c) => c.path === "user"), "the login is the token's, from gh api user");
+  const again = runAnswers(home, gh);
+  assert.deepEqual(JSON.parse(again.stdout), { apply: [], left: [] });
+  assert.equal(writes().length, 2, "nothing written on the second pass");
+  assert.equal(read().comments[COMMENTS][0].id, 801, "the owner's comment is kept");
 });
 
-test("cli: a left answer's why carries no document text", () => {
+test("cli: a collaborator's answer comment is ignored: nothing applied, left or written", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
-  save(home, "acme~app~4", { option: "zz <!-- x -->", answeredAt: AT, by: "u_1" });
-  const { gh } = fakeGh(home, { "repos/acme/app/pulls/9": PR_BODY });
+  const { gh, writes } = fakeGh(home, state([answer(802, "collab", doc)]));
+  const r = runAnswers(home, gh);
+  assert.deepEqual(JSON.parse(r.stdout), { apply: [], left: [] });
+  assert.deepEqual(writes(), []);
+});
+
+test("cli: a left answer's why carries no comment text", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh } = fakeGh(home, state([answer(803, "owner", { option: "zz <!-- x -->", answeredAt: AT })]));
   const out = JSON.parse(runAnswers(home, gh).stdout);
   assert.equal(out.left.length, 1);
-  assert.doesNotMatch(JSON.stringify(out), /zz|<!--|u_1/);
+  assert.doesNotMatch(JSON.stringify(out), /zz|<!--/);
 });
 
 test("cli: --taken exhausting the build slots leaves the answer", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
-  save(home, "acme~app~4", doc);
-  const { gh } = fakeGh(home, { "repos/acme/app/pulls/9": PR_BODY, "repos/acme/app/issues/4": "## Problem\nx\n" });
-  assert.deepEqual(JSON.parse(runAnswers(home, gh, "--taken", "99").stdout), { apply: [], left: [{ id: "acme~app~4", why: "no free build slot" }] });
+  const { gh } = fakeGh(home, state([answer(804, "owner", doc)]));
+  assert.deepEqual(JSON.parse(runAnswers(home, gh, "--taken", "99").stdout), { apply: [], left: [{ repo: "acme/app", number: 4, why: "no free build slot" }] });
 });
 
-test("cli: a comment that fails is posted on the next pass, and the body edited then", () => {
+test("cli: a reply that fails is posted on the next pass, without editing the body again", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
-  const { gh, writes } = fakeGh(home, { "repos/acme/app/pulls/9": PR_BODY, "repos/acme/app/issues/4": "## Problem\nx\n" }, ["POST repos/acme/app/issues/4/comments"]);
-  save(home, "acme~app~4", doc);
+  const { gh, writes } = fakeGh(home, state([answer(805, "owner", doc)]), [`POST ${COMMENTS}`]);
   let out = JSON.parse(runAnswers(home, gh).stdout);
-  assert.deepEqual(out.left, [{ id: "acme~app~4", why: "couldn't comment on the spec" }]);
-  assert.deepEqual(writes().map((c) => c.method), ["POST"], "the body isn't edited, so the next pass doesn't find the line there and skip it");
-  save(home, "acme~app~4", doc);
+  assert.deepEqual(out.left, [{ repo: "acme/app", number: 4, why: "couldn't post the copied reply on the spec" }]);
+  assert.deepEqual(writes().map((c) => c.method), ["PATCH", "POST"]);
   out = JSON.parse(runAnswers(home, gh).stdout);
-  assert.deepEqual(out.apply.map((a) => a.id), ["acme~app~4"]);
-  assert.deepEqual(writes().map((c) => c.method), ["POST", "POST", "PATCH"]);
+  assert.deepEqual(out.apply.map((a) => a.number), [4]);
+  assert.deepEqual(writes().map((c) => c.method), ["PATCH", "POST", "POST"]);
+});
+
+test("cli: the token's login unreadable → nothing applied, and says so", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes } = fakeGh(home, state([answer(806, "owner", doc)]), ["GET user"]);
+  assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout), { apply: [], left: [{ why: "couldn't read the token's login" }] });
+  assert.deepEqual(writes(), []);
 });
