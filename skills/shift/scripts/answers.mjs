@@ -4,15 +4,18 @@
 // each answer it can use into the spec body's `## Owner decisions`, in build-spec's Resume format, and
 // resumes the build; once the resume has started, it replies on the spec that it did (COPIED_MARK, naming
 // the answer comment's id). It never deletes the owner's comment: an answer with such a reply is done, and
-// one without (its resume failed) is offered again on the next pass. shift.mjs hands these command lines here.
+// one without is offered again on the next pass when its resume failed, or, when the resume started but
+// the reply failed, gets its reply then (resumedWaits). shift.mjs hands these command lines here.
 //
 //   answers [--taken <k>] < pass.json
 //     --taken: the resumes Recover started this pass, so the free build slots are those left after them.
 //     It makes its own `gh api` calls, so no issue, comment or PR text reaches the pass: the token's login
 //     (`gh api user`), then, for each spec stuck on a decision (decisionWaits), its comments. Only unedited
-//     comments by that login count (ignoring case): anyone can comment on a public repo. For each answer it
-//     can use (answerPlan), it writes its line into the spec's body, unless it is already there
-//     (applyToSpec). Prints {apply: [{repo, number, host, session|record, pr, comment}], left: [{repo,
+//     comments by that login count (ignoring case): anyone can comment on a public repo; an edited newest
+//     answer is left (EDITED). For each answer it can use (answerPlan), it writes its line into the spec's
+//     body, unless it is already there (applyToSpec). It also reads the comments of each spec resumed from a
+//     decision (resumedWaits) and posts the copied reply an answer older than the resume lacks, as
+//     answer-copied does (postCopied), else leaves it with why. Prints {apply: [{repo, number, host, session|record, pr, comment}], left: [{repo,
 //     number, why}]}: nothing of the answer, the spec or the PR but the answer comment's id, and each `why`
 //     a fixed sentence. The question and the option's text come from the shift's own parse of the PR's
 //     Stuck section (stuckQuestion), never from the comment; free text is the owner's guidance.
@@ -28,7 +31,8 @@ import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { ANSWER_MAX, TRIED_OPTIONS, parseAnswer, sameLogin, unedited } from "../../dashboard/scripts/board.mjs";
 import { isObject, isRepo, sameRepo, shiftDirs } from "./config.mjs";
 import { readLog } from "./log.mjs";
-import { decisionWaits } from "./notify.mjs";
+import { decisionWaits, isDecision } from "./notify.mjs";
+import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { gathered } from "./supervise.mjs";
 import { prBody, stuckQuestion } from "./snapshot.mjs";
 
@@ -57,20 +61,22 @@ export function copiedOf(body) {
 // edit anyone's comment while its author stays the same, and the shift never edits an answer or its reply).
 const trusted = (comments, login) => (comments ?? []).filter((c) => sameLogin(c?.login, login) && unedited(c));
 
-// A spec's comments ([{id, login, created_at, updated_at, body}], as main reads them) → the newest unedited
-// answer comment by login with no unedited copied reply by login: {id, at (its created_at), doc (the
-// marker's JSON)}, else null. An older answer than the newest is never used: the owner answered again.
+// A spec's comments ([{id, login, created_at, updated_at, body}], as main reads them) → the newest answer
+// comment by login, when it has no unedited copied reply by login: {id, at (its created_at), doc (the
+// marker's JSON)}, or {id, at, edited: true} when someone edited it (never used), else null. An older
+// answer than the newest is never used: the owner answered again.
 export function pendingAnswer(comments, login) {
-  const own = trusted(comments, login);
-  const done = new Set(own.map((c) => copiedOf(c.body)).filter((id) => id != null));
+  const done = new Set(trusted(comments, login).map((c) => copiedOf(c.body)).filter((id) => id != null));
   let best = null;
-  for (const c of own) {
+  for (const c of comments ?? []) {
+    if (!sameLogin(c?.login, login)) continue;
     const doc = parseAnswer(c.body);
     if (!doc || !Number.isInteger(c.id) || Number.isNaN(Date.parse(c.created_at))) continue;
-    if (!best || Date.parse(c.created_at) > Date.parse(best.at)) best = { id: c.id, at: c.created_at, doc };
+    if (!best || Date.parse(c.created_at) > Date.parse(best.at)) best = { id: c.id, at: c.created_at, ...(unedited(c) ? { doc } : { edited: true }) };
   }
   return best && !done.has(best.id) ? best : null;
 }
+export const EDITED = "the answer comment was edited: answer again on the dashboard";
 
 // One line of plain text: no markdown, comment marker or token-shaped text.
 const plain = (s, n = 500) => scrub(String(s ?? "").replace(/<!--|-->/g, " ").replace(/[`*#>|<[\]\\]/g, "")).trim().slice(0, n).trim();
@@ -205,6 +211,11 @@ export function markCopied(m, { gh, questionOf }) {
   if (!login) return "couldn't read the token's login";
   const comments = specComments(m.repo, m.number, gh);
   if (!comments) return "couldn't read the spec's comments";
+  return postCopied(m, { gh, questionOf, comments, login });
+}
+
+// markCopied with the spec's comments and the login already read.
+function postCopied(m, { gh, questionOf, comments, login }) {
   const own = trusted(comments, login);
   const c = own.find((x) => x.id === m.comment);
   const doc = c ? parseAnswer(c.body) : null;
@@ -232,6 +243,26 @@ function specComments(repo, number, run = gh) {
   return out;
 }
 
+// The specs whose answer's copied reply may be missing although its resume started: those whose latest
+// trusted stuck status is a decision and that have a trusted dispatched status after it (the resume's),
+// whatever their label (the resumed builder relabels its spec spec:building). → [{repo, number, resumedAt}].
+export function resumedWaits(repos) {
+  const out = [];
+  for (const r of repos ?? []) {
+    if (!isRepo(r?.repo)) continue;
+    const byNumber = new Map();
+    for (const issue of [...(r.issues ?? []), ...(r.stuck ?? [])]) if (Number.isInteger(issue?.number)) byNumber.set(issue.number, issue);
+    for (const issue of byNumber.values()) {
+      const statuses = trustedStatuses(issue);
+      const last = statuses.filter((s) => s.status === "stuck").at(-1);
+      if (!last || !isDecision(last.reason)) continue;
+      const resume = statuses.filter((s) => s.status === "dispatched" && Date.parse(s.created_at) > Date.parse(last.created_at)).at(-1);
+      if (resume) out.push({ repo: r.repo, number: issue.number, resumedAt: resume.created_at });
+    }
+  }
+  return out;
+}
+
 // ctx, from shift.mjs (this script never imports it): slots(input, lines, now) → {free, limitReset}, as Recover's.
 export function main(argv, { slots }) {
   const flag = (n) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : undefined);
@@ -243,16 +274,33 @@ export function main(argv, { slots }) {
   if (!login) return print({ apply: [], left: [{ why: "couldn't read the token's login" }] });
   const out = { apply: [], left: [] };
   const answers = [];
-  for (const w of decisionWaits(repos)) {
+  const now = new Date();
+  const lines = readLog(shiftDirs());
+  const builds = gathered(input, now, lines);
+  const waits = decisionWaits(repos);
+  const resumed = resumedWaits(repos);
+  const read = [...waits];
+  for (const w of resumed) if (!read.some((x) => sameRepo(x.repo, w.repo) && x.number === w.number)) read.push(w);
+  for (const w of read) {
     const comments = specComments(w.repo, w.number);
     if (!comments) { out.left.push({ repo: w.repo, number: w.number, why: "couldn't read the spec's comments" }); continue; }
     const p = pendingAnswer(comments, login);
-    if (p) answers.push({ repo: w.repo, number: w.number, ...p, comments });
+    if (!p) continue;
+    const resume = resumed.find((x) => sameRepo(x.repo, w.repo) && x.number === w.number);
+    if (resume && !p.edited && Date.parse(resume.resumedAt) > Date.parse(p.at)) {
+      // Its resume started after it, but its copied reply wasn't posted (answer-copied failed): post it now,
+      // while the PR's Stuck section still holds the question it answered, so its line stays vouched for.
+      const pr = builds.find((b) => sameRepo(b.repo, w.repo) && b.number === w.number)?.pr;
+      const why = Number.isInteger(pr) ? postCopied({ repo: w.repo, number: w.number, comment: p.id, pr }, { gh, questionOf, comments, login }) : "its build has no PR";
+      if (why) out.left.push({ repo: w.repo, number: w.number, why: `its build resumed, but its copied reply can't be posted: ${why}` });
+      continue;
+    }
+    if (!waits.includes(w)) continue;
+    if (p.edited) { out.left.push({ repo: w.repo, number: w.number, why: EDITED }); continue; }
+    answers.push({ repo: w.repo, number: w.number, ...p, comments });
   }
-  const now = new Date();
-  const lines = readLog(shiftDirs());
   const { free, limitReset } = slots({ repos }, lines, now);
-  const plan = answerPlan(answers, { repos, builds: gathered(input, now, lines), questionOf, free: free - (Number(flag("--taken")) || 0), limitReset });
+  const plan = answerPlan(answers, { repos, builds, questionOf, free: free - (Number(flag("--taken")) || 0), limitReset });
   out.left.push(...plan.left);
   for (const a of plan.apply) {
     const comments = answers.find((x) => x.id === a.comment)?.comments ?? [];

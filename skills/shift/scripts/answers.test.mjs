@@ -53,11 +53,14 @@ test("pendingAnswer: an answer with the login's copied reply is done; someone el
   assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT })], null), null, "no login, nothing trusted");
 });
 
-test("pendingAnswer: an edited answer comment by the login is ignored: someone with write access may have edited it", () => {
-  assert.equal(pendingAnswer([edited(answer(2, "owner", { option: "a", answeredAt: AT }))], "owner"), null);
+test("pendingAnswer: the login's newest answer comment edited → {id, at, edited}, never used, nor an older one in its place: someone with write access may have edited it", () => {
+  assert.deepEqual(pendingAnswer([edited(answer(2, "owner", { option: "a", answeredAt: AT }))], "owner"), { id: 2, at: AT, edited: true });
   const older = answer(1, "owner", { option: "b", answeredAt: AT }, "2026-12-08T10:30:00Z");
-  assert.equal(pendingAnswer([older, edited(answer(2, "owner", { option: "a", answeredAt: AT }))], "owner").id, 1, "the newest unedited one");
-  assert.equal(pendingAnswer([{ ...answer(2, "owner", { option: "a", answeredAt: AT }), updated_at: undefined }], "owner"), null, "no updated_at: not known unedited");
+  assert.deepEqual(pendingAnswer([older, edited(answer(2, "owner", { option: "a", answeredAt: AT }))], "owner"), { id: 2, at: AT, edited: true }, "the owner answered again");
+  assert.equal(pendingAnswer([edited(older), answer(2, "owner", { option: "a", answeredAt: AT })], "owner").id, 2, "an older edited one doesn't matter");
+  assert.equal(pendingAnswer([{ ...answer(2, "owner", { option: "a", answeredAt: AT }), updated_at: undefined }], "owner").edited, true, "no updated_at: not known unedited");
+  assert.equal(pendingAnswer([edited(answer(2, "collab", { option: "a", answeredAt: AT }))], "owner"), null, "someone else's, edited or not, is ignored");
+  assert.equal(pendingAnswer([edited(answer(2, "owner", { option: "a", answeredAt: AT })), copied(5, "owner", 2)], "owner"), null, "edited after its copied reply: done");
 });
 
 test("pendingAnswer: an edited copied reply by the login copies nothing", () => {
@@ -288,7 +291,8 @@ const passInput = JSON.stringify({ repos: [{ repo: "acme/app", issues: [], prs: 
   night({ status: "dispatched", shift: "shift", host: "cloud", session: "s1" }, "2026-12-08T09:00:00Z"),
   night({ status: "stuck", pr: 9, reason: "crucial (data): drop the column?" }, STUCK_AT),
 ] }] }] });
-const runAnswers = (home, gh, ...extra) => spawnSync("node", [shiftScript, "answers", ...extra], { input: passInput, encoding: "utf8", env: { ...process.env, SHIP_HOME: home, SHIP_GH: gh } });
+const runAnswers = (home, gh, ...extra) => runAnswersOn(passInput, home, gh, ...extra);
+const runAnswersOn = (input, home, gh, ...extra) => spawnSync("node", [shiftScript, "answers", ...extra], { input, encoding: "utf8", env: { ...process.env, SHIP_HOME: home, SHIP_GH: gh } });
 const COMMENTS = "repos/acme/app/issues/4/comments";
 const state = (comments) => ({ login: "owner", comments: { [COMMENTS]: comments }, bodies: { "repos/acme/app/issues/4": "## Problem\nx\n\n<!-- Below this line -->" }, prs: { "repos/acme/app/pulls/9": PR_BODY } });
 
@@ -364,10 +368,10 @@ test("cli: a collaborator's answer comment is ignored: nothing applied, left or 
   assert.deepEqual(writes(), []);
 });
 
-test("cli: an answer comment by the login that someone edited is ignored: nothing applied, left or written", () => {
+test("cli: an answer comment by the login that someone edited isn't applied: left, saying so, nothing written", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
   const { gh, writes, read } = fakeGh(home, state([edited(answer(807, "owner", doc))]));
-  assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout), { apply: [], left: [] });
+  assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout), { apply: [], left: [{ repo: "acme/app", number: 4, why: "the answer comment was edited: answer again on the dashboard" }] });
   assert.deepEqual(writes(), []);
   assert.ok(read().calls.some((c) => c.path === COMMENTS), "the comments were read");
 });
@@ -401,4 +405,72 @@ test("cli: the token's login unreadable → nothing applied, and says so", () =>
   const { gh, writes } = fakeGh(home, state([answer(806, "owner", doc)]), ["GET user"]);
   assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout), { apply: [], left: [{ why: "couldn't read the token's login" }] });
   assert.deepEqual(writes(), []);
+});
+
+// The pass after a resume answers started: the builder relabelled the spec spec:building, and the
+// dispatched comment the pass posted after the resume is newer than the answer.
+const resumed = (extra = []) => [
+  night({ status: "dispatched", shift: "shift", host: "cloud", session: "s1" }, "2026-12-08T09:00:00Z"),
+  night({ status: "stuck", pr: 9, reason: "crucial (data): drop the column?" }, STUCK_AT),
+  night({ status: "dispatched", shift: "shift", host: "cloud", session: "s2", reason: "the owner answered on the Ship dashboard" }, "2026-12-08T11:30:00Z"),
+  ...extra,
+];
+const repoInput = (spec) => JSON.stringify({ repos: [{ repo: "acme/app", prs: [{ number: 9, draft: true, head: "spec/4-x", sha: "a".repeat(40) }], issues: [], stuck: [], ...spec }] });
+const building = (comments) => repoInput({ issues: [{ number: 4, labels: [{ name: "spec:building" }], comments }] });
+const stuckAgain = (comments) => repoInput({ stuck: [{ number: 4, labels: [{ name: "spec:stuck" }], comments }] });
+const PR_BODY_2 = "## Stuck\n**Question:** Which index should the table keep?\n**Options:**\n- **A** The old one\n- **B** The new one: faster\n";
+const LINE_2 = "- Which index should the table keep?: The new one: faster";
+
+test("cli: a copied reply that failed after the resume started is posted on the next pass, so the owner's next answer isn't held as unconfirmed", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(820, "owner", doc)]), [`POST ${COMMENTS}`]);
+  assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout).apply.map((a) => a.comment), [820]);
+  assert.equal(JSON.parse(runCopied(home, gh, "--comment", "820", "--pr", "9").stdout).why, "couldn't post the copied reply on the spec");
+  // Next pass: the build is running.
+  const healed = runAnswersOn(building(resumed()), home, gh);
+  assert.equal(healed.status, 0, healed.stderr);
+  assert.deepEqual(JSON.parse(healed.stdout), { apply: [], left: [] });
+  const posts = writes().filter((c) => c.method === "POST");
+  assert.equal(posts.length, 2, "the failed post, then the reply");
+  assert.equal(posts[1].path, COMMENTS);
+  assert.equal(JSON.parse(posts[1].input).body, copiedComment(820, LINE, 9), "the line answers wrote, rebuilt as answer-copied does");
+  assert.ok(read().comments[COMMENTS].some((c) => copiedOf(c.body) === 820), "the reply is on the spec");
+  // A pass after that posts nothing more.
+  runAnswersOn(building(resumed()), home, gh);
+  assert.equal(writes().filter((c) => c.method === "POST").length, 2, "one failed post, one reply");
+  // The build stops on a new question and the owner answers it on the dashboard.
+  const s = read();
+  s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
+  s.comments[COMMENTS].push(answer(830, "owner", { option: "b", answeredAt: "2026-12-08T13:30:00Z" }, "2026-12-08T13:30:00Z"));
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  const next = JSON.parse(runAnswersOn(stuckAgain(resumed([night({ status: "stuck", pr: 9, reason: "crucial (data): which index?" }, "2026-12-08T13:00:00Z")])), home, gh).stdout);
+  assert.deepEqual(next, { apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s2", pr: 9, comment: 830 }], left: [] }, "applied, not left as unconfirmed");
+  assert.equal(read().bodies["repos/acme/app/issues/4"], `## Problem\nx\n\n## Owner decisions\n\n${LINE}\n${LINE_2}\n\n<!-- Below this line -->`);
+});
+
+test("cli: a resumed build's answer whose line can't be rebuilt any more gets no reply: left, saying why", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(821, "owner", doc)]), [`POST ${COMMENTS}`]);
+  runAnswers(home, gh);
+  runCopied(home, gh, "--comment", "821", "--pr", "9");
+  const s = read();
+  s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  const out = JSON.parse(runAnswersOn(building(resumed()), home, gh).stdout);
+  assert.deepEqual(out, { apply: [], left: [{ repo: "acme/app", number: 4, why: "its build resumed, but its copied reply can't be posted: the answer's line isn't in the spec's Owner decisions" }] });
+  assert.equal(writes().filter((c) => c.method === "POST").length, 1, "only the failed post");
+});
+
+test("cli: a building spec never resumed from a decision isn't read; a resume that didn't start posts no reply", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(822, "owner", doc)]));
+  runAnswers(home, gh);
+  // No dispatch after the answer: still stuck, offered again, no reply.
+  const again = JSON.parse(runAnswers(home, gh).stdout);
+  assert.deepEqual(again.apply.map((a) => a.comment), [822]);
+  const fresh = building([night({ status: "dispatched", shift: "shift", host: "cloud", session: "s1" }, "2026-12-08T09:00:00Z")]);
+  const before = read().calls.length;
+  assert.deepEqual(JSON.parse(runAnswersOn(fresh, home, gh).stdout), { apply: [], left: [] });
+  assert.ok(!read().calls.slice(before).some((c) => c.path === COMMENTS), "its comments aren't read");
+  assert.ok(!writes().some((c) => c.method === "POST"));
 });

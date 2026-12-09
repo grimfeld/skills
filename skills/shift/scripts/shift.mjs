@@ -4,7 +4,8 @@
 // except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
 // `gh api` and fetches PR branches into the copies' own clone with git; answers.mjs (answers,
 // answer-copied), which reads the token's login and the comments of specs stuck on a decision, edits the
-// bodies of those the owner answered on the Ship dashboard and, once their resume started, replies on them;
+// bodies of those the owner answered on the Ship dashboard and, once their resume started, replies on them
+// (answers posts a reply that failed, on the next pass);
 // and snapshot.mjs (snapshot), which reads the bodies of PRs stuck on a decision and writes the snapshot
 // comment on the home repo's Ship shift issue (creating the issue when missing). Each calls `gh api`
 // itself, so no spec or PR text reaches the pass.
