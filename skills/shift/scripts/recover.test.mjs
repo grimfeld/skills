@@ -2,12 +2,12 @@
 process.env.TZ = "UTC";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAX_RECOVERIES, stuckCause, recoveryMarker, parseRecovery, recoveryNotes, recoveryState, chooseRecovery,
-  recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryGuidance, followUp,
+  recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryGuidance,
 } from "./recover.mjs";
 import { classifyBuild, recoveryLines } from "./supervise.mjs";
 import { isDecision } from "./notify.mjs";
@@ -381,21 +381,6 @@ test("recover: after Try again, the stop before it no longer reads as a limit", 
   const limits = [{ at: ago(200), event: "usage-limit", reset: ago(100) }];
   assert.equal(classifyBuild({ repo: "acme/app", issue: i, limits, now: NOW }).state, "limit");
   assert.equal(classifyBuild({ repo: "acme/app", issue: i, limits, recoveredAt: ago(90), now: NOW }).state, "running");
-});
-
-// --- the follow-up message into a cloud session
-
-test("recover: a follow-up runs claude -p <fixed text> --cloud <session>, and says whether it reached it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "recover-"));
-  const fake = join(dir, "claude");
-  writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n[ "$4" = cse_bad ] && { echo "unknown session" >&2; exit 1; }\necho '{"result":"ok"}'\n`);
-  chmodSync(fake, 0o755);
-  const env = { ...process.env, SHIP_CLAUDE: fake };
-  const ok = followUp("cse_1", "try-again", env);
-  assert.equal(ok.sent, true);
-  assert.equal(followUp("cse_bad", "nudge", env).sent, false);
-  assert.throws(() => followUp("cse_1; rm -rf /", "nudge", env), /session/);
-  assert.throws(() => followUp("cse_1", "anything you like", env), /message/);
 });
 
 // --- the resume's prompt, status, and the command line

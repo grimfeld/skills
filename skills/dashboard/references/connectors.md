@@ -100,7 +100,7 @@ Not a connector: the page's own database, declared beside `mcp` in `SKILL.md`, w
 
 - **Document:** `shift/snapshot` (`SHIFT_DOC` in `board.mjs`), written by the shift (#292) on each pass. Its shape is the one `validSnapshot` in `board.mjs` checks (all of it, `decisions` and `tryCopies` included; extra fields are allowed).
 - **Read:** `(await claude.use("db")).doc("shift/snapshot").get()` resolves `{ exists, data() }`. A missing document and one this viewer may not read look the same (`exists: false`). A failure rejects with `{ code, message }` (`not_granted`, `unavailable`, `revoked`, ...).
-- **What the page shows** (`shiftState` in `board.mjs`): no database on this view, no document, or a failed read: "The shift hasn't reported. Is `/ship:shift install` done?", with a failed read's code in the line's title (`timeout` when the first read hasn't answered in 10 seconds; a later answer still replaces it). A document that fails `validSnapshot`: "shift: no data". The read is never retried on its own; Refresh and the 5-minute timer read again.
+- **What the page shows** (`shiftState` in `board.mjs`): no database on this view, no document, or a failed read: "The shift hasn't reported. Is `/loop /ship:shift` running?", with a failed read's code in the line's title (`timeout` when the first read hasn't answered in 10 seconds; a later answer still replaces it). A document that fails `validSnapshot`: "shift: no data". The read is never retried on its own; Refresh and the 5-minute timer read again.
 
 ### Answers
 

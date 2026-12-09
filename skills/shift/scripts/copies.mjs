@@ -55,7 +55,7 @@ import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shif
 import { builderEnv, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { manualTesting } from "../../build-spec/scripts/spec-flags.mjs";
-import { checkRepo, COPY_GIT_CONFIG, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused } from "./config.mjs";
+import { checkRepo, COPY_GIT_CONFIG, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused, shippingArgs } from "./config.mjs";
 
 const PR_NUMBER = /^[1-9]\d{0,8}$/;
 const lastLine = (text) => String(text ?? "").trim().split("\n").at(-1) ?? "";
@@ -153,21 +153,20 @@ export function gatherPr(repo, n, { gh = runGh } = {}) {
   return gatheredPr(repo, JSON.parse(r.stdout), gh, new Map());
 }
 
-// The default branch's shipping.md, for try: "" when there is none (404); any other failure throws.
+// The default branch's shipping.md, for try: "" when there is none; any failure throws. Read with
+// GraphQL (config.mjs's shippingArgs), not the contents endpoint some gh shims refuse.
 export function gatherShipping(repo, { gh = runGh } = {}) {
-  const r = gh(["api", `repos/${repo}/contents/docs/agents/shipping.md`, "-H", "Accept: application/vnd.github.raw"]);
-  if (r.status === 0) return r.stdout;
-  if (/HTTP 404/.test(r.stderr ?? "")) return "";
+  const r = gh(shippingArgs(repo));
+  if (r.status === 0) return r.stdout ? r.stdout.replace(/\n$/, "") + "\n" : "";
   throw new Error(`couldn't read ${repo}'s shipping.md: ${scrub(lastLine(r.stderr || r.error?.message))}`);
 }
 
 // --- the plan
 
-// A side clone of a repo and its worktrees, under ~/.ship/<area>: the prepared copies' ("copies")
-// and the green jobs' ("green", green.mjs), each apart from the Mac runner's clone and build
-// worktrees (shipDirs) and from each other, so nothing a PR's code writes in one reaches another's
-// git or a Mac build's.
-export const SIDE_AREAS = Object.freeze(["copies", "green"]);
+// A side clone of a repo and its worktrees, under ~/.ship/<area>: the prepared copies' ("copies"),
+// apart from the Mac runner's clone and build worktrees (shipDirs), so nothing a PR's code writes
+// there reaches a Mac build's git.
+export const SIDE_AREAS = Object.freeze(["copies"]);
 export function sideDirs(repo, area, env = process.env) {
   if (!SIDE_AREAS.includes(area)) throw new Error(`not a side clone's area: ${area}`);
   const { home } = shipDirs(repo, env);
@@ -375,7 +374,7 @@ export function writeCopy(copy, env = process.env) {
   renameSync(tmp, file);
 }
 
-// --- git on a side clone (a copy's, a green job's): from the clone, never inside a worktree
+// --- git on a side clone (a prepared copy's): from the clone, never inside a worktree
 
 // A worktree holds the PR's code, which its build steps or checks can rewrite, .git file included:
 // git that runs there, or with hooks or fsmonitor on, would run what the branch planted. So every
@@ -443,11 +442,20 @@ export function cloneTampered(clone, remote, git) {
 // allow only the remote's own protocol: https, or file for an absolute local path (--remote).
 // Any other remote throws. → {env, pre}.
 const SHIP_HELPER = '!f() { cat >/dev/null; test "$1" = get || return 0; t="${GH_TOKEN:-$GITHUB_TOKEN}"; test -n "$t" || return 0; echo username=x-access-token; echo "password=$t"; }; f';
+// The owner's gh login's token, for the credentialed clone and fetch alone, when the environment
+// holds none: the shift runs in the owner's own session, whose gh keeps its token in its own store,
+// not in GH_TOKEN. → {GH_TOKEN} or {}.
+function ownerToken(env) {
+  if (env.GH_TOKEN || env.GITHUB_TOKEN) return {};
+  const r = spawnSync(env.SHIP_GH || "gh", ["auth", "token"], { encoding: "utf8", env, timeout: 30_000 });
+  const token = r.status === 0 ? r.stdout.trim() : "";
+  return token ? { GH_TOKEN: token } : {};
+}
 export function credentialedGit(remote, env = process.env) {
   const proto = /^https:\/\/[^\s]+$/.test(remote ?? "") ? "https" : isAbsolute(String(remote ?? "")) && !/^-/.test(remote) ? "file" : null;
   if (!proto) throw new Error(`the copies' clone source must be an https URL or an absolute local path: ${JSON.stringify(remote ?? null)}`);
   return {
-    env: { ...builderEnv(env), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    env: { ...builderEnv(env), ...ownerToken(env), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     pre: ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${SHIP_HELPER}`, "-c", "protocol.allow=never", "-c", `protocol.${proto}.allow=always`],
   };
 }

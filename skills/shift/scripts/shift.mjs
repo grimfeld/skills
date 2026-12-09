@@ -19,8 +19,12 @@
 //     Prints {added, repo, repos}.
 //
 //   dashboard --url <claude.ai artifact link> | --none
-//     Stores the Ship dashboard's link in the config (`dashboard`; install finds it by title), or
-//     clears it. Prints {dashboard}.
+//     Stores the Ship dashboard's link in the config (`dashboard`; a pass finds it by title when
+//     the config has none), or clears it. Prints {dashboard}.
+//
+//   routines <owner/repo> [--add <trig_id> | --remove <trig_id>]
+//     The repo's builder routines recorded in the config (`routines`), after adding or dropping
+//     one. Prints {repo, routines}. A pass checks and runs only these, never listing every routine.
 //
 //   snapshot < pass.json
 //     The dashboard's `shift/snapshot` document, as JSON: see snapshot.mjs, which holds its rules.
@@ -35,7 +39,7 @@
 //   list [--status <file>]
 //     One line per managed repo, as text, by listLines below; "No repos yet: …" with none.
 //     <file> is what the skill gathered per repo: {"<owner/repo>": {"reachable": true|false,
-//     "shipping": "<shipping.md text>"|null}}. A repo the token can't reach, or whose
+//     "shipping": "<shipping.md text>"|null}}. A repo your gh login can't reach, or whose
 //     shipping.md says `Shift: paused`, is flagged on its line. Without --status, no flags.
 //
 //   lock --pid <pid> / unlock --pid <pid>
@@ -47,19 +51,9 @@
 //     ~/.ship/shift/tmp (0700): the only folder a pass may write files in, and records the pass's start in ~/.ship/shift/last-pass.json ({at, pid}). unlock removes it only for the pid that holds
 //     it, and prints {released, pid}. Both exit 0; read the JSON.
 //
-//   install-files --claude <absolute path to claude>
-//     Writes the job's two files and prints {label, dir, plist, wrapper, launchdLog}:
-//     ~/.ship/shift/pass.sh (0700), the wrapper launchd runs, which reads the token from the
-//     Keychain (service ship-shift, account github) into GH_TOKEN and runs one pass,
-//     `claude -p /ship:shift --permission-mode dontAsk --allowedTools …` (passTools: this plugin's
-//     scripts by their absolute paths, so run install again after a plugin update), never --bare; and
-//     ~/Library/LaunchAgents/ship.shift.plist, from templates/launchd.plist, running the wrapper
-//     every 600 seconds and at load, with this process's PATH and HOME, its output in
-//     ~/.ship/shift/launchd.log. Loading and unloading the job (launchctl) and the Keychain are
-//     the skill's steps: this script never runs launchctl or security.
-//
-//   paths
-//     {label, dir, plist, wrapper, launchdLog}, for uninstall.
+//   shipping <owner/repo>
+//     The repo's docs/agents/shipping.md on its default branch, as text (config.mjs's readShipping:
+//     GraphQL, not the contents endpoint). Exits 1 when it has none or GitHub fails.
 //
 //   managed <owner/repo>
 //     Whether the config lists the repo, in any letter case. Prints {managed, repo}; no
@@ -85,14 +79,11 @@
 //     comment or the log) whose record, read from the Mac runner's records (readRecords), is still
 //     `held`, never launched: the pass launches it.
 //
-//   start-cloud --repo <owner/repo> --spec <n> | --bug <n>
-//     Starts one cloud build: `claude --cloud "<session check + builder prompt>" --output-format
-//     json` from ship's clone of the repo (~/.ship/clones/<owner>-<repo>, cloned if missing).
-//     Prints {started: true, session} and logs the dispatch; or {started: false, usageLimit: true,
-//     reset} and logs the stop (queue then waits for reset); or {started: false, uncertain: true,
-//     error} when claude didn't return in time, logged `uncertain` (queue holds the spec: see queue);
-//     or {started: false, error}.
-//     $SHIP_CLAUDE stands in for claude, $SHIP_CLOUD_CWD for the clone (tests).
+//   cloud-prompt --repo <owner/repo> --spec <n> [--resume] | --bug <n>
+//     The prompt one cloud build starts with (the session check, then night-shift's builder
+//     prompt for that one issue, host cloud), as text. The pass puts it into a builder routine
+//     and runs it (SKILL.md, Dispatch): `claude --cloud` needs an interactive terminal, so no
+//     script can start a cloud session.
 //
 //   comment < {"host": "cloud"|"mac", "reason", "session"|"record": {id, log}}
 //     The dispatched comment to post (Markdown): <!-- night-shift {"status":"dispatched",
@@ -107,40 +98,32 @@
 //     /ship:shift status. See supervise.mjs, which holds their rules; this script only dispatches
 //     their command lines. `lock` records when each pass started (last-pass.json) for status.
 //
-//   token [--missing] / notify < pass.json
-//     Telling the owner (spec #316): the token's check and the notifications for a failing token
+//   token / notify < pass.json
+//     Telling the owner (spec #316): the owner's gh login's check and the notifications for a failing login
 //     and a crucial decision waiting. See notify.mjs. While the last check failed, queue,
-//     green-plan and copies start nothing (their dispatch, relaunch, start, rerun, prepare and
+//     recover and copies start nothing (their dispatch, relaunch, prepare and
 //     refresh are empty, and `token` names the failure).
-//
-//   green-choice, green-plan, green-start, green-marker, green-comment, green-section
-//     Keeping ready PRs green (spec #317): see green.mjs, which holds their rules; this script only
-//     dispatches their command lines (green-plan with the usage limit read from the log, and held
-//     while the token fails).
 //
 //   log < {"event": "<name>", …}
 //     Appends the event to ~/.ship/shift/shift.log (0600), with its time, and prints it. Events
 //     the shift reads: dispatched {repo, number, host, session|record: {id, log}}, uncertain
-//     {repo, number} (start-cloud logs it) and usage-limit {message} (its reset read from the
+//     {repo, number} and usage-limit {message} (its reset read from the
 //     message: see resetFrom).
 //
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
-import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { DEFAULT_CONFIG, INTERVAL, LABEL, PRIVATE_DIR, PRIVATE_EXECUTABLE, PRIVATE_FILE, addRepo, checkRepo, isDashboardUrl, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
+import { fillBuilderPrompt, normalizeBuilds, pidAlive, readRecords } from "../../day-shift/scripts/mac-runner.mjs";
+import { DEFAULT_CONFIG, INTERVAL, PRIVATE_FILE, addRepo, checkRepo, editRoutines, isDashboardUrl, readShipping, routinesFor, isManaged, isObject, isRepo, labelNames, parseConfig, privateDirs, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig } from "./config.mjs";
 import { STARTS, readNotified, refuseWhileFailing } from "./notify.mjs";
 import { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom } from "./log.mjs";
 
 // The config and repo helpers live in config.mjs, which copies.mjs shares; they are part of this
 // script's interface too.
-export { DEFAULT_CONFIG, INTERVAL, LABEL, addRepo, checkRepo, isManaged, isRepo, parseConfig, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig };
+export { DEFAULT_CONFIG, INTERVAL, addRepo, checkRepo, isManaged, isRepo, parseConfig, readConfig, removeRepo, sameRepo, shiftDirs, shiftPaused, writeConfig };
 // shift.log's helpers live in log.mjs, which supervise.mjs and recover.mjs share.
 export { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset, logEvent, loggedStarts, readLog, resetFrom };
 
@@ -153,7 +136,7 @@ export function listLines(config, status = {}) {
   const of = (repo) => Object.entries(status ?? {}).find(([k]) => sameRepo(k, repo))?.[1];
   return config.repos.map((repo) => {
     const s = of(repo);
-    if (s?.reachable === false) return `${repo}: the shift's token can't reach it`;
+    if (s?.reachable === false) return `${repo}: your gh login can't reach it`;
     if (s && shiftPaused(s.shipping)) return `${repo}: paused (its shipping.md says \`Shift: paused\`)`;
     return repo;
   }).join("\n") + "\n";
@@ -365,7 +348,6 @@ export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new
 
 const BUILDER_TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
 const SESSION_CHECK_TEMPLATE = join(HERE, "..", "templates", "session-check.md");
-export const START_TIMEOUT_MS = 5 * 60_000;
 
 const buildOf = ({ kind, number, resume = false }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number], resume: Boolean(resume) }])[0];
 
@@ -378,163 +360,6 @@ export function cloudPrompt({ repo, kind = "spec", number, resume = false }, { b
   if (resume && kind !== "spec") throw new Error("only a spec resumes");
   const build = buildOf({ kind, number, resume });
   return check.replaceAll("{{ISSUES}}", `#${Number(number)}`) + fillBuilderPrompt(builder, { repo, build, host: "cloud" });
-}
-
-// The session id in `claude --cloud … --output-format json`'s output: its last JSON object that
-// names one (session_id or session.id), or null. An object with is_error true is a failed start,
-// whatever id it names: null, and startCloud reads its text for a usage limit or an error.
-export function startedSession(stdout) {
-  for (const line of String(stdout ?? "").trim().split("\n").reverse()) {
-    let j;
-    try { j = JSON.parse(line); } catch { continue; }
-    if (!isObject(j)) continue;
-    if (j.is_error === true) return null;
-    const id = j.session_id ?? j.session?.id;
-    if (typeof id === "string" && id) return id;
-  }
-  return null;
-}
-
-// The repo context `claude --cloud` starts from: ship's own clone (the Mac runner's,
-// ~/.ship/clones/<owner>-<repo>), cloned when missing. $SHIP_CLOUD_CWD stands in for it in tests.
-function cloudCwd(repo, env) {
-  if (env.SHIP_CLOUD_CWD) return env.SHIP_CLOUD_CWD;
-  const { clone } = shipDirs(repo, env);
-  if (!existsSync(join(clone, ".git"))) {
-    mkdirSync(dirname(clone), { recursive: true, mode: PRIVATE_DIR });
-    const r = spawnSync("git", ["clone", "--quiet", `https://github.com/${repo}.git`, clone], { encoding: "utf8" });
-    if (r.status !== 0) throw new Error(`git clone ${repo} failed: ${scrub((r.stderr || r.error?.message || "").trim().split("\n").at(-1))}`);
-  }
-  return clone;
-}
-
-// Starts one cloud build: `claude --cloud <cloudPrompt> --output-format json` from the repo's
-// clone ($SHIP_CLAUDE stands in for claude, $SHIP_START_TIMEOUT_MS for START_TIMEOUT_MS in tests).
-// → {started: true, session}, the dispatch logged; {started: false, usageLimit: true, reset}, the
-// stop logged (queue then dispatches nothing before reset); {started: false, uncertain: true,
-// error}: claude didn't return in time, so the build may have started: logged `uncertain`, which
-// holds the spec for one pass; or {started: false, error}, scrubbed, nothing logged.
-export function startCloud(repo, item, env = process.env, now = () => new Date()) {
-  const prompt = cloudPrompt({ repo, ...item });
-  const timeout = Number(env.SHIP_START_TIMEOUT_MS) > 0 ? Number(env.SHIP_START_TIMEOUT_MS) : START_TIMEOUT_MS;
-  const r = spawnSync(env.SHIP_CLAUDE || "claude", ["--cloud", prompt, "--output-format", "json"],
-    { cwd: cloudCwd(repo, env), encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024 });
-  const dirs = shiftDirs(env);
-  const number = Number(item.number);
-  const session = r.status === 0 ? startedSession(r.stdout) : null;
-  if (session) {
-    appendLog(dirs, { event: "dispatched", repo, number, host: "cloud", session }, now());
-    return { started: true, session };
-  }
-  const text = `${r.stderr ?? ""}\n${r.stdout ?? ""}`;
-  if (isUsageLimit(text)) {
-    const line = text.split("\n").find((l) => isUsageLimit(l)) ?? text;
-    const e = appendLog(dirs, { event: "usage-limit", message: line }, now());
-    return { started: false, usageLimit: true, reset: e.reset };
-  }
-  if (r.error?.code === "ETIMEDOUT") {
-    appendLog(dirs, { event: "uncertain", repo, number }, now());
-    return { started: false, uncertain: true, error: `claude --cloud didn't return in ${Math.round(timeout / 1000)} seconds` };
-  }
-  return { started: false, error: scrub(startFailure(r, text)) };
-}
-
-// Why a start that isn't a usage limit or a timeout failed, in one line.
-function startFailure(r, text) {
-  if (r.error) return r.error.message;
-  const last = text.trim().split("\n").filter(Boolean).at(-1);
-  if (r.status === 0) return last ? `no session in claude's output: ${last}` : "no session id in claude's output";
-  return last ?? `claude exited ${r.status}`;
-}
-
-// --- the pass's command line
-
-// The plugin's root, three folders up from this script: install renders the pass's tools from it.
-export const PLUGIN_ROOT = resolve(HERE, "..", "..", "..");
-// The scripts a pass runs, under the plugin's root.
-const PASS_SCRIPTS = Object.freeze(["skills/shift/scripts/shift.mjs", "skills/day-shift/scripts/mac-runner.mjs", "skills/day-shift/scripts/day-shift.mjs"]);
-// A path an --allowedTools rule can hold, matched as a prefix of the command the pass writes:
-// absolute, with no space, comma, parenthesis or quote.
-const RULE_PATH = /^\/[^\s,()'"`\\]*$/;
-
-// What a pass may run without asking: dontAsk denies everything else. node runs only the plugin's
-// three scripts the pass uses (shift.mjs, mac-runner.mjs, day-shift.mjs), by their absolute paths
-// at `root`, so a plugin update (a new install path) needs `/ship:shift install` again; gh api;
-// Read; file edits only in the shift's tmp folder; and the Artifact database tool, for the snapshot
-// a pass writes to the Ship dashboard (SKILL.md, "Snapshot"). `claude --cloud` is spawned by
-// `shift.mjs start-cloud` with a fixed argument list, so the pass itself is never allowed claude,
-// and it never reads the Keychain: the wrapper does, before claude starts.
-export function passTools({ root = PLUGIN_ROOT, tmp = shiftDirs().tmp } = {}) {
-  for (const [what, path] of [["plugin root", root], ["tmp folder", tmp]]) {
-    if (typeof path !== "string" || !RULE_PATH.test(path)) {
-      throw new Error(`the ${what} must be an absolute path with no space, comma, parenthesis or quote for the pass's tool rules: ${JSON.stringify(path)}`);
-    }
-  }
-  return [
-    ...PASS_SCRIPTS.map((script) => `Bash(node ${join(root, script)}:*)`),
-    "Bash(gh api:*)", "Read", `Edit(/${join(tmp, "**")})`, "ArtifactData",
-  ];
-}
-
-// claude's arguments for one headless pass. Never --bare: it skips hooks and the Keychain login.
-export function passArgv(extra = [], tools = passTools()) {
-  if (extra.some((a) => /^--bare(=|$)/.test(a))) throw new Error("a pass never runs with --bare");
-  return ["-p", "/ship:shift", "--permission-mode", "dontAsk", "--allowedTools", tools.join(","), ...extra];
-}
-
-// --- the launchd job
-
-export const PLIST_TEMPLATE = join(HERE, "..", "templates", "launchd.plist");
-
-const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-
-// The job's plist from the template's text: launchd runs programArgs every `interval` seconds
-// (and once when loaded), from workingDirectory, with only `env`, both outputs to `log`.
-export function renderPlist({ label = LABEL, programArgs, workingDirectory, log, env = {}, interval = INTERVAL }, template = readFileSync(PLIST_TEMPLATE, "utf8")) {
-  if (typeof label !== "string" || !/^[A-Za-z0-9.-]+$/.test(label)) throw new Error(`not a launchd label: ${JSON.stringify(label)}`);
-  if (!Array.isArray(programArgs) || !programArgs.length) throw new Error("programArgs: the command to run");
-  for (const [what, path] of [["programArgs[0]", programArgs[0]], ["workingDirectory", workingDirectory], ["log", log]]) {
-    if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`${what} must be an absolute path: ${JSON.stringify(path)}`);
-  }
-  if (!Number.isInteger(interval) || interval < 60) throw new Error(`interval must be whole seconds ≥ 60: ${interval}`);
-  const values = {
-    __LABEL__: xml(label),
-    __PROGRAM_ARGS__: programArgs.map((a) => `    <string>${xml(a)}</string>`).join("\n"),
-    __WORKING_DIRECTORY__: xml(workingDirectory),
-    __INTERVAL__: String(interval),
-    __LOG__: xml(log),
-    __ENV__: Object.entries(env).map(([k, v]) => `    <key>${xml(k)}</key>\n    <string>${xml(v)}</string>`).join("\n"),
-  };
-  return template.replace(/__[A-Z_]+__/g, (m) => {
-    if (!(m in values)) throw new Error(`launchd.plist: unknown placeholder ${m}`);
-    return values[m];
-  });
-}
-
-// --- the wrapper the job runs
-
-const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-
-// The script launchd runs: the token goes from the Keychain into GH_TOKEN and nowhere else,
-// then claude runs one pass from the shift's directory. No token: it says so, records it and
-// notifies the owner once (`shift.mjs token --missing`, with node's absolute path), and starts nothing.
-export function renderWrapper({ claude, dir, tools = passTools(), node = process.execPath, script = join(HERE, "shift.mjs") }) {
-  for (const [what, path] of [["claude", claude], ["dir", dir], ["node", node], ["script", script]]) {
-    if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`${what} must be an absolute path: ${JSON.stringify(path)}`);
-  }
-  return [
-    "#!/bin/sh",
-    "# Written by /ship:shift install: launchd runs this about every 10 minutes. Holds no secret.",
-    'GH_TOKEN="$(/usr/bin/security find-generic-password -s ship-shift -a github -w)" || {',
-    '  echo "shift: no shift token in the Keychain (service ship-shift, account github): run /ship:shift install" >&2',
-    `  ${shq(node)} ${shq(script)} token --missing >/dev/null 2>&1`,
-    "  exit 1",
-    "}",
-    "export GH_TOKEN",
-    `cd ${shq(dir)} || exit 1`,
-    `exec ${[claude, ...passArgv([], tools)].map(shq).join(" ")}`,
-    "",
-  ].join("\n");
 }
 
 // --- the pass lock: pass.lock holds the running pass's pid, created whole (hard link) or not at all
@@ -619,34 +444,6 @@ export function releaseLock(dirs, pid) {
   return { released: true, pid };
 }
 
-// The job for these dirs: /bin/sh runs the wrapper, with the installing session's PATH (so
-// launchd finds claude's helpers, gh and node) and HOME.
-export function jobFor(dirs, env = process.env) {
-  return {
-    label: LABEL, programArgs: ["/bin/sh", dirs.wrapper], workingDirectory: dirs.dir, log: dirs.launchdLog,
-    env: { PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", HOME: env.HOME || homedir() },
-  };
-}
-
-// Writes the wrapper (0700, in the shift's directory) and the job's plist (in LaunchAgents).
-// Loading the job is the skill's step (launchctl), not this script's.
-export function installFiles(claude, env = process.env) {
-  if (typeof claude !== "string" || !claude.startsWith("/") || !existsSync(claude)) {
-    throw new Error(`install-files takes --claude <absolute path to claude>: ${JSON.stringify(claude ?? null)}`);
-  }
-  const dirs = privateDirs(shiftDirs(env));
-  const wrapperTmp = `${dirs.wrapper}.${process.pid}.tmp`;
-  writeFileSync(wrapperTmp, renderWrapper({ claude, dir: dirs.dir, tools: passTools({ tmp: dirs.tmp }) }), { mode: PRIVATE_EXECUTABLE });
-  renameSync(wrapperTmp, dirs.wrapper);
-  mkdirSync(dirname(dirs.plist), { recursive: true });
-  const plistTmp = `${dirs.plist}.${process.pid}.tmp`;
-  writeFileSync(plistTmp, renderPlist(jobFor(dirs, env)), { mode: 0o644 });
-  renameSync(plistTmp, dirs.plist);
-  return paths(dirs);
-}
-
-const paths = (dirs) => ({ label: LABEL, dir: dirs.dir, plist: dirs.plist, wrapper: dirs.wrapper, launchdLog: dirs.launchdLog });
-
 const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
 
 function flag(rest, name) {
@@ -687,11 +484,19 @@ function route(cmd, rest) {
       return print({ added, repo, repos: config.repos });
     }
     case "dashboard": {
-      // The Ship dashboard's link, found by title at install (--none: no dashboard found).
+      // The Ship dashboard's link, found by title by a pass (--none: no dashboard found).
       const url = rest.includes("--none") ? null : flag(rest, "--url");
       if (url !== null && !isDashboardUrl(url)) throw new Error("dashboard takes --url <a claude.ai artifact link> or --none");
       writeConfig({ ...readConfig(), dashboard: url });
       return print({ dashboard: url });
+    }
+    case "routines": {
+      // The repo's builder routines, recorded so a pass checks only these (SKILL.md, Dispatch).
+      const repo = checkRepo(rest[0]);
+      const add = flag(rest, "--add");
+      const remove = flag(rest, "--remove");
+      if (add !== undefined || remove !== undefined) writeConfig(editRoutines(readConfig(), repo, { add, remove }));
+      return print({ repo, routines: routinesFor(readConfig(), repo) });
     }
     case "snapshot":
       return import("./snapshot.mjs").then((snapshot) => snapshot.main({ capFor }));
@@ -721,10 +526,6 @@ function route(cmd, rest) {
     }
     case "unlock":
       return print(releaseLock(shiftDirs(), pidFlag(cmd, rest)));
-    case "install-files":
-      return print(installFiles(flag(rest, "--claude")));
-    case "paths":
-      return print(paths(shiftDirs()));
     case "queue": {
       const now = flag(rest, "--now") ? new Date(flag(rest, "--now")) : new Date();
       if (Number.isNaN(now.getTime())) throw new Error("--now takes an ISO time");
@@ -762,32 +563,24 @@ function route(cmd, rest) {
     case "recovered":
     case "recovery-status":
     case "recovery-section":
-    case "follow-up":
     case "guidance":
       return import("./recover.mjs").then((recover) => recover.main([cmd, ...rest]));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
-    case "green-choice":
-    case "green-plan":
-    case "green-start":
-    case "green-marker":
-    case "green-comment":
-    case "green-section":
-      // green.mjs never imports this script: the usage limit, read from shift.log, is handed over,
-      // and so is the token's hold (green-plan starts and re-runs nothing while the token fails).
-      return Promise.all([import("./green.mjs"), import("./notify.mjs")]).then(([green, notify]) =>
-        green.main([cmd, ...rest], {
-          limitReset: () => limitReset(readLog(shiftDirs()), new Date()),
-          hold: (plan) => notify.holdForToken(plan, notify.readNotified()),
-        }));
-    case "start-cloud": {
+    case "cloud-prompt": {
+      // The prompt a cloud build starts with, for the builder routine the pass runs (SKILL.md, Dispatch).
       const spec = flag(rest, "--spec");
       const bug = flag(rest, "--bug");
-      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("start-cloud takes --repo <owner/repo> and --spec <n> or --bug <n>, with --resume for a spec's resume");
-      return print(startCloud(checkRepo(flag(rest, "--repo")), { kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
+      if (!spec === !bug || !/^\d+$/.test(spec ?? bug)) throw new Error("cloud-prompt takes --repo <owner/repo> and --spec <n> or --bug <n>, with --resume for a spec's resume");
+      return process.stdout.write(cloudPrompt({ repo: checkRepo(flag(rest, "--repo")), kind: spec ? "spec" : "bug", number: Number(spec ?? bug), resume: rest.includes("--resume") }));
+    }
+    case "shipping": {
+      const text = readShipping(rest[0]);
+      if (text === null) throw new Error(`${rest[0]} has no docs/agents/shipping.md on its default branch`);
+      return process.stdout.write(text);
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|lock --pid <pid>|unlock --pid <pid>|install-files --claude <path>|paths|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|start-cloud --repo <owner/repo> --spec <n> [--resume]|--bug <n>|green-choice [--shift <file>]|green-plan|green-start --repo <owner/repo> --pr <n> --branch <branch> --head <sha> --action merge|fix [--default <sha>]|green-marker|green-comment|green-section|classify|status --status <file>|token [--missing]|notify|recover|recovered|recovery-status|recovery-section|follow-up --session <id> --message try-again|nudge|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|cloud-prompt --repo <owner/repo> --spec <n> [--resume]|--bug <n>|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
   }
 }
 

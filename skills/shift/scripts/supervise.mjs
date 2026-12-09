@@ -15,12 +15,11 @@
 //
 //   status --status <file>
 //     The text of /ship:shift status, by renderStatus below. <file> holds what the skill gathered,
-//     as classify's input, with each repo's `reachable`. Reads the config, the job's plist (is it
-//     installed), the last pass's time (last-pass.json, written by `shift.mjs lock`), the token's
+//     as classify's input, with each repo's `reachable`. Reads the config, the last pass's time (last-pass.json, written by `shift.mjs lock`), the token's
 //     last check (notified.json, written by `shift.mjs token`), shift.log and the Mac runner's records.
 //
 // Errors print `shift: <message>` on stderr and exit 1.
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,7 +58,7 @@ export function buildPr(kind, number, prs) {
   return (prs ?? []).find((p) => typeof p?.head === "string" && p.head.startsWith(prefix)) ?? null;
 }
 
-// Whether a PR's head has a check still queued or running (the pass gathers `checks` as the green
+// Whether a PR's head has a check still queued or running (the pass gathers `checks` as SKILL.md's Supervise
 // step does: each check's latest run). A build waiting on it makes no output, and isn't stalled.
 export const waitingOnCi = (pr) => (pr?.checks ?? []).some((c) => !SHIP_CHECKS.has(c?.name) && c?.status !== "completed");
 
@@ -216,9 +215,9 @@ export function ownerWaits({ stuck = [], prs = [] } = {}) {
   return out;
 }
 
-// When the next pass runs: launchd runs the job every `interval` seconds, so about one interval
-// after the last pass started. overdue: more than one interval later than that (the Mac asleep,
-// or the job not loaded). → {at, overdue} or null with no pass recorded.
+// When the next pass runs: the `/loop /ship:shift` session wakes about every `interval` seconds,
+// so about one interval after the last pass started. overdue: more than one interval later than
+// that (the session stopped, or the Mac asleep). → {at, overdue} or null with no pass recorded.
 export function nextPass(lastPass, now = new Date(), interval = INTERVAL) {
   const last = Date.parse(lastPass?.at);
   if (Number.isNaN(last)) return null;
@@ -275,34 +274,30 @@ export function recoveryLines(repo, events, now = new Date()) {
 export function tokenLines(token, now = new Date()) {
   if (!FAILING.includes(token?.state)) return [];
   const at = typeof token.since === "string" && !Number.isNaN(Date.parse(token.since)) ? ` at ${clock(token.since, now)}` : "";
-  const fix = token.state === "missing"
-    ? "Run `/ship:shift install` to store one."
-    : "Make a new one (https://github.com/settings/personal-access-tokens) and store it in your own terminal: `security add-generic-password -U -s ship-shift -a github -w`.";
-  return [`The shift's token failed${at} (${token.state}${token.why ? `: ${oneLine(token.why)}` : ""}): no pass dispatches until it works. ${fix}`];
+  const fix = "Run `gh auth login` on the Mac.";
+  return [`The shift's GitHub login failed${at} (${token.state}${token.why ? `: ${oneLine(token.why)}` : ""}): no pass dispatches until it works. ${fix}`];
 }
 
-function passLine({ installed, lastPass, now, interval }) {
+function passLine({ lastPass, now, interval }) {
   const next = nextPass(lastPass, now, interval);
-  if (!installed) return next ? [`Last pass ${clock(lastPass.at, now)}; none is scheduled until it is installed.`] : [];
-  if (!next) return ["No pass has run yet: the first runs when the job loads."];
+  if (!next) return ["No pass has run yet: start the shift with `/loop /ship:shift` in a session of its own."];
   const last = `Last pass ${clock(lastPass.at, now)}`;
-  if (next.overdue) return [`${last}; a pass is overdue: is the Mac awake and the job loaded?`];
+  if (next.overdue) return [`${last}; a pass is overdue: is the \`/loop /ship:shift\` session still running, and the Mac awake?`];
   if (Date.parse(next.at) <= now.getTime()) return [`${last}; next pass due now.`];
   return [`${last}; next pass about ${clock(next.at, now)}.`];
 }
 
 // The text of /ship:shift status. repos: one per managed repo, in the config's order:
 // {repo, reachable?, read?, builds (classifyBuilds'), waits (ownerWaits')}. With no repos: the
-// line saying to add one, alone. The job not installed: that first. Then the last and next pass,
+// line saying to add one, alone. Then the last and next pass,
 // and per repo the builds in flight (host, since when, state), what waits for the owner and its
 // recoveries in the last 24 hours (recoveries: shift.log's events; recoveryLines above).
-export function renderStatus({ repos = [], installed = true, lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = [] } = {}) {
+export function renderStatus({ repos = [], lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = [] } = {}) {
   if (!repos.length) return "No repos yet: run `/ship:shift add <owner/repo>`\n";
   const head = [...tokenLines(token, now)];
-  if (!installed) head.push("The shift isn't installed: run `/ship:shift install` on your Mac.");
-  head.push(...passLine({ installed, lastPass, now, interval }));
+  head.push(...passLine({ lastPass, now, interval }));
   const blocks = repos.map((r) => {
-    if (r.reachable === false) return [`${r.repo}: the shift's token can't reach it`];
+    if (r.reachable === false) return [`${r.repo}: your gh login can't reach it`];
     if (r.read === false) return [`${r.repo}: not read`];
     const building = (r.builds ?? []).filter((b) => IN_FLIGHT.includes(b.state));
     const waits = r.waits ?? [];
@@ -437,7 +432,7 @@ export function main(argv) {
         if (!g) return { repo, read: false };
         return { repo, reachable: g.reachable, builds: builds.filter((b) => sameRepo(b.repo, repo)), waits: ownerWaits(g) };
       });
-      return process.stdout.write(renderStatus({ repos, installed: existsSync(dirs.plist), lastPass: readLastPass(dirs.lastPass), now, token: readNotified().token ?? null, recoveries: logEvents(lines) }));
+      return process.stdout.write(renderStatus({ repos, lastPass: readLastPass(dirs.lastPass), now, token: readNotified().token ?? null, recoveries: logEvents(lines) }));
     }
     default:
       throw new Error("usage: supervise.mjs classify < pass.json|status --status <file>");

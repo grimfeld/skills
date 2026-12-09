@@ -1,12 +1,13 @@
 // node --test skills/shift/scripts/copies.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { copyEligibility, previewUrl, specFromBranch, copyPlan, runBranch, runBranchSteps, tryAnswer, parseTryTarget, copyEnv, copyPath, readCopies, writeCopy, gatherPrs, gatherPr, gatherShipping, copyGit, COPY_GIT_CONFIG, retryOnLock, removeCopy, copyDirs, credentialedGit } from "./copies.mjs";
+import { shippingArgs } from "./config.mjs";
 
 // The shift's own command line: it hands copies, prepare-copy and try to copies.mjs.
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -262,11 +263,19 @@ test("copies: records live in the shift's directory, one file per copy, private"
 // --- gathering from GitHub in-process (F2): a stubbed gh, keyed by the API path it is asked for
 
 const LIST = "repos/acme/app/pulls?state=open&per_page=100";
+// A GraphQL read (shippingArgs) is keyed "graphql <owner/repo> <expression>"; its route's text is
+// what gh prints after --jq.
+const SHIPPING = (repo = "acme/app") => `graphql ${repo} HEAD:docs/agents/shipping.md`;
+const routeOf = (args) => {
+  const field = (k) => args.find((a) => a.startsWith(`${k}=`))?.slice(k.length + 1);
+  if (args[1] === "graphql") return `graphql ${field("owner")}/${field("name")} ${field("query")?.match(/expression:"([^"]+)"/)?.[1]}`;
+  return args.find((a) => a.startsWith("repos/"));
+};
 function ghStub(routes) {
   const calls = [];
   const gh = (args) => {
     calls.push(args);
-    const path = args.find((a) => a.startsWith("repos/"));
+    const path = routeOf(args);
     const r = routes[path];
     if (r === undefined) return { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (r instanceof Error) return { status: 1, stdout: "", stderr: r.message };
@@ -321,20 +330,25 @@ test("gather: drafts, forks and closed PRs need no spec read", () => {
   assert.equal(gh.calls.length, 1);
 });
 
-test("gather: try reads one PR (404: none) and the default branch's shipping.md (404: empty); other failures throw", () => {
-  const gh = ghStub({ "repos/acme/app/pulls/7": [rawPr(7)], "repos/acme/app/issues/7": issue(flagged), "repos/acme/app/contents/docs/agents/shipping.md": "# Shipping\n" });
+test("gather: try reads one PR (404: none) and the default branch's shipping.md with GraphQL (nothing printed: empty); any failure throws", () => {
+  const gh = ghStub({ "repos/acme/app/pulls/7": [rawPr(7)], "repos/acme/app/issues/7": issue(flagged), [SHIPPING()]: "# Shipping\n", [SHIPPING("acme/bare")]: "# Shipping", [SHIPPING("acme/other")]: "" });
   assert.deepEqual(gatherPr("acme/app", 7, { gh }), prOf(7));
   assert.equal(gatherPr("acme/app", 8, { gh }), null);
   assert.throws(() => gatherPr("acme/app", 7, { gh: ghStub({ "repos/acme/app/pulls/7": new Error("HTTP 401: Bad credentials") }) }), /acme\/app#7/);
   assert.equal(gatherShipping("acme/app", { gh }), "# Shipping\n");
+  assert.deepEqual(gh.calls.at(-1), shippingArgs("acme/app"));
+  assert.equal(gatherShipping("acme/bare", { gh }), "# Shipping\n");
   assert.equal(gatherShipping("acme/other", { gh }), "");
-  assert.throws(() => gatherShipping("acme/app", { gh: ghStub({ "repos/acme/app/contents/docs/agents/shipping.md": new Error("HTTP 500") }) }), /shipping\.md/);
+  // No 404 case: GraphQL answers a missing file with nothing, so a failure is a failure.
+  assert.throws(() => gatherShipping("acme/app", { gh: ghStub({ [SHIPPING()]: new Error("gh: Not Found (HTTP 404)") }) }), /couldn't read acme\/app's shipping\.md: gh: Not Found/);
+  assert.throws(() => gatherShipping("acme/app", { gh: ghStub({ [SHIPPING()]: new Error("HTTP 500") }) }), /shipping\.md/);
 });
 
 // --- git on a copy (F1, F7)
 
 test("copy git: every call runs from the copies' clone or home, never the copy, with hooks and fsmonitor off and no token", () => {
-  const dir = mkdtempSync(join(tmpdir(), "copy-git-"));
+  // Its real path: on macOS the temp folder is under /var, a link to /private/var, and $PWD is the real one.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "copy-git-")));
   const seen = join(dir, "seen.log");
   const bin = join(dir, "fake-git");
   writeFileSync(bin, `#!/bin/sh\necho "$PWD|\${GH_TOKEN:-none}|$*" >> '${seen}'\n`);
@@ -367,14 +381,16 @@ test("retry on lock: a lock error is tried once more after a pause; any other er
 
 // --- the command line, and a preparer run against a local "GitHub" repo
 
-// A stand-in for gh: answers from a JSON file of {path: stdout} routes, 404 for any other.
+// A stand-in for gh: answers from a JSON file of {path or SHIPPING key: stdout} routes, 404 for any other.
 function fakeGh(dir, routes) {
   const file = join(dir, "routes.json");
   writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(routes).map(([k, v]) => [k, typeof v === "string" ? v : v.map((x) => JSON.stringify(x)).join("\n") + "\n"]))));
   const bin = join(dir, "fake-gh");
   writeFileSync(bin, `#!/usr/bin/env node
 const routes = require(${JSON.stringify(file)});
-const path = process.argv.slice(2).find((a) => a.startsWith("repos/"));
+const args = process.argv.slice(2);
+const field = (k) => args.find((a) => a.startsWith(k + "="))?.slice(k.length + 1);
+const path = args[1] === "graphql" ? \`graphql \${field("owner")}/\${field("name")} \${field("query")?.match(/expression:"([^"]+)"/)?.[1]}\` : args.find((a) => a.startsWith("repos/"));
 if (!(path in routes)) { process.stderr.write("gh: Not Found (HTTP 404)\\n"); process.exit(1); }
 process.stdout.write(routes[path]);
 `);
@@ -403,7 +419,7 @@ test("cli: try gathers the PR itself and prints why there is no copy", () => {
   const env = homeEnv();
   configured(env);
   const gh = fakeGh(env.SHIP_HOME, {
-    "repos/acme/app/pulls/7": [rawPr(7)], "repos/acme/app/issues/7": issue(unflagged), "repos/acme/app/contents/docs/agents/shipping.md": shippingWith(),
+    "repos/acme/app/pulls/7": [rawPr(7)], "repos/acme/app/issues/7": issue(unflagged), [SHIPPING()]: shippingWith(),
   });
   const full = { ...process.env, ...env, SHIP_GH: gh };
   const out = spawnSync("node", [script, "try", "acme/app#7"], { encoding: "utf8", input: "", env: full });
