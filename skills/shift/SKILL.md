@@ -1,7 +1,6 @@
 ---
 name: shift
-description: The always-on shift on the owner's Mac, run as `/loop /ship:shift` in a Claude Code session of its own. Each pass, about every 10 minutes, dispatches spec:ready specs across the repos to the builder routines within a cap for the time of day, classifies every build in flight and recovers those that failed for a mechanical reason (at most twice per build), copies the owner's answers from the Ship dashboard and writes its snapshot; `status` shows what's building and what waits for the owner. It manages the repos it looks after (add, remove, list). Replaces night-shift and day-shift.
-disable-model-invocation: true
+description: The always-on shift on the owner's Mac, run as `/loop /ship:shift` in a Claude Code session of its own. Each pass, about every 10 minutes, dispatches spec:ready specs across the repos to the builder routines within a cap for the time of day, classifies every build in flight and recovers those that failed for a mechanical reason (at most twice per build), copies the owner's answers from the Ship dashboard and writes its snapshot; `status` shows what's building and what waits for the owner. It manages the repos it looks after (add, remove, list). Replaces night-shift and day-shift. Run it only when the user typed `/ship:shift` or a `/loop` firing names it, never on your own initiative.
 argument-hint: "[add <owner/repo>|remove <owner/repo>|list|status|try <owner/repo>#<pr>]"
 ---
 
