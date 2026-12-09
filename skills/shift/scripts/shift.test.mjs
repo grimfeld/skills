@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
 import { editRoutines, isRoutineId, readShipping, routinesFor, shippingArgs } from "./config.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt } from "./shift.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -722,57 +722,6 @@ test("log: the repo of the latest dispatch starts the next pass's rotation after
 });
 
 // --- dispatch: starting a cloud build
-
-test("cloud prompt: the session check first, then night-shift's builder prompt for the spec, host cloud", () => {
-  const p = cloudPrompt({ repo: "acme/app", kind: "spec", number: 12 });
-  assert.ok(p.startsWith("## Session check (first)"));
-  assert.match(p, /On each issue of this session \(#12\)/);
-  assert.match(p, /You are a night-shift builder for acme\/app/);
-  assert.match(p, /This session runs on: cloud\./);
-  assert.match(p, /`#12 unattended`/);
-  assert.doesNotMatch(p, /Fix these bugs/);
-  assert.doesNotMatch(p, /\{\{[A-Z_]+\}\}/);
-});
-
-test("cloud prompt: a bug is a bugs-only session run by fix-me", () => {
-  const p = cloudPrompt({ repo: "acme/app", kind: "bug", number: 20 });
-  assert.match(p, /#20: \/ship:fix-me #20 unattended/);
-  assert.doesNotMatch(p, /Build these specs/);
-  assert.throws(() => cloudPrompt({ repo: "acme/app; rm", kind: "spec", number: 1 }), /repo/);
-});
-
-test("cli: cloud-prompt prints the prompt a cloud build starts with, as text: the session check, then the issue", () => {
-  const spec = spawnSync("node", [script, "cloud-prompt", "--repo", "acme/app", "--spec", "12"], { encoding: "utf8" });
-  assert.equal(spec.status, 0, spec.stderr);
-  assert.equal(spec.stdout, cloudPrompt({ repo: "acme/app", kind: "spec", number: 12 }));
-  assert.ok(spec.stdout.startsWith("## Session check (first)"));
-  assert.match(spec.stdout, /On each issue of this session \(#12\)/);
-  const resume = spawnSync("node", [script, "cloud-prompt", "--repo", "acme/app", "--spec", "12", "--resume"], { encoding: "utf8" });
-  assert.equal(resume.status, 0, resume.stderr);
-  assert.match(resume.stdout, /`#12 unattended resume`/);
-  const bug = spawnSync("node", [script, "cloud-prompt", "--repo", "acme/app", "--bug", "20"], { encoding: "utf8" });
-  assert.equal(bug.status, 0, bug.stderr);
-  assert.match(bug.stdout, /#20: \/ship:fix-me #20 unattended/);
-});
-
-test("cli: cloud-prompt refuses a bug's resume, a missing or doubled issue, and a bad repo", () => {
-  const run = (...argv) => spawnSync("node", [script, "cloud-prompt", ...argv], { encoding: "utf8" });
-  const resumedBug = run("--repo", "acme/app", "--bug", "20", "--resume");
-  assert.equal(resumedBug.status, 1);
-  assert.match(resumedBug.stderr, /^shift: .*only a spec/);
-  for (const argv of [["--repo", "acme/app"], ["--repo", "acme/app", "--spec", "1", "--bug", "2"], ["--repo", "acme/app", "--spec", "x"]]) {
-    const out = run(...argv);
-    assert.equal(out.status, 1, argv.join(" "));
-    assert.match(out.stderr, /^shift: cloud-prompt takes .*--spec <n> or --bug <n>/, argv.join(" "));
-    assert.equal(out.stdout, "");
-  }
-  for (const argv of [["--spec", "12"], ["--repo", "acme/app; rm", "--spec", "12"]]) {
-    const out = run(...argv);
-    assert.equal(out.status, 1, argv.join(" "));
-    assert.match(out.stderr, /^shift: /);
-    assert.equal(out.stdout, "");
-  }
-});
 
 test("cli: the launchd job's commands are gone: install-files, paths, start-cloud, follow-up and green-* are usage errors", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
