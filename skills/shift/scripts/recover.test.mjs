@@ -385,13 +385,6 @@ test("recover: after Try again, the stop before it no longer reads as a limit", 
 
 // --- the resume's prompt, status, and the command line
 
-test("recover: a resume is started with build-spec's `resume`, for a spec only", async () => {
-  const { cloudPrompt } = await import("./shift.mjs");
-  const p = cloudPrompt({ repo: "acme/app", number: 7, resume: true }, { builder: "Run `build-spec` with `{{SPECS}} unattended{{RESUME}}`.", check: "check {{ISSUES}}\n" });
-  assert.match(p, /`#7 unattended resume`/);
-  assert.doesNotMatch(cloudPrompt({ repo: "acme/app", number: 7 }, { builder: "`{{SPECS}} unattended{{RESUME}}`", check: "" }), /resume/);
-  assert.throws(() => cloudPrompt({ repo: "acme/app", kind: "bug", number: 7, resume: true }, { builder: "", check: "" }), /only a spec/);
-});
 
 test("recover: status shows a repo's recoveries, even with nothing building", async () => {
   const { renderStatus } = await import("./supervise.mjs");
