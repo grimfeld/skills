@@ -1385,7 +1385,7 @@ test("answeredText: what was answered, as the option's words or the free text", 
 import { answerComment, parseAnswer, postedAnswer, shownAnswer, ANSWER_MARK } from "./board.mjs";
 
 const ASK = () => decisionFor("acme/app", 7, withDecisions(decision()));
-const answerAt = (login, answer, hours, id = 900 + hours) => ({ id, user: { login }, author_association: "OWNER", created_at: hoursAgo(hours), body: answerComment(answer, ASK()) });
+const answerAt = (login, answer, hours, id = 900 + hours) => ({ id, user: { login }, author_association: "OWNER", created_at: hoursAgo(hours), updated_at: hoursAgo(hours), body: answerComment(answer, ASK()) });
 
 test("answerComment: the ship:answer marker with the answer's JSON, then a readable line", () => {
   const body = answerComment({ option: "a", answeredAt: hoursAgo(1) }, ASK());
@@ -1421,6 +1421,14 @@ test("postedAnswer: the viewer's newest answer comment since the stuck status, w
   assert.equal(postedAnswer(comments, null, hoursAgo(5)), null, "no login, nothing trusted");
   assert.equal(postedAnswer([answerAt("owner", { option: "a" }, 1)], "owner", null), null, "an invalid answer isn't shown");
   assert.deepEqual(postedAnswer([comments[0]], "owner", null)?.option, "b", "no stuck status: any of the viewer's");
+});
+
+test("postedAnswer: an edited answer comment isn't shown, even by the viewer's login: someone with write access may have edited it", () => {
+  const edited = { ...answerAt("owner", { option: "a", answeredAt: hoursAgo(2) }, 2), updated_at: hoursAgo(1) };
+  assert.equal(postedAnswer([edited], "owner", hoursAgo(5)), null);
+  const older = answerAt("owner", { option: "b", answeredAt: hoursAgo(3) }, 3);
+  assert.equal(postedAnswer([older, edited], "owner", hoursAgo(5)).option, "b", "the newest unedited one");
+  assert.equal(postedAnswer([{ ...older, updated_at: undefined }], "owner", hoursAgo(5)), null, "no updated_at: not known unedited");
 });
 
 test("shownAnswer: the viewer's comment, else what this tab just posted (until the spec is stuck anew)", () => {

@@ -1014,14 +1014,19 @@ export function parseAnswer(body) {
   return data && typeof data === "object" && !Array.isArray(data) ? data : null;
 }
 
+// Whether a comment was never edited: its updated_at is its created_at. People with write access can edit
+// anyone's comment while its author stays the same, and neither the page nor the shift ever edits an answer
+// or a copied reply, so an edited one counts for neither (the shift's answers.mjs reads it too).
+export const unedited = (c) => typeof c?.created_at === "string" && c.updated_at === c.created_at;
+
 // The viewer's newest valid answer comment on a spec (issue_read get_comments), posted at or after since
 // (the stuck status's time; null: any), → { ...answer, id, at (the comment's created_at) }, else null.
-// Only comments by login count: anyone can comment on a public repo.
+// Only unedited comments by login count: anyone can comment on a public repo.
 export function postedAnswer(comments, login, since) {
   const from = since ? Date.parse(since) : -Infinity;
   let best = null;
   for (const c of comments ?? []) {
-    if (!sameLogin(c?.user?.login, login)) continue;
+    if (!sameLogin(c?.user?.login, login) || !unedited(c)) continue;
     const answer = validAnswer(parseAnswer(c.body));
     const at = Date.parse(c.created_at);
     if (!answer || !(at >= from) || (best && !(at > Date.parse(best.at)))) continue;

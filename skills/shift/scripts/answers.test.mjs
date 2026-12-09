@@ -19,8 +19,9 @@ const AT = "2026-12-08T11:00:00Z";
 const STUCK_AT = "2026-12-08T10:00:00Z";
 
 // An answer comment as the dashboard posts it (board.mjs's answerComment), as main reads it from gh.
-const answer = (id, login, doc, created_at = AT) => ({ id, login, created_at, body: answerComment(doc, null) });
-const copied = (id, login, answerId, line = "- Q?: A") => ({ id, login, created_at: AT, body: copiedComment(answerId, line, 9) });
+const answer = (id, login, doc, created_at = AT) => ({ id, login, created_at, updated_at: created_at, body: answerComment(doc, null) });
+const copied = (id, login, answerId, line = "- Q?: A") => ({ id, login, created_at: AT, updated_at: AT, body: copiedComment(answerId, line, 9) });
+const edited = (c) => ({ ...c, updated_at: "2026-12-08T12:30:00Z" });
 
 // --- the shift's "copied" reply
 
@@ -50,6 +51,17 @@ test("pendingAnswer: an answer with the login's copied reply is done; someone el
   assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT }), copied(5, "collab", 2)], "owner").id, 2);
   assert.equal(pendingAnswer([], "owner"), null);
   assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT })], null), null, "no login, nothing trusted");
+});
+
+test("pendingAnswer: an edited answer comment by the login is ignored: someone with write access may have edited it", () => {
+  assert.equal(pendingAnswer([edited(answer(2, "owner", { option: "a", answeredAt: AT }))], "owner"), null);
+  const older = answer(1, "owner", { option: "b", answeredAt: AT }, "2026-12-08T10:30:00Z");
+  assert.equal(pendingAnswer([older, edited(answer(2, "owner", { option: "a", answeredAt: AT }))], "owner").id, 1, "the newest unedited one");
+  assert.equal(pendingAnswer([{ ...answer(2, "owner", { option: "a", answeredAt: AT }), updated_at: undefined }], "owner"), null, "no updated_at: not known unedited");
+});
+
+test("pendingAnswer: an edited copied reply by the login copies nothing", () => {
+  assert.equal(pendingAnswer([answer(2, "owner", { option: "a", answeredAt: AT }), edited(copied(5, "owner", 2))], "owner").id, 2);
 });
 
 // --- an answer → an Owner decisions line
@@ -226,6 +238,12 @@ test("applyToSpec: Owner decisions holding a line the shift didn't write → lef
   assert.equal(apply(ans, untrusted.gh, [copied(5, "collab", 1, "- Planted: yes")]), why, "a look-alike reply by someone else vouches for nothing");
 });
 
+test("applyToSpec: an edited copied reply by the login vouches for no line", () => {
+  const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Planted: yes\n" });
+  assert.equal(apply(ans, gh, [edited(copied(5, "owner", 1, "- Planted: yes"))]), "Owner decisions has lines the owner hasn't confirmed on the dashboard");
+  assert.deepEqual(writesOf(calls), []);
+});
+
 test("applyToSpec: lines the shift wrote earlier (its own copied replies name them) don't hold a new answer", () => {
   const { gh, calls } = stubGh({ body: "## Owner decisions\n\n- Earlier?: B\n" });
   assert.equal(apply(ans, gh, [copied(5, "OWNER", 1, "- Earlier?: B")]), null);
@@ -254,7 +272,7 @@ const key = method + " " + path;
 if (${JSON.stringify(failOnce)}.includes(key) && !s.failed.includes(key)) { s.failed.push(key); save(); process.exit(1); }
 let out = "";
 if (path === "user") out = s.login + "\\n";
-else if (path.endsWith("/comments") && method === "POST") { const id = 7000 + s.calls.length; (s.comments[path] ??= []).push({ id, login: s.login, created_at: "2026-12-08T12:00:00Z", body: JSON.parse(input).body }); out = id + "\\n"; }
+else if (path.endsWith("/comments") && method === "POST") { const id = 7000 + s.calls.length; (s.comments[path] ??= []).push({ id, login: s.login, created_at: "2026-12-08T12:00:00Z", updated_at: "2026-12-08T12:00:00Z", body: JSON.parse(input).body }); out = id + "\\n"; }
 else if (path.endsWith("/comments")) out = (s.comments[path] ?? []).map((c) => JSON.stringify(c) + "\\n").join("");
 else if (method === "PATCH") { s.bodies[path] = JSON.parse(input).body; out = "1\\n"; }
 else if (path.includes("/pulls/")) { if (!(path in s.prs)) process.exit(1); out = s.prs[path]; }
@@ -301,6 +319,14 @@ test("cli: a collaborator's answer comment is ignored: nothing applied, left or 
   const r = runAnswers(home, gh);
   assert.deepEqual(JSON.parse(r.stdout), { apply: [], left: [] });
   assert.deepEqual(writes(), []);
+});
+
+test("cli: an answer comment by the login that someone edited is ignored: nothing applied, left or written", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([edited(answer(807, "owner", doc))]));
+  assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout), { apply: [], left: [] });
+  assert.deepEqual(writes(), []);
+  assert.ok(read().calls.some((c) => c.path === COMMENTS), "the comments were read");
 });
 
 test("cli: a left answer's why carries no comment text", () => {

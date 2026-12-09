@@ -18,7 +18,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { ANSWER_MAX, TRIED_OPTIONS, parseAnswer, sameLogin } from "../../dashboard/scripts/board.mjs";
+import { ANSWER_MAX, TRIED_OPTIONS, parseAnswer, sameLogin, unedited } from "../../dashboard/scripts/board.mjs";
 import { isObject, isRepo, sameRepo, shiftDirs } from "./config.mjs";
 import { readLog } from "./log.mjs";
 import { decisionWaits } from "./notify.mjs";
@@ -46,11 +46,15 @@ export function copiedOf(body) {
   return Number.isInteger(data?.answer) ? data.answer : null;
 }
 
-// A spec's comments ([{id, login, created_at, body}], as main reads them) → the newest answer comment by
-// login with no copied reply by login: {id, at (its created_at), doc (the marker's JSON)}, else null. An
-// older answer than the newest is never used: the owner answered again.
+// The comments that count: by login and never edited (board.mjs's unedited: people with write access can
+// edit anyone's comment while its author stays the same, and the shift never edits an answer or its reply).
+const trusted = (comments, login) => (comments ?? []).filter((c) => sameLogin(c?.login, login) && unedited(c));
+
+// A spec's comments ([{id, login, created_at, updated_at, body}], as main reads them) → the newest unedited
+// answer comment by login with no unedited copied reply by login: {id, at (its created_at), doc (the
+// marker's JSON)}, else null. An older answer than the newest is never used: the owner answered again.
 export function pendingAnswer(comments, login) {
-  const own = (comments ?? []).filter((c) => sameLogin(c?.login, login));
+  const own = trusted(comments, login);
   const done = new Set(own.map((c) => copiedOf(c.body)).filter((id) => id != null));
   let best = null;
   for (const c of own) {
@@ -149,11 +153,12 @@ export function answerPlan(answers, { repos = [], builds = [], questionOf, free 
   return plan;
 }
 
-// The lines the shift itself wrote into Owner decisions: the `- ` lines of its own copied replies (by login).
+// The lines the shift itself wrote into Owner decisions: the `- ` lines of its own copied replies (by
+// login, unedited).
 function shiftLines(comments, login) {
   const out = new Set();
-  for (const c of comments ?? []) {
-    if (!sameLogin(c?.login, login) || copiedOf(c.body) == null) continue;
+  for (const c of trusted(comments, login)) {
+    if (copiedOf(c.body) == null) continue;
     for (const l of c.body.split("\n")) if (l.startsWith("- ")) out.add(l.trim());
   }
   return out;
@@ -181,9 +186,9 @@ export function applyToSpec(a, { gh, comments, login }) {
 const gh = (args, input) => spawnSync(process.env.SHIP_GH || "gh", ["api", ...args], { encoding: "utf8", input, maxBuffer: 16 * 1024 * 1024 });
 const PRINTED = ["repo", "number", "host", "session", "record", "pr"];
 
-// A spec's comments with gh, one {id, login, created_at, body} a line; null when the read fails.
+// A spec's comments with gh, one {id, login, created_at, updated_at, body} a line; null when the read fails.
 function specComments(repo, number) {
-  const r = gh(["--paginate", `repos/${repo}/issues/${number}/comments`, "--jq", ".[] | {id, login: .user.login, created_at, body}"]);
+  const r = gh(["--paginate", `repos/${repo}/issues/${number}/comments`, "--jq", ".[] | {id, login: .user.login, created_at, updated_at, body}"]);
   if (r.status !== 0) return null;
   const out = [];
   for (const line of r.stdout.split("\n")) { try { if (line.trim()) out.push(JSON.parse(line)); } catch {} }
