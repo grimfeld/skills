@@ -48,7 +48,7 @@
 //     lock prints {acquired, pid}: acquired false, with the holder's pid, while a live pass holds
 //     it (or a lock under 5 seconds old has no pid yet: pid null), and the pass exits at once; a
 //     lock whose pid is dead is taken over atomically (rename). Acquired, it also prints `tmp`,
-//     ~/.ship/shift/tmp (0700): the only folder a pass may write files in, and records the pass's start in ~/.ship/shift/last-pass.json ({at, pid}). unlock removes it only for the pid that holds
+//     ~/.ship/shift/tmp (0700), emptied for each pass: the only folder a pass may write files in, and records the pass's start in ~/.ship/shift/last-pass.json ({at, pid}). unlock removes it only for the pid that holds
 //     it, and prints {released, pid}. Both exit 0; read the JSON.
 //
 //   shipping <owner/repo>
@@ -119,7 +119,7 @@
 //
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chooseHost, parseBuildEnvironment, shiftInFlight, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
@@ -533,6 +533,10 @@ function route(cmd, rest) {
       if (!got.acquired) return print(got);
       // When this pass started: status reads it for the next pass's time.
       writeFileSync(dirs.lastPass, JSON.stringify({ at: new Date().toISOString(), pid: got.pid }) + "\n", { mode: PRIVATE_FILE });
+      // A fresh tmp for every pass: no script or file an earlier pass wrote (one naming an older
+      // plugin's path, say) is ever run or read again.
+      rmSync(dirs.tmp, { recursive: true, force: true });
+      mkdirSync(dirs.tmp, { recursive: true, mode: 0o700 });
       return print({ ...got, tmp: dirs.tmp });
     }
     case "unlock":

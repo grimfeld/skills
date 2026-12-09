@@ -461,3 +461,25 @@ test("recover: `guidance` reads one JSON object per line, as gh api --paginate -
   const none = spawnSync("node", [shift, "guidance"], { input: "", encoding: "utf8" });
   assert.equal(none.stdout.trim(), "null");
 });
+
+test("recover: a build stuck for having no Slicing section goes back to spec:ready, counted", () => {
+  for (const reason of ["spec has no Slicing section", 'spec has no "Slicing" section (and no sub-issues): run to-tickets on it, then relabel it spec:ready', "spec has no Slicing section (not sliced into tickets yet)"]) {
+    assert.deepEqual(stuckCause(reason), { cause: "unsliced" });
+    assert.equal(isDecision(reason), false);
+  }
+  const i = issue(7, ["spec:stuck"], [cloudDispatch(120), stuck(30, "spec has no Slicing section", null)]);
+  const b = build({ state: "stuck", pr: null });
+  const go = choose(b, i);
+  assert.equal(go.action, "redispatch");
+  assert.equal(go.cause, "unsliced");
+  assert.equal(go.relabel, "spec:ready");
+  assert.equal(go.attempt, 1);
+  // Out of quota: wait for the reset.
+  assert.equal(choose(b, i, { limitReset: new Date(NOW.getTime() + 3600_000).toISOString() }).action, "wait");
+  // Re-dispatched already, its dispatch not there yet: wait, never twice.
+  const pending = issue(7, ["spec:ready"], [...i.comments, note({ recovery: "redispatch", cause: "unsliced", attempt: 1 }, ago(10))]);
+  assert.equal(choose(b, pending).action, "wait");
+  // After the build's recoveries: the shift gives up.
+  const spent = issue(7, ["spec:stuck"], [cloudDispatch(300), note({ recovery: "rebuild", cause: "crashed", attempt: 1 }, ago(250)), note({ recovery: "redispatch", cause: "unsliced", attempt: MAX_RECOVERIES }, ago(200)), cloudDispatch(150), stuck(30, "spec has no Slicing section", null)]);
+  assert.equal(choose(b, spent).action, "gave-up");
+});

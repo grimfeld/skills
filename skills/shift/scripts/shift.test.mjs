@@ -852,3 +852,20 @@ test("cli: comment prints the dispatched comment from JSON", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readBack(r.stdout).session, "session_1");
 });
+
+test("cli: taking the lock empties the pass's tmp folder, so no earlier pass's script is run again", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  let out = cli(home, "lock", "--pid", String(process.pid));
+  assert.equal(out.status, 0, out.stderr);
+  const tmp = JSON.parse(out.stdout).tmp;
+  writeFileSync(join(tmp, "gather.sh"), "echo old plugin path\n");
+  mkdirSync(join(tmp, "g"));
+  writeFileSync(join(tmp, "g", "c1.jsonl"), "{}\n");
+  assert.equal(cli(home, "unlock", "--pid", String(process.pid)).status, 0);
+  out = cli(home, "lock", "--pid", String(process.pid));
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(JSON.parse(out.stdout).tmp, tmp);
+  assert.deepEqual(readdirSync(tmp), []);
+  assert.equal(statSync(tmp).mode & 0o777, 0o700);
+  cli(home, "unlock", "--pid", String(process.pid));
+});
