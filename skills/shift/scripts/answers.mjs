@@ -5,12 +5,14 @@
 // resumes the build; once the resume has started, it replies on the spec that it did (COPIED_MARK, naming
 // the answer comment's id). It never deletes the owner's comment: an answer with such a reply is done, and
 // one without is offered again on the next pass when its resume failed, or, when the resume started but
-// the reply failed, gets its reply then (resumedWaits). shift.mjs hands these command lines here.
+// the reply failed, gets its reply then: from the shift's own record of it (PENDING_FILE, whatever the
+// build's state since), else from the spec's statuses (resumedWaits). shift.mjs hands these command lines here.
 //
 //   answers [--taken <k>] < pass.json
 //     --taken: the resumes Recover started this pass, so the free build slots are those left after them.
 //     It makes its own `gh api` calls, so no issue, comment or PR text reaches the pass: the token's login
-//     (`gh api user`), then, for each spec stuck on a decision (decisionWaits), its comments. Only unedited
+//     (`gh api user`), then the copied replies answer-copied recorded but couldn't post (retryPending),
+//     then, for each spec stuck on a decision (decisionWaits), its comments. Only unedited
 //     comments by that login count (ignoring case): anyone can comment on a public repo; an edited newest
 //     answer is left (EDITED). For each answer it can use (answerPlan), it writes its line into the spec's
 //     body, unless it is already there (applyToSpec). It also reads the comments of each spec resumed from a
@@ -22,14 +24,17 @@
 //
 //   answer-copied --repo <owner/repo> --spec <n> --comment <id> --pr <n>
 //     Run by the pass once an `apply` entry's resume has started: builds and posts the copied reply on the
-//     spec (markCopied), naming the answer comment and the line it wrote. Prints {copied, repo, number,
-//     comment} and, when nothing was posted, `why` (a fixed sentence). A reply already there isn't posted
-//     again.
-import { readFileSync } from "node:fs";
+//     spec (markCopied), naming the answer comment and the line it wrote. It records the reply in the
+//     shift's state (PENDING_FILE) before posting and drops it once posted, so a failed post is retried by
+//     every later pass's `answers`, with the line it built now, whatever the build's state by then. Prints
+//     {copied, repo, number, comment} and, when nothing was posted, `why` (a fixed sentence). A reply
+//     already there isn't posted again.
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { ANSWER_MAX, TRIED_OPTIONS, parseAnswer, sameLogin, unedited } from "../../dashboard/scripts/board.mjs";
-import { isObject, isRepo, sameRepo, shiftDirs } from "./config.mjs";
+import { PRIVATE_FILE, isObject, isRepo, privateDirs, sameRepo, shiftDirs } from "./config.mjs";
 import { readLog } from "./log.mjs";
 import { decisionWaits, isDecision } from "./notify.mjs";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
@@ -211,11 +216,80 @@ export function markCopied(m, { gh, questionOf }) {
   if (!login) return "couldn't read the token's login";
   const comments = specComments(m.repo, m.number, gh);
   if (!comments) return "couldn't read the spec's comments";
-  return postCopied(m, { gh, questionOf, comments, login });
+  const record = { repo: m.repo, number: m.number, comment: m.comment, pr: m.pr };
+  const why = postCopied(m, { gh, questionOf, comments, login, remember: (line) => savePending([...readPending().filter((p) => !samePending(p, record)), { ...record, line }]) });
+  if (why == null) dropPending(record);
+  return why;
 }
 
-// markCopied with the spec's comments and the login already read.
-function postCopied(m, { gh, questionOf, comments, login }) {
+// --- copied replies recorded but not posted yet, in the shift's own state: ~/.ship/shift/copied-pending.json,
+// a list of {repo, number, comment (the answer comment's id), pr, line (the Owner decisions line the
+// shift wrote)}. Only answer-copied adds to it, once a resume has started, so its line needs no PR to be
+// rebuilt from: a build stuck again on a new question before the next pass still gets its reply.
+export const PENDING_FILE = "copied-pending.json";
+const pendingPath = (env) => join(shiftDirs(env).dir, PENDING_FILE);
+const samePending = (a, b) => sameRepo(a.repo, b.repo) && a.number === b.number && a.comment === b.comment;
+const isPending = (p) => isObject(p) && isRepo(p.repo) && [p.number, p.comment, p.pr].every((n) => Number.isInteger(n) && n > 0)
+  && typeof p.line === "string" && p.line.startsWith("- ") && !/[\n\r]/.test(p.line);
+
+// The recorded replies (entries of the wrong shape dropped); [] without the file or when it can't be read.
+export function readPending(env = process.env) {
+  try {
+    const list = JSON.parse(readFileSync(pendingPath(env), "utf8"));
+    return Array.isArray(list) ? list.filter(isPending) : [];
+  } catch { return []; }
+}
+
+// Replaces the list, readable by the owner alone; an empty list removes the file.
+export function savePending(list, env = process.env) {
+  const file = pendingPath(env);
+  if (!list.length) { try { if (existsSync(file)) unlinkSync(file); } catch {} return; }
+  privateDirs(shiftDirs(env));
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(list, null, 2) + "\n", { mode: PRIVATE_FILE });
+  renameSync(tmp, file);
+}
+
+const dropPending = (record, env = process.env) => {
+  const list = readPending(env);
+  const left = list.filter((p) => !samePending(p, record));
+  if (left.length !== list.length) savePending(left, env);
+};
+
+// One recorded reply, with gh; comments: its spec's, login: the token's. Posts it when the answer comment
+// is still the login's unedited answer, its line still in Owner decisions and no reply is there yet.
+// → {done} (posted, already there, or no longer to post: dropped from the record) and why when not posted.
+export function retryOne(p, { gh, comments, login }) {
+  const own = trusted(comments, login);
+  if (own.some((x) => copiedOf(x.body) === p.comment)) return { done: true };
+  if (!own.some((x) => x.id === p.comment && parseAnswer(x.body))) return { done: true, why: "the comment isn't an unedited answer by the token's login" };
+  const body = specBody(gh, p.repo, p.number);
+  if (body == null) return { done: false, why: "couldn't read the spec" };
+  if (!ownerDecisionLines(body).includes(p.line)) return { done: true, why: "the answer's line isn't in the spec's Owner decisions" };
+  if (gh([`repos/${p.repo}/issues/${p.number}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: copiedComment(p.comment, p.line, p.pr) })).status !== 0) return { done: false, why: "couldn't post the copied reply on the spec" };
+  return { done: true };
+}
+
+// Every recorded reply on a repo of this pass, retried before the pass reads any answer, so the line it
+// names counts as the shift's when a new answer arrives. A repo left out of the pass keeps its records.
+// → [{repo, number, why}] for each not posted.
+export function retryPending(repos, { gh, login, read = specComments, env = process.env }) {
+  const left = [];
+  const keep = [];
+  for (const p of readPending(env)) {
+    if (!repos.some((r) => sameRepo(r.repo, p.repo))) { keep.push(p); continue; }
+    const comments = read(p.repo, p.number, gh);
+    const r = comments ? retryOne(p, { gh, comments, login }) : { done: false, why: "couldn't read the spec's comments" };
+    if (!r.done) keep.push(p);
+    if (r.why) left.push({ repo: p.repo, number: p.number, why: `its build resumed, but its copied reply can't be posted: ${r.why}` });
+  }
+  savePending(keep, env);
+  return left;
+}
+
+// markCopied with the spec's comments and the login already read. remember(line), when given, runs just
+// before the post, with the line the reply names.
+function postCopied(m, { gh, questionOf, comments, login, remember }) {
   const own = trusted(comments, login);
   const c = own.find((x) => x.id === m.comment);
   const doc = c ? parseAnswer(c.body) : null;
@@ -226,6 +300,7 @@ function postCopied(m, { gh, questionOf, comments, login }) {
   const body = specBody(gh, m.repo, m.number);
   if (body == null) return "couldn't read the spec";
   if (!ownerDecisionLines(body).includes(entry.line)) return "the answer's line isn't in the spec's Owner decisions";
+  remember?.(entry.line);
   if (gh([`repos/${m.repo}/issues/${m.number}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: copiedComment(m.comment, entry.line, m.pr) })).status !== 0) return "couldn't post the copied reply on the spec";
   return null;
 }
@@ -272,7 +347,9 @@ export function main(argv, { slots }) {
   const user = gh(["user", "--jq", ".login"]);
   const login = user.status === 0 ? user.stdout.trim() : "";
   if (!login) return print({ apply: [], left: [{ why: "couldn't read the token's login" }] });
-  const out = { apply: [], left: [] };
+  // The records as they stood before the retry: a spec whose reply retryPending handled isn't handled again below.
+  const held = readPending();
+  const out = { apply: [], left: retryPending(repos, { gh, login }) };
   const answers = [];
   const now = new Date();
   const lines = readLog(shiftDirs());
@@ -288,6 +365,8 @@ export function main(argv, { slots }) {
     if (!p) continue;
     const resume = resumed.find((x) => sameRepo(x.repo, w.repo) && x.number === w.number);
     if (resume && !p.edited && Date.parse(resume.resumedAt) > Date.parse(p.at)) {
+      // Recorded by answer-copied: retryPending above posted it or said why not.
+      if (held.some((x) => samePending(x, { repo: w.repo, number: w.number, comment: p.id }))) continue;
       // Its resume started after it, but its copied reply wasn't posted (answer-copied failed): post it now,
       // while the PR's Stuck section still holds the question it answered, so its line stays vouched for.
       const pr = builds.find((b) => sameRepo(b.repo, w.repo) && b.number === w.number)?.pr;

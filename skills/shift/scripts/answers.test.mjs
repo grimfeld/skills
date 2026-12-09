@@ -1,15 +1,17 @@
 // node --test skills/shift/scripts/answers.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decisionEntry, withDecision, ownerDecisionLines, pendingAnswer, answerPlan, applyToSpec, copiedComment, copiedOf, COPIED_MARK } from "./answers.mjs";
+import { decisionEntry, withDecision, ownerDecisionLines, pendingAnswer, answerPlan, applyToSpec, copiedComment, copiedOf, COPIED_MARK, PENDING_FILE, readPending as readPendingIn } from "./answers.mjs";
 import { answerComment } from "../../dashboard/scripts/board.mjs";
-import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const shiftScript = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
+// The copied replies answer-copied recorded under a test's SHIP_HOME.
+const readPending = (home) => readPendingIn({ SHIP_HOME: home });
 
 const Q = {
   question: "Should old rows be dropped or migrated?", category: "Irreversible data changes",
@@ -448,17 +450,92 @@ test("cli: a copied reply that failed after the resume started is posted on the 
   assert.equal(read().bodies["repos/acme/app/issues/4"], `## Problem\nx\n\n## Owner decisions\n\n${LINE}\n${LINE_2}\n\n<!-- Below this line -->`);
 });
 
-test("cli: a resumed build's answer whose line can't be rebuilt any more gets no reply: left, saying why", () => {
+test("cli: a recorded reply is posted with the line answer-copied built, even once the PR's Stuck section has moved on", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
   const { gh, writes, read } = fakeGh(home, state([answer(821, "owner", doc)]), [`POST ${COMMENTS}`]);
   runAnswers(home, gh);
   runCopied(home, gh, "--comment", "821", "--pr", "9");
+  assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 821, pr: 9, line: LINE }], "recorded before the post");
+  assert.equal(statSync(join(home, "shift", PENDING_FILE)).mode & 0o777, 0o600, "readable by the owner alone");
+  const s = read();
+  s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  const out = JSON.parse(runAnswersOn(building(resumed()), home, gh).stdout);
+  assert.deepEqual(out, { apply: [], left: [] });
+  const posts = writes().filter((c) => c.method === "POST");
+  assert.equal(posts.length, 2, "the failed post, then the reply");
+  assert.equal(JSON.parse(posts[1].input).body, copiedComment(821, LINE, 9), "the recorded line, not one rebuilt from the new question");
+  assert.deepEqual(readPending(home), [], "dropped once posted");
+  assert.equal(existsSync(join(home, "shift", PENDING_FILE)), false);
+});
+
+test("cli: without a record (answer-copied never ran), a resumed build's answer whose line can't be rebuilt gets no reply: left, saying why", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(823, "owner", doc)]));
+  runAnswers(home, gh);
   const s = read();
   s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
   writeFileSync(join(home, "state.json"), JSON.stringify(s));
   const out = JSON.parse(runAnswersOn(building(resumed()), home, gh).stdout);
   assert.deepEqual(out, { apply: [], left: [{ repo: "acme/app", number: 4, why: "its build resumed, but its copied reply can't be posted: the answer's line isn't in the spec's Owner decisions" }] });
-  assert.equal(writes().filter((c) => c.method === "POST").length, 1, "only the failed post");
+  assert.equal(writes().filter((c) => c.method === "POST").length, 0);
+});
+
+test("cli: a failed copied reply, then the resumed build stuck on a new question before any pass: the next pass posts the reply, then applies the owner's new answer", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(824, "owner", doc)]), [`POST ${COMMENTS}`]);
+  runAnswers(home, gh);
+  assert.equal(JSON.parse(runCopied(home, gh, "--comment", "824", "--pr", "9").stdout).why, "couldn't post the copied reply on the spec");
+  // No pass runs (the Mac sleeps) while the build stops on a new question, and the owner answers it.
+  const s = read();
+  s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
+  s.comments[COMMENTS].push(answer(831, "owner", { option: "b", answeredAt: "2026-12-08T13:30:00Z" }, "2026-12-08T13:30:00Z"));
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  const next = JSON.parse(runAnswersOn(stuckAgain(resumed([night({ status: "stuck", pr: 9, reason: "crucial (data): which index?" }, "2026-12-08T13:00:00Z")])), home, gh).stdout);
+  assert.deepEqual(next, { apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s2", pr: 9, comment: 831 }], left: [] }, "applied, not held as unconfirmed");
+  const posts = writes().filter((c) => c.method === "POST");
+  assert.equal(JSON.parse(posts.at(-1).input).body, copiedComment(824, LINE, 9), "the first answer's reply, with its own line");
+  assert.equal(read().bodies["repos/acme/app/issues/4"], `## Problem\nx\n\n## Owner decisions\n\n${LINE}\n${LINE_2}\n\n<!-- Below this line -->`);
+  assert.deepEqual(readPending(home), []);
+});
+
+test("cli: a recorded reply that still can't post stays recorded and is left; one whose line or answer is gone is dropped, posting nothing", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(825, "owner", doc)]), [`POST ${COMMENTS}`]);
+  runAnswers(home, gh);
+  runCopied(home, gh, "--comment", "825", "--pr", "9");
+  // Another failure on the next pass: kept, and said once.
+  const failing = fakeGh(mkdtempSync(join(tmpdir(), "shift-answers-")), read(), [`POST ${COMMENTS}`]);
+  const kept = JSON.parse(runAnswersOn(building(resumed()), home, failing.gh).stdout);
+  assert.deepEqual(kept.left, [{ repo: "acme/app", number: 4, why: "its build resumed, but its copied reply can't be posted: couldn't post the copied reply on the spec" }]);
+  assert.equal(readPending(home).length, 1);
+  // A repo left out of this pass keeps its record and isn't read.
+  assert.deepEqual(JSON.parse(runAnswersOn(JSON.stringify({ repos: [] }), home, gh).stdout), { apply: [], left: [] });
+  assert.equal(readPending(home).length, 1);
+  // The owner removed the line: dropped, said, nothing posted.
+  const s = read();
+  s.bodies["repos/acme/app/issues/4"] = "## Problem\nx\n";
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  const gone = JSON.parse(runAnswersOn(building(resumed()), home, gh).stdout);
+  assert.deepEqual(gone.left, [{ repo: "acme/app", number: 4, why: "its build resumed, but its copied reply can't be posted: the answer's line isn't in the spec's Owner decisions" }]);
+  assert.deepEqual(readPending(home), []);
+  assert.equal(writes().filter((c) => c.method === "POST").length, 1, "only the first failed post");
+});
+
+test("cli: a recorded reply whose answer comment was edited is dropped unposted; a malformed record is ignored", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, writes, read } = fakeGh(home, state([answer(826, "owner", doc)]), [`POST ${COMMENTS}`]);
+  runAnswers(home, gh);
+  runCopied(home, gh, "--comment", "826", "--pr", "9");
+  const s = read();
+  s.comments[COMMENTS][0] = edited(s.comments[COMMENTS][0]);
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  const out = JSON.parse(runAnswersOn(building(resumed()), home, gh).stdout);
+  assert.ok(out.left.some((l) => l.why === "its build resumed, but its copied reply can't be posted: the comment isn't an unedited answer by the token's login"));
+  assert.deepEqual(readPending(home), []);
+  assert.equal(writes().filter((c) => c.method === "POST").length, 1);
+  writeFileSync(join(home, "shift", PENDING_FILE), JSON.stringify([{ repo: "acme/app", number: 4, comment: 826, pr: 9, line: "- x\n<!-- y -->" }, "junk"]));
+  assert.deepEqual(readPending(home), []);
 });
 
 test("cli: a building spec never resumed from a decision isn't read; a resume that didn't start posts no reply", () => {
