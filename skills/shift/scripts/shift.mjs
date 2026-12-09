@@ -702,7 +702,7 @@ function route(cmd, rest) {
       const repo = flag(rest, "--repo");
       if (!repo) throw new Error("home takes --repo <owner/repo>, one of the managed repos");
       const config = readConfig();
-      const home = isManaged(config, repo) ? config.repos.find((r) => sameRepo(r, repo)) : null;
+      const home = config.repos.find((r) => sameRepo(r, repo));
       if (!home) throw new Error(`home takes a managed repo: ${repo} is not managed (\`/ship:shift add ${repo}\` first)`);
       writeConfig({ ...config, home });
       return print({ home });

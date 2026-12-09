@@ -1015,7 +1015,7 @@ test("needsCheckRead: an unchanged PR whose mergeability GitHub was still workin
   for (const state of ["clean", "dirty", null]) assert.equal(needsCheckRead(lastRead, { ...passed, mergeable_state: state }, PR, false), false, String(state));
 });
 
-// ---- The Shift panel (#302): the shift's snapshot in the dashboard's database.
+// ---- The Shift panel (#302): the shift's snapshot, from its comment on the Ship shift issue (#403).
 
 const SNAPSHOT = () => ({
   passAt: hoursAgo(0.1),

@@ -212,6 +212,17 @@ test("the snapshot is read from GitHub in readSnapshot: get_me, then issue_read'
   assert.doesNotMatch(page + board, /SHIFT_DOC|shift\/snapshot/);
 });
 
+test("the viewer's login is read at boot on its own, not only with a Ship shift issue, so answered Decide rows show after a reload", () => {
+  const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
+  const boot = page.match(/async function boot\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(boot, "boot is found");
+  assert.match(boot, /\n    loadLogin\(\);\n/);
+  const load = page.match(/function loadLogin\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.ok(load, "loadLogin is found");
+  assert.match(load, /state\.tools\.github\.has\("get_me"\)/);
+  assert.match(load, /viewerLogin\(\)\.then\(\(\) => scheduleRender\(\), \(\) => \{\}\)/);
+});
+
 test("the pipeline panels make no connector call of their own: Un-approve is the PR's renderLabelAction, under a stage- data-key", () => {
   const page = readFileSync(join(here, "..", "page", "dashboard.html"), "utf8");
   const section = page.match(/\/\/ ---- Pipeline panels:[^]*?\/\/ Renders are coalesced/)?.[0];

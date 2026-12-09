@@ -1336,6 +1336,13 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     return state.login;
   }
 
+  // The login at boot, whatever readSnapshot finds: answerOf shows the viewer's own answer comments as
+  // answered only with it, also when no Ship shift issue is listed. A failed read leaves it for readSnapshot.
+  function loadLogin() {
+    if (!state.tools.github.has("get_me")) return;
+    viewerLogin().then(() => scheduleRender(), () => {});
+  }
+
   // A single read of the snapshot from the candidate issues (shiftHomes'). Never rejects.
   async function readSnapshot(candidates) {
     if (!candidates.length) return { exists: false };
@@ -1973,6 +1980,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     syncToolbar();
     render();
     loadShift();
+    loadLogin();
     if (canDiscover() && !store.get("found", null)) await runDiscover();
     else scanNote();
   }
