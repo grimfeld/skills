@@ -15,7 +15,7 @@ const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 // --- config
 
 test("config: a missing or empty file is the defaults: no repos, 1 build 08:00â€“20:00, 4 otherwise", () => {
-  const defaults = { version: 1, repos: [], caps: { day: 1, night: 4 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null };
+  const defaults = { version: 1, repos: [], caps: { day: 1, night: 4 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, home: null };
   assert.deepEqual(DEFAULT_CONFIG, defaults);
   assert.deepEqual(parseConfig(undefined), { ...defaults, warnings: [] });
   assert.deepEqual(parseConfig(""), { ...defaults, warnings: [] });
@@ -23,7 +23,7 @@ test("config: a missing or empty file is the defaults: no repos, 1 build 08:00â€
 
 test("config: missing keys take their defaults, set ones are kept", () => {
   assert.deepEqual(parseConfig('{"repos":["acme/app"],"caps":{"night":6}}'), {
-    version: 1, repos: ["acme/app"], caps: { day: 1, night: 6 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null, warnings: [],
+    version: 1, repos: ["acme/app"], caps: { day: 1, night: 6 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, home: null, warnings: [],
   });
   assert.deepEqual(parseConfig('{"hours":{"dayStart":"07:30"}}').hours, { dayStart: "07:30", dayEnd: "20:00" });
 });
@@ -135,18 +135,51 @@ function cli(home, ...argv) {
   return spawnSync("node", [script, ...argv], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home } });
 }
 
-test("cli: dashboard stores the Ship dashboard's link, --none clears it, and anything else is refused", () => {
+test("config: home is kept when it is a managed repo, else dropped with a warning", () => {
+  assert.equal(parseConfig(JSON.stringify({ repos: ["acme/app"], home: "acme/app" })).home, "acme/app");
+  for (const home of ["acme/site", "not a repo", 3]) {
+    const c = parseConfig(JSON.stringify({ repos: ["acme/app"], home }));
+    assert.equal(c.home, null, String(home));
+    assert.match(c.warnings.join("\n"), /home/);
+  }
+});
+
+test("config: an old config holding only dashboard has home null, and drops the dashboard key", () => {
+  const c = parseConfig(JSON.stringify({ repos: ["acme/app"], dashboard: "https://claude.ai/artifact/abc-1" }));
+  assert.equal(c.home, null);
+  assert.equal("dashboard" in c, false);
+  assert.deepEqual(c.warnings, []);
+});
+
+test("cli: home stores a managed repo, and refuses an unmanaged one or a missing --repo", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   cli(home, "add", "acme/app");
-  let out = cli(home, "dashboard", "--url", "https://claude.ai/artifact/abc-1");
+  let out = cli(home, "home", "--repo", "acme/app");
   assert.equal(out.status, 0, out.stderr);
-  assert.deepEqual(JSON.parse(out.stdout), { dashboard: "https://claude.ai/artifact/abc-1" });
-  assert.equal(JSON.parse(cli(home, "config").stdout).dashboard, "https://claude.ai/artifact/abc-1");
-  assert.deepEqual(JSON.parse(cli(home, "config").stdout).repos, ["acme/app"]);
-  out = cli(home, "dashboard", "--url", "https://example.com/x");
+  assert.deepEqual(JSON.parse(out.stdout), { home: "acme/app" });
+  const config = JSON.parse(cli(home, "config").stdout);
+  assert.equal(config.home, "acme/app");
+  assert.deepEqual(config.repos, ["acme/app"]);
+  out = cli(home, "home", "--repo", "acme/site");
   assert.equal(out.status, 1);
-  assert.match(out.stderr, /claude\.ai artifact/);
-  assert.deepEqual(JSON.parse(cli(home, "dashboard", "--none").stdout), { dashboard: null });
+  assert.match(out.stderr, /acme\/site is not managed/);
+  assert.equal(JSON.parse(cli(home, "config").stdout).home, "acme/app");
+  out = cli(home, "home");
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /home takes --repo/);
+  // The dashboard command is gone.
+  assert.equal(cli(home, "dashboard", "--none").status, 1);
+});
+
+test("cli: an old config holding only dashboard reads home null, and a write drops dashboard", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  mkdirSync(join(home, "shift"), { recursive: true });
+  writeFileSync(join(home, "shift", "config.json"), JSON.stringify({ version: 1, repos: ["acme/app"], dashboard: "https://claude.ai/artifact/abc-1" }));
+  assert.equal(JSON.parse(cli(home, "config").stdout).home, null);
+  assert.equal(cli(home, "home", "--repo", "acme/app").status, 0);
+  const stored = JSON.parse(readFileSync(join(home, "shift", "config.json"), "utf8"));
+  assert.equal(stored.home, "acme/app");
+  assert.equal("dashboard" in stored, false);
 });
 
 test("cli: snapshot prints a document the dashboard reads, from an empty pass", () => {

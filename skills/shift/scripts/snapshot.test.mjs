@@ -106,13 +106,3 @@ test("snapshotDoc: a failing token, and no last pass yet (now stands in)", () =>
   assert.ok(validSnapshot(doc));
 });
 
-// --- the dashboard in the config
-
-test("config: the dashboard's URL is kept when it is a claude.ai artifact link, else dropped with a warning", () => {
-  assert.equal(parseConfig("").dashboard, null);
-  assert.equal(parseConfig(JSON.stringify({ dashboard: "https://claude.ai/artifact/abc-123" })).dashboard, "https://claude.ai/artifact/abc-123");
-  assert.equal(parseConfig(JSON.stringify({ dashboard: "https://claude.ai/code/artifact/0f1e-2d" })).dashboard, "https://claude.ai/code/artifact/0f1e-2d");
-  const bad = parseConfig(JSON.stringify({ dashboard: "https://evil.example/artifact/x" }));
-  assert.equal(bad.dashboard, null);
-  assert.match(bad.warnings.join("\n"), /dashboard/);
-});
