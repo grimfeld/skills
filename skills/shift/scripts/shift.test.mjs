@@ -182,28 +182,47 @@ test("cli: an old config holding only dashboard reads home null, and a write dro
   assert.equal("dashboard" in stored, false);
 });
 
-test("cli: snapshot prints a document the dashboard reads, from an empty pass", () => {
+// Runs `snapshot` with home acme/app and a gh that answers the PR read (prBody, when given) and the
+// first pass's calls on an empty Ship shift issue, keeping the posted comment's body: → {out, doc}.
+function snapshotRun(input, prBody = null) {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
-  const out = spawnSync("node", [script, "snapshot"], { encoding: "utf8", input: '{"repos":[]}', env: { ...process.env, SHIP_HOME: home, HOME: home } });
+  mkdirSync(join(home, "shift"), { recursive: true });
+  writeFileSync(join(home, "shift", "config.json"), JSON.stringify({ version: 1, repos: ["acme/app"], home: "acme/app" }));
+  const gh = join(home, "fake-gh");
+  const posted = join(home, "posted.json");
+  writeFileSync(gh, `#!${process.execPath}
+const fs = require("fs"); const a = process.argv.slice(2); const say = (x) => process.stdout.write(x + "\\n");
+if (a.includes("user")) say("owner");
+else if (a.includes("repos/acme/app/pulls/9") && ${JSON.stringify(prBody)} != null) process.stdout.write(${JSON.stringify(prBody)});
+else if (a.some((x) => x.startsWith("repos/acme/app/issues?"))) say("");
+else if (a.includes("repos/acme/app/issues")) { fs.readFileSync(0); say("1"); }
+else if (a.some((x) => x.startsWith("repos/acme/app/issues/1/comments?"))) say("");
+else if (a.includes("repos/acme/app/issues/1/comments")) { fs.writeFileSync(${JSON.stringify(posted)}, fs.readFileSync(0)); say("7"); }
+else process.exit(1);
+`, { mode: 0o755 });
+  const out = spawnSync("node", [script, "snapshot"], { encoding: "utf8", input, env: { ...process.env, SHIP_HOME: home, HOME: home, SHIP_GH: gh } });
+  let doc = null;
+  try { doc = JSON.parse(JSON.parse(readFileSync(posted, "utf8")).body.match(/^<!-- ship:shift-snapshot (.*?) -->\n/s)[1]); } catch {}
+  return { out, doc };
+}
+
+test("cli: snapshot writes a document the dashboard reads, from an empty pass, and prints one line", () => {
+  const { out, doc } = snapshotRun('{"repos":[]}');
   assert.equal(out.status, 0, out.stderr);
-  const doc = JSON.parse(out.stdout);
+  assert.equal(out.stdout, "Snapshot written to acme/app#1 (comment 7, posted).\n");
   assert.deepEqual([doc.builds, doc.decisions, doc.tryCopies, doc.recoveries], [[], [], [], []]);
   assert.equal(doc.cap.night, 4);
 });
 
 test("cli: snapshot reads a stuck PR's Stuck section itself (SHIP_GH): the decision has the PR and its parsed options", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
-  mkdirSync(home, { recursive: true });
-  const gh = join(home, "fake-gh");
   const body = "## Stuck\n**Question:** Drop or migrate?\n**Category:** Irreversible data changes\n**Options:**\n- **A** Migrate (recommended)\n- **B** Drop\n";
-  writeFileSync(gh, `#!/usr/bin/env node\nconst a = process.argv.slice(2);\nif (a.includes("repos/acme/app/pulls/9")) process.stdout.write(${JSON.stringify(body)});\nelse process.exit(1);\n`, { mode: 0o755 });
   const night = (json, at) => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\nx`, created_at: at, author_association: "OWNER" });
   const input = JSON.stringify({ repos: [{ repo: "acme/app", issues: [], prs: [{ number: 9, draft: false, head: "spec/4-x", sha: "a".repeat(40) }], stuck: [{ number: 4, title: "T", labels: [{ name: "spec:stuck" }], comments: [
     night({ status: "stuck", pr: 9, reason: "crucial (data): drop the column?" }, "2026-12-08T10:00:00Z"),
   ] }] }] });
-  const out = spawnSync("node", [script, "snapshot"], { encoding: "utf8", input, env: { ...process.env, SHIP_HOME: home, HOME: home, SHIP_GH: gh } });
+  const { out, doc } = snapshotRun(input, body);
   assert.equal(out.status, 0, out.stderr);
-  const [d] = JSON.parse(out.stdout).decisions;
+  const [d] = doc.decisions;
   assert.deepEqual({ ...d, since: undefined }, {
     repo: "acme/app", spec: 4, pr: 9, question: "Drop or migrate?", category: "Irreversible data changes", since: undefined,
     options: [{ key: "a", text: "Migrate", recommended: true }, { key: "b", text: "Drop", recommended: false }],

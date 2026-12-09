@@ -23,7 +23,8 @@
 //     holds each pass's snapshot. Only a managed repo is accepted. Prints {home}.
 //
 //   snapshot < pass.json
-//     The dashboard's `shift/snapshot` document, as JSON: see snapshot.mjs, which holds its rules.
+//     Writes the pass's snapshot for the Ship dashboard as one comment on the home repo's "Ship
+//     shift" issue, edited in place, and prints one line: see snapshot.mjs, which holds its rules.
 //
 //   answers --dir <dir> [--taken <k>] < pass.json
 //     Copies the owner's answers from the dashboard into their specs' Owner decisions: see
