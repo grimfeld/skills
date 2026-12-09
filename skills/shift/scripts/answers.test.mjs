@@ -455,7 +455,7 @@ test("cli: a recorded reply is posted with the line answer-copied built, even on
   const { gh, writes, read } = fakeGh(home, state([answer(821, "owner", doc)]), [`POST ${COMMENTS}`]);
   runAnswers(home, gh);
   runCopied(home, gh, "--comment", "821", "--pr", "9");
-  assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 821, pr: 9, line: LINE }], "recorded before the post");
+  assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 821, pr: 9, line: LINE, started: true }], "recorded, and started by answer-copied");
   assert.equal(statSync(join(home, "shift", PENDING_FILE)).mode & 0o777, 0o600, "readable by the owner alone");
   const s = read();
   s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
@@ -473,12 +473,14 @@ test("cli: without a record (answer-copied never ran), a resumed build's answer 
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
   const { gh, writes, read } = fakeGh(home, state([answer(823, "owner", doc)]));
   runAnswers(home, gh);
+  assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 823, pr: 9, line: LINE, started: false }], "answers records the reply it owes, not started");
   const s = read();
   s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
   writeFileSync(join(home, "state.json"), JSON.stringify(s));
   const out = JSON.parse(runAnswersOn(building(resumed()), home, gh).stdout);
   assert.deepEqual(out, { apply: [], left: [{ repo: "acme/app", number: 4, why: "its build resumed, but its copied reply can't be posted: the answer's line isn't in the spec's Owner decisions" }] });
-  assert.equal(writes().filter((c) => c.method === "POST").length, 0);
+  assert.equal(writes().filter((c) => c.method === "POST").length, 0, "a record answer-copied never started isn't retried");
+  assert.equal(readPending(home)[0].started, false);
 });
 
 test("cli: a failed copied reply, then the resumed build stuck on a new question before any pass: the next pass posts the reply, then applies the owner's new answer", () => {
@@ -496,7 +498,7 @@ test("cli: a failed copied reply, then the resumed build stuck on a new question
   const posts = writes().filter((c) => c.method === "POST");
   assert.equal(JSON.parse(posts.at(-1).input).body, copiedComment(824, LINE, 9), "the first answer's reply, with its own line");
   assert.equal(read().bodies["repos/acme/app/issues/4"], `## Problem\nx\n\n## Owner decisions\n\n${LINE}\n${LINE_2}\n\n<!-- Below this line -->`);
-  assert.deepEqual(readPending(home), []);
+  assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 831, pr: 9, line: LINE_2, started: false }], "the first reply posted and dropped; the new answer's reply owed once its resume starts");
 });
 
 test("cli: a recorded reply that still can't post stays recorded and is left; one whose line or answer is gone is dropped, posting nothing", () => {
@@ -551,3 +553,51 @@ test("cli: a building spec never resumed from a decision isn't read; a resume th
   assert.ok(!read().calls.slice(before).some((c) => c.path === COMMENTS), "its comments aren't read");
   assert.ok(!writes().some((c) => c.method === "POST"));
 });
+
+test("cli: answers records each applied answer's reply, not started; answering again replaces it; a failed body edit records nothing", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  const { gh, read } = fakeGh(home, state([answer(840, "owner", doc)]), ["PATCH repos/acme/app/issues/4"]);
+  runAnswers(home, gh);
+  assert.deepEqual(readPending(home), [], "nothing recorded for an answer not applied");
+  runAnswers(home, gh);
+  assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 840, pr: 9, line: LINE, started: false }]);
+  const s = read();
+  // The owner answers the same again before any resume started: its line is already there.
+  s.comments[COMMENTS].push(answer(841, "owner", { option: "a", answeredAt: "2026-12-08T12:30:00Z" }, "2026-12-08T12:30:00Z"));
+  writeFileSync(join(home, "state.json"), JSON.stringify(s));
+  assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout).apply.map((x) => x.comment), [841]);
+  assert.deepEqual(readPending(home).map((p) => [p.comment, p.started]), [[841, false]], "the replaced answer's unstarted record goes");
+});
+
+// F17: answer-copied marks the record started before any GitHub call, so a failure at any of its reads
+// still leaves a reply the next pass posts, even with the build stuck again on a new question.
+for (const [read, key] of [
+  ["the token's login", "GET user"],
+  ["the spec's comments", `GET ${COMMENTS}`],
+  ["the PR", "GET repos/acme/app/pulls/9"],
+  ["the spec", "GET repos/acme/app/issues/4"],
+]) {
+  test(`cli: answer-copied failing at reading ${read} still owes the reply: the next pass posts it, then applies the owner's new answer`, () => {
+    const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+    const { gh, writes, read: state1 } = fakeGh(home, state([answer(850, "owner", doc)]));
+    assert.deepEqual(JSON.parse(runAnswers(home, gh).stdout).apply.map((a) => a.comment), [850]);
+    const failing = fakeGh(mkdtempSync(join(tmpdir(), "shift-answers-")), state1(), [key]);
+    const c = runCopied(home, failing.gh, "--comment", "850", "--pr", "9");
+    assert.equal(c.status, 0, c.stderr);
+    assert.equal(JSON.parse(c.stdout).copied, false);
+    assert.deepEqual(failing.writes(), [], "nothing posted");
+    assert.ok(failing.read().failed.includes(key), `the ${read} read failed`);
+    assert.deepEqual(readPending(home), [{ repo: "acme/app", number: 4, comment: 850, pr: 9, line: LINE, started: true }], "started before the failing read");
+    // No pass runs while the build stops on a new question, and the owner answers it.
+    const s = state1();
+    s.prs["repos/acme/app/pulls/9"] = PR_BODY_2;
+    s.comments[COMMENTS].push(answer(851, "owner", { option: "b", answeredAt: "2026-12-08T13:30:00Z" }, "2026-12-08T13:30:00Z"));
+    writeFileSync(join(home, "state.json"), JSON.stringify(s));
+    const next = JSON.parse(runAnswersOn(stuckAgain(resumed([night({ status: "stuck", pr: 9, reason: "crucial (data): which index?" }, "2026-12-08T13:00:00Z")])), home, gh).stdout);
+    assert.deepEqual(next, { apply: [{ repo: "acme/app", number: 4, host: "cloud", session: "s2", pr: 9, comment: 851 }], left: [] }, "applied, not held as unconfirmed");
+    const posts = writes().filter((x) => x.method === "POST");
+    assert.equal(posts.length, 1);
+    assert.equal(JSON.parse(posts[0].input).body, copiedComment(850, LINE, 9), "the first answer's reply, with its recorded line");
+    assert.equal(state1().bodies["repos/acme/app/issues/4"], `## Problem\nx\n\n## Owner decisions\n\n${LINE}\n${LINE_2}\n\n<!-- Below this line -->`);
+  });
+}

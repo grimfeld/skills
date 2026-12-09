@@ -5,17 +5,19 @@
 // resumes the build; once the resume has started, it replies on the spec that it did (COPIED_MARK, naming
 // the answer comment's id). It never deletes the owner's comment: an answer with such a reply is done, and
 // one without is offered again on the next pass when its resume failed, or, when the resume started but
-// the reply failed, gets its reply then: from the shift's own record of it (PENDING_FILE, whatever the
-// build's state since), else from the spec's statuses (resumedWaits). shift.mjs hands these command lines here.
+// the reply failed, gets its reply then: from the shift's own record of it (PENDING_FILE, written when the
+// answer is applied and marked started by answer-copied, whatever the build's state since), else from the
+// spec's statuses (resumedWaits). shift.mjs hands these command lines here.
 //
 //   answers [--taken <k>] < pass.json
 //     --taken: the resumes Recover started this pass, so the free build slots are those left after them.
 //     It makes its own `gh api` calls, so no issue, comment or PR text reaches the pass: the token's login
-//     (`gh api user`), then the copied replies answer-copied recorded but couldn't post (retryPending),
+//     (`gh api user`), then the started copied replies not posted yet (retryPending),
 //     then, for each spec stuck on a decision (decisionWaits), its comments. Only unedited
 //     comments by that login count (ignoring case): anyone can comment on a public repo; an edited newest
 //     answer is left (EDITED). For each answer it can use (answerPlan), it writes its line into the spec's
-//     body, unless it is already there (applyToSpec). It also reads the comments of each spec resumed from a
+//     body, unless it is already there (applyToSpec), and records the reply it will owe (PENDING_FILE,
+//     with its line, not started). It also reads the comments of each spec resumed from a
 //     decision (resumedWaits) and posts the copied reply an answer older than the resume lacks, as
 //     answer-copied does (postCopied), else leaves it with why. Prints {apply: [{repo, number, host, session|record, pr, comment}], left: [{repo,
 //     number, why}]}: nothing of the answer, the spec or the PR but the answer comment's id, and each `why`
@@ -23,10 +25,11 @@
 //     Stuck section (stuckQuestion), never from the comment; free text is the owner's guidance.
 //
 //   answer-copied --repo <owner/repo> --spec <n> --comment <id> --pr <n>
-//     Run by the pass once an `apply` entry's resume has started: builds and posts the copied reply on the
-//     spec (markCopied), naming the answer comment and the line it wrote. It records the reply in the
-//     shift's state (PENDING_FILE) before posting and drops it once posted, so a failed post is retried by
-//     every later pass's `answers`, with the line it built now, whatever the build's state by then. Prints
+//     Run by the pass once an `apply` entry's resume has started: first marks the reply answers recorded
+//     as started (PENDING_FILE), before any GitHub call, then builds and posts the copied reply on the
+//     spec (markCopied), naming the answer comment and the line it wrote, and drops the record once
+//     posted. So a failure at any step after the mark is retried by every later pass's `answers`, with the
+//     recorded line, whatever the build's state by then. Prints
 //     {copied, repo, number, comment} and, when nothing was posted, `why` (a fixed sentence). A reply
 //     already there isn't posted again.
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -210,27 +213,37 @@ export function applyToSpec(a, { gh, comments, login }) {
 // answer by the token's login, and its line (decisionEntry's, rebuilt as answers built it) in the spec's
 // Owner decisions, so the reply names only a line the shift wrote. A reply already there isn't posted
 // again. → null when the reply is there, else why (a fixed sentence).
-export function markCopied(m, { gh, questionOf }) {
+export function markCopied(m, { gh, questionOf, env = process.env }) {
+  const record = { repo: m.repo, number: m.number, comment: m.comment, pr: m.pr };
+  // First, before any GitHub call: the resume has started, so the reply answers recorded is now owed.
+  const marked = startPending(record, env);
   const user = gh(["user", "--jq", ".login"]);
   const login = user.status === 0 ? user.stdout.trim() : "";
   if (!login) return "couldn't read the token's login";
   const comments = specComments(m.repo, m.number, gh);
   if (!comments) return "couldn't read the spec's comments";
-  const record = { repo: m.repo, number: m.number, comment: m.comment, pr: m.pr };
-  const why = postCopied(m, { gh, questionOf, comments, login, remember: (line) => savePending([...readPending().filter((p) => !samePending(p, record)), { ...record, line }]) });
-  if (why == null) dropPending(record);
+  // Without a record from answers (one written before records were, or a failed state write), the reply
+  // is recorded just before the post, as started.
+  const remember = marked ? undefined : (line) => { try { savePending([...readPending(env).filter((p) => !samePending(p, record)), { ...record, line, started: true }], env); } catch {} };
+  const why = postCopied(m, { gh, questionOf, comments, login, remember });
+  if (why == null) dropPending(record, env);
   return why;
 }
 
-// --- copied replies recorded but not posted yet, in the shift's own state: ~/.ship/shift/copied-pending.json,
+// --- copied replies owed but not posted yet, in the shift's own state: ~/.ship/shift/copied-pending.json,
 // a list of {repo, number, comment (the answer comment's id), pr, line (the Owner decisions line the
-// shift wrote)}. Only answer-copied adds to it, once a resume has started, so its line needs no PR to be
-// rebuilt from: a build stuck again on a new question before the next pass still gets its reply.
+// shift wrote), started}. answers adds one, not started, when it writes an answer's line (recordApplied);
+// answer-copied marks it started as its first step, once the resume has started (startPending). Only a
+// started record is retried, with its line, so it needs no PR to be rebuilt from: a build stuck again on
+// a new question before the next pass still gets its reply. A record without `started` (written before
+// the field) counts as started.
 export const PENDING_FILE = "copied-pending.json";
 const pendingPath = (env) => join(shiftDirs(env).dir, PENDING_FILE);
 const samePending = (a, b) => sameRepo(a.repo, b.repo) && a.number === b.number && a.comment === b.comment;
 const isPending = (p) => isObject(p) && isRepo(p.repo) && [p.number, p.comment, p.pr].every((n) => Number.isInteger(n) && n > 0)
-  && typeof p.line === "string" && p.line.startsWith("- ") && !/[\n\r]/.test(p.line);
+  && typeof p.line === "string" && p.line.startsWith("- ") && !/[\n\r]/.test(p.line)
+  && (p.started === undefined || typeof p.started === "boolean");
+const isStarted = (p) => p.started !== false;
 
 // The recorded replies (entries of the wrong shape dropped); [] without the file or when it can't be read.
 export function readPending(env = process.env) {
@@ -248,6 +261,27 @@ export function savePending(list, env = process.env) {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(list, null, 2) + "\n", { mode: PRIVATE_FILE });
   renameSync(tmp, file);
+}
+
+// answers applied an answer's line (an apply entry, a): records the reply it will owe, not started. It
+// replaces any record for that answer and any not-started one for the same spec (an answer replaced or
+// offered again); a started one for an earlier answer keeps its retry.
+export function recordApplied(a, env = process.env) {
+  const record = { repo: a.repo, number: a.number, comment: a.comment, pr: a.pr, line: a.line, started: false };
+  const keep = readPending(env).filter((p) => !samePending(p, record) && !(isStarted(p) === false && sameRepo(p.repo, a.repo) && p.number === a.number));
+  savePending([...keep, record], env);
+}
+
+// answer-copied's first step: marks the record answers wrote for this answer started. → true when one
+// was marked (or already started), false without one or when the state can't be written.
+export function startPending(record, env = process.env) {
+  try {
+    const list = readPending(env);
+    const p = list.find((x) => samePending(x, record));
+    if (!p) return false;
+    if (!isStarted(p)) savePending(list.map((x) => (x === p ? { ...x, started: true } : x)), env);
+    return true;
+  } catch { return false; }
 }
 
 const dropPending = (record, env = process.env) => {
@@ -270,14 +304,15 @@ export function retryOne(p, { gh, comments, login }) {
   return { done: true };
 }
 
-// Every recorded reply on a repo of this pass, retried before the pass reads any answer, so the line it
-// names counts as the shift's when a new answer arrives. A repo left out of the pass keeps its records.
+// Every started record on a repo of this pass, retried before the pass reads any answer, so the line it
+// names counts as the shift's when a new answer arrives. A record not started (its resume hasn't
+// started) and a repo left out of the pass keep their records unread.
 // → [{repo, number, why}] for each not posted.
 export function retryPending(repos, { gh, login, read = specComments, env = process.env }) {
   const left = [];
   const keep = [];
   for (const p of readPending(env)) {
-    if (!repos.some((r) => sameRepo(r.repo, p.repo))) { keep.push(p); continue; }
+    if (!isStarted(p) || !repos.some((r) => sameRepo(r.repo, p.repo))) { keep.push(p); continue; }
     const comments = read(p.repo, p.number, gh);
     const r = comments ? retryOne(p, { gh, comments, login }) : { done: false, why: "couldn't read the spec's comments" };
     if (!r.done) keep.push(p);
@@ -347,8 +382,8 @@ export function main(argv, { slots }) {
   const user = gh(["user", "--jq", ".login"]);
   const login = user.status === 0 ? user.stdout.trim() : "";
   if (!login) return print({ apply: [], left: [{ why: "couldn't read the token's login" }] });
-  // The records as they stood before the retry: a spec whose reply retryPending handled isn't handled again below.
-  const held = readPending();
+  // The started records as they stood before the retry: a spec whose reply retryPending handled isn't handled again below.
+  const held = readPending().filter(isStarted);
   const out = { apply: [], left: retryPending(repos, { gh, login }) };
   const answers = [];
   const now = new Date();
@@ -371,6 +406,7 @@ export function main(argv, { slots }) {
       // while the PR's Stuck section still holds the question it answered, so its line stays vouched for.
       const pr = builds.find((b) => sameRepo(b.repo, w.repo) && b.number === w.number)?.pr;
       const why = Number.isInteger(pr) ? postCopied({ repo: w.repo, number: w.number, comment: p.id, pr }, { gh, questionOf, comments, login }) : "its build has no PR";
+      if (!why) dropPending({ repo: w.repo, number: w.number, comment: p.id });
       if (why) out.left.push({ repo: w.repo, number: w.number, why: `its build resumed, but its copied reply can't be posted: ${why}` });
       continue;
     }
@@ -384,8 +420,9 @@ export function main(argv, { slots }) {
   for (const a of plan.apply) {
     const comments = answers.find((x) => x.id === a.comment)?.comments ?? [];
     const why = applyToSpec(a, { gh, comments, login });
-    if (why) out.left.push({ repo: a.repo, number: a.number, why });
-    else out.apply.push(Object.fromEntries(PRINTED.filter((k) => k in a).map((k) => [k, a[k]])));
+    if (why) { out.left.push({ repo: a.repo, number: a.number, why }); continue; }
+    try { recordApplied(a); } catch {}
+    out.apply.push(Object.fromEntries(PRINTED.filter((k) => k in a).map((k) => [k, a[k]])));
   }
   print(out);
 }
