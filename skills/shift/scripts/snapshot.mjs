@@ -1,15 +1,19 @@
-// The shift's snapshot for the Ship dashboard (spec #319, ticket #342): each pass writes one
-// `shift/snapshot` document to the dashboard's database, in the shape the dashboard's
-// validSnapshot (skills/dashboard/scripts/board.mjs) reads, #291's Data section. shift.mjs hands
-// this command line here.
+// The shift's snapshot for the Ship dashboard (spec #319, ticket #342; on GitHub since spec #403):
+// each pass writes one snapshot, in the shape the dashboard's validSnapshot
+// (skills/dashboard/scripts/board.mjs) reads, #291's Data section, as one comment on the home
+// repo's "Ship shift" issue. shift.mjs hands this command line here.
 //
 //   snapshot < pass.json
-//     The document, as JSON on stdout, from what the pass gathered (pass.json, as classify and
-//     notify read it) and the shift's own files: last-pass.json, the config, notified.json,
-//     shift.log, the Mac runner's records and the copies' records. For each crucial decision
-//     waiting (notify.mjs's decisionWaits) it reads its PR's body itself with `gh api`, so no PR
-//     text reaches the pass, and parses the question from its Stuck section (stuckQuestion).
-//     The pass writes the file with the database tool; it never edits it.
+//     Builds the snapshot from what the pass gathered (pass.json, as classify and notify read it)
+//     and the shift's own files: last-pass.json, the config, notified.json, shift.log, the Mac
+//     runner's records and the copies' records. For each crucial decision waiting (notify.mjs's
+//     decisionWaits) it reads its PR's body itself with `gh api` and parses the question from its
+//     Stuck section (stuckQuestion). It then writes it with `gh api` itself (writeSnapshot): the
+//     config's home repo's issue marked `<!-- ship:shift-home -->` by the token's login, created
+//     when missing, and on it the one comment by that login starting
+//     `<!-- ship:shift-snapshot {json} -->` (snapshotComment), edited in place. No PR, issue or
+//     comment text reaches the pass. Prints one line and exits 0: `Snapshot written to
+//     <home>#<issue> (...)`, the no-home-repo line (NO_HOME), or `Snapshot not written: <why>`.
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
@@ -89,6 +93,68 @@ export function snapshotDoc({ now, capNow, lastPass, config, notified, repos = [
   };
 }
 
+// The snapshot comment's body: the document in its marker, `<!-- ship:shift-snapshot {json} -->`,
+// then one readable line. The JSON is JSON.stringify's with every `--` written `-\u002d` (as the
+// night-shift status comments write theirs), so no text in it can close the HTML comment, and
+// JSON.parse reads it back unchanged. Over GitHub's comment limit (`limit` characters), the oldest
+// recoveries are dropped first; null when it is still over with none left.
+export const COMMENT_LIMIT = 65536;
+export function snapshotComment(doc, limit = COMMENT_LIMIT) {
+  const recoveries = [...(doc.recoveries ?? [])];
+  for (;;) {
+    const json = JSON.stringify({ ...doc, recoveries }).replace(/--/g, "-\\u002d");
+    const body = `<!-- ship:shift-snapshot ${json} -->\nThe shift's latest pass (${doc.passAt}), for the Ship dashboard's Shift panel. Each pass edits this comment.\n`;
+    if (body.length <= limit) return body;
+    if (!recoveries.length) return null;
+    const times = recoveries.map((r) => Date.parse(r.at));
+    recoveries.splice(times.indexOf(Math.min(...times)), 1);
+  }
+}
+
+// The home repo's "Ship shift" issue: found by this marker in its body and its author being the
+// token's login, never by its title; created by the first pass.
+export const SHIFT_HOME_MARKER = "<!-- ship:shift-home -->";
+const SNAPSHOT_MARKER = "<!-- ship:shift-snapshot ";
+const ISSUE_BODY = `${SHIFT_HOME_MARKER}
+The ship plugin's shift (\`/ship:shift\`) keeps this issue. Each pass edits its one snapshot comment below: the builds it is watching, the decisions waiting for the owner, its recent recoveries and the copies ready to try. The Ship dashboard reads that comment for its Shift panel.
+
+Leave the issue open: the shift finds it by the marker above and its author, and makes a new one when it can't.
+`;
+const lines = (stdout) => String(stdout ?? "").split("\n").flatMap((l) => { try { return l.trim() ? [JSON.parse(l)] : []; } catch { return []; } });
+const sameLogin = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+// Writes the snapshot comment (snapshotComment's body) on home's Ship shift issue with
+// gh(args, input) → {status, stdout} (`gh api`'s arguments): the token's login (`gh api user`), its
+// open issue marked SHIFT_HOME_MARKER (the lowest number when there are several; created when
+// none), then its comment by that login starting with the snapshot marker, edited in place, else
+// posted. Anyone else's issue or comment is left. → {issue, comment, edited}, or {why} (a fixed
+// sentence, never GitHub's text).
+export function writeSnapshot(home, body, gh) {
+  const user = gh(["user", "--jq", ".login"]);
+  const login = user.stdout?.trim();
+  if (user.status !== 0 || !login) return { why: "couldn't read the token's login" };
+  const listed = gh(["--paginate", `repos/${home}/issues?state=open&creator=${encodeURIComponent(login)}&per_page=100`, "--jq", ".[] | {number, user: .user.login, body, pr: (.pull_request != null)}"]);
+  if (listed.status !== 0) return { why: `couldn't list ${home}'s issues` };
+  let issue = lines(listed.stdout)
+    .filter((i) => !i.pr && sameLogin(i.user, login) && String(i.body ?? "").includes(SHIFT_HOME_MARKER))
+    .map((i) => i.number).sort((a, b) => a - b)[0];
+  if (issue == null) {
+    const made = gh([`repos/${home}/issues`, "--input", "-", "--jq", ".number"], JSON.stringify({ title: "Ship shift", body: ISSUE_BODY }));
+    issue = Number(made.stdout?.trim());
+    if (made.status !== 0 || !Number.isInteger(issue)) return { why: `couldn't create the Ship shift issue in ${home}` };
+  }
+  const listedComments = gh(["--paginate", `repos/${home}/issues/${issue}/comments?per_page=100`, "--jq", ".[] | {id, user: .user.login, body}"]);
+  if (listedComments.status !== 0) return { why: "couldn't read the Ship shift issue's comments" };
+  const mine = lines(listedComments.stdout).find((c) => sameLogin(c.user, login) && String(c.body ?? "").startsWith(SNAPSHOT_MARKER));
+  if (mine) {
+    const edited = gh(["-X", "PATCH", `repos/${home}/issues/comments/${mine.id}`, "--input", "-", "--jq", ".id"], JSON.stringify({ body }));
+    return edited.status === 0 ? { issue, comment: mine.id, edited: true } : { why: "couldn't edit the snapshot comment" };
+  }
+  const posted = gh([`repos/${home}/issues/${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body }));
+  const id = Number(posted.stdout?.trim());
+  return posted.status === 0 && Number.isInteger(id) ? { issue, comment: id, edited: false } : { why: "couldn't post the snapshot comment" };
+}
+
 // A PR's body, read with `gh api` (null when there is no PR or it fails): each decision waiting's
 // here, and answers.mjs's question for an answer.
 export const prBody = (repo, pr) => {
@@ -97,9 +163,11 @@ export const prBody = (repo, pr) => {
   return r.status === 0 ? r.stdout : null;
 };
 
-export function main({ capFor }) {
+const gh = (args, input) => spawnSync(process.env.SHIP_GH || "gh", ["api", ...args], { encoding: "utf8", input, maxBuffer: 64 * 1024 * 1024 });
+export const NO_HOME = "No home repo in the config (`/ship:shift install` sets it): no snapshot written.";
+
+function snapshotFromPass(input, config, capFor) {
   const now = new Date();
-  const input = JSON.parse(readFileSync(0, "utf8") || "{}");
   const repos = (input.repos ?? []).filter((r) => typeof r?.repo === "string");
   const dirs = shiftDirs();
   const lines = readLog(dirs);
@@ -109,7 +177,28 @@ export function main({ capFor }) {
     const pr = buildPr("spec", w.number, repos.find((r) => r.repo === w.repo)?.prs)?.number ?? null;
     return { ...w, pr, body: prBody(w.repo, pr) };
   });
-  const config = readConfig();
-  const doc = snapshotDoc({ now, capNow: capFor(now, config), lastPass, config, notified: readNotified(), repos, builds: gathered(input, now, lines), events: logEvents(lines), decisions, copies: readCopies() });
-  process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
+  return snapshotDoc({ now, capNow: capFor(now, config), lastPass, config, notified: readNotified(), repos, builds: gathered(input, now, lines), events: logEvents(lines), decisions, copies: readCopies() });
+}
+
+// Prints one line and exits 0 whatever happens, so the pass goes on: written, no home repo, or
+// `Snapshot not written: <why>` (a fixed sentence: no GitHub or pass text in it).
+export function main({ capFor }) {
+  let line;
+  try {
+    const config = readConfig();
+    if (!config.home) line = NO_HOME;
+    else {
+      let body = null;
+      try {
+        const doc = snapshotFromPass(JSON.parse(readFileSync(0, "utf8") || "{}"), config, capFor);
+        body = snapshotComment(doc);
+        line = body == null ? "Snapshot not written: it is over GitHub's comment limit even with no recoveries" : null;
+      } catch { line = "Snapshot not written: couldn't build it from the pass's state"; }
+      if (!line) {
+        const r = writeSnapshot(config.home, body, gh);
+        line = r.why ? `Snapshot not written: ${r.why}` : `Snapshot written to ${config.home}#${r.issue} (comment ${r.comment}, ${r.edited ? "edited" : "posted"}).`;
+      }
+    }
+  } catch { line = "Snapshot not written: couldn't read the shift's config"; }
+  process.stdout.write(line + "\n");
 }
