@@ -54,7 +54,8 @@
 //     `claude -p /ship:shift --permission-mode dontAsk --allowedTools …` (passTools: this plugin's
 //     scripts by their absolute paths, so run install again after a plugin update), never --bare; and
 //     ~/Library/LaunchAgents/ship.shift.plist, from templates/launchd.plist, running the wrapper
-//     every 600 seconds and at load, with this process's PATH and HOME, its output in
+//     every 600 seconds and at load, with HOME and a PATH of this node's real folder (symlinks
+//     resolved, so never fnm's per-shell folder) then this process's PATH, its output in
 //     ~/.ship/shift/launchd.log. Loading and unloading the job (launchctl) and the Keychain are
 //     the skill's steps: this script never runs launchctl or security.
 //
@@ -126,7 +127,7 @@
 //
 // The shift's directory, ~/.ship/shift/, is created 0700 and its files 0600, outside every
 // repo. Errors print `shift: <message>` on stderr and exit 1.
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -460,8 +461,8 @@ const RULE_PATH = /^\/[^\s,()'"`\\]*$/;
 // What a pass may run without asking: dontAsk denies everything else. node runs only the plugin's
 // three scripts the pass uses (shift.mjs, mac-runner.mjs, day-shift.mjs), by their absolute paths
 // at `root`, so a plugin update (a new install path) needs `/ship:shift install` again; gh api;
-// Read; file edits only in the shift's tmp folder; and the Artifact database tool, for the snapshot
-// a pass writes to the Ship dashboard (SKILL.md, "Snapshot"). `claude --cloud` is spawned by
+// Read; and file edits only in the shift's tmp folder. No MCP tool and no ToolSearch: the pass
+// reaches GitHub only through gh and the scripts. `claude --cloud` is spawned by
 // `shift.mjs start-cloud` with a fixed argument list, so the pass itself is never allowed claude,
 // and it never reads the Keychain: the wrapper does, before claude starts.
 export function passTools({ root = PLUGIN_ROOT, tmp = shiftDirs().tmp } = {}) {
@@ -472,7 +473,7 @@ export function passTools({ root = PLUGIN_ROOT, tmp = shiftDirs().tmp } = {}) {
   }
   return [
     ...PASS_SCRIPTS.map((script) => `Bash(node ${join(root, script)}:*)`),
-    "Bash(gh api:*)", "Read", `Edit(/${join(tmp, "**")})`, "ArtifactData",
+    "Bash(gh api:*)", "Read", `Edit(/${join(tmp, "**")})`,
   ];
 }
 
@@ -619,12 +620,15 @@ export function releaseLock(dirs, pid) {
   return { released: true, pid };
 }
 
-// The job for these dirs: /bin/sh runs the wrapper, with the installing session's PATH (so
-// launchd finds claude's helpers, gh and node) and HOME.
-export function jobFor(dirs, env = process.env) {
+// The job for these dirs: /bin/sh runs the wrapper, with HOME and a PATH that starts with the
+// real folder of the node running install (symlinks resolved: fnm's per-shell folder is a symlink
+// fnm later removes), then the installing session's PATH (so launchd finds claude's helpers and
+// gh). A node upgrade takes `/ship:shift install` again, as a plugin update already does.
+export function jobFor(dirs, env = process.env, node = process.execPath) {
+  const path = [dirname(realpathSync(node)), env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin"].join(":");
   return {
     label: LABEL, programArgs: ["/bin/sh", dirs.wrapper], workingDirectory: dirs.dir, log: dirs.launchdLog,
-    env: { PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", HOME: env.HOME || homedir() },
+    env: { PATH: path, HOME: env.HOME || homedir() },
   };
 }
 
