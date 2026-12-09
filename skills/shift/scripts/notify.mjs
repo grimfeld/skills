@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Telling the owner (spec #316, ticket #330): a desktop notification on the Mac when a crucial
-// decision waits for them or the shift's token fails, each once; a failing token also holds every
-// start of a pass (dispatch, relaunch, green jobs and re-runs, copies) until it works again.
+// decision waits for them or the shift's GitHub login fails, each once; a failing login also holds
+// every start of a pass (dispatch, relaunch, copies, recoveries) until it works again. The shift
+// runs in the owner's own `/loop /ship:shift` session, so its GitHub access is the owner's `gh` login.
 // shift.mjs hands these command lines here.
 //
-//   token [--missing]
-//     Checks the pass's GH_TOKEN with `gh api user` (--missing: the wrapper couldn't read it from
-//     the Keychain, so there is none to check), records the result in notified.json and notifies
+//   token
+//     Checks the owner's `gh` login with `gh api user`, records the result in notified.json and notifies
 //     on the first failure of an episode. Prints {ok, state: ok|missing|expired|unknown, why,
 //     since?, notified}. `unknown` (the network, GitHub down) isn't a token failure: it keeps
 //     the last state. Never prints the token.
@@ -29,13 +29,13 @@ import { PRIVATE_FILE, isObject, isRepo, privateDirs, shiftDirs } from "./config
 import { join } from "node:path";
 
 export const FAILING = Object.freeze(["missing", "expired"]);
-const MISSING_WHY = "no token in the Keychain (service ship-shift, account github)";
+const MISSING_WHY = "gh isn't logged in";
 // Text for a notification: one line, tokens redacted, no markup.
 const plain = (text, max) => scrub(String(text ?? "")).replace(/[<>]/g, "").slice(0, max);
 
 // --- the token's health
 
-// The check's outcome → {state, why}. hasToken: GH_TOKEN was set (the wrapper read it); status and
+// The check's outcome → {state, why}. hasToken: false when gh has no login at all; status and
 // stderr: `gh api user`'s. A 401 is a token GitHub refuses (expired or revoked); any other failure
 // (no network, GitHub down) says nothing about the token: `unknown`.
 export function tokenState({ hasToken, status, stderr = "" }) {
@@ -48,8 +48,8 @@ export function tokenState({ hasToken, status, stderr = "" }) {
 
 export const tokenFailing = (notified) => FAILING.includes(notified?.token?.state);
 
-const TOKEN_TITLE = "Ship: the shift's token failed";
-const tokenMessage = ({ state, why }) => plain(state === "missing" ? "No token in the Keychain: nothing is dispatched. Run /ship:shift install." : `The token is ${state}${why ? ` (${why})` : ""}: nothing is dispatched until a new one is stored.`, 200);
+const TOKEN_TITLE = "Ship: the shift's GitHub login failed";
+const tokenMessage = ({ state, why }) => plain(state === "missing" ? "gh isn't logged in: nothing is dispatched. Run gh auth login." : `Your gh login is ${state}${why ? ` (${why})` : ""}: nothing is dispatched until you run gh auth login.`, 200);
 
 // What to record and raise after a check. One notification per failure episode: from the first
 // failing check until one succeeds. `unknown` changes nothing. → {send, next}.
@@ -62,21 +62,21 @@ export function tokenPlan(notified, check, now = new Date()) {
   return { send: [{ title: TOKEN_TITLE, message: tokenMessage(check) }], next: { ...prev, token: { state: check.state, since: now.toISOString(), why: check.why } } };
 }
 
-// A plan with nothing started while the token fails: queue's dispatch and relaunch, green-plan's
-// start and rerun, copies' prepare and refresh, recover's recoveries emptied, and `token` naming
+// A plan with nothing started while the owner's gh login fails: queue's dispatch and relaunch,
+// copies' prepare and refresh, recover's recoveries emptied, and `token` naming
 // the failure.
 export function holdForToken(plan, notified) {
   if (!tokenFailing(notified)) return plan;
   const held = { ...plan };
-  for (const k of ["dispatch", "relaunch", "start", "rerun", "prepare", "refresh", "recover"]) if (Array.isArray(held[k])) held[k] = [];
+  for (const k of ["dispatch", "relaunch", "prepare", "refresh", "recover"]) if (Array.isArray(held[k])) held[k] = [];
   return { ...held, token: notified.token.state };
 }
 
-// The commands that start something on their own (a session, a message into one, a green job, a
-// copy's preparer): shift.mjs refuses them while the token fails, whatever the plan said.
-export const STARTS = Object.freeze(["start-cloud", "follow-up", "green-start", "prepare-copy"]);
+// The commands that start something on their own (a copy's preparer): shift.mjs refuses them while
+// the login fails, whatever the plan said.
+export const STARTS = Object.freeze(["prepare-copy"]);
 export function refuseWhileFailing(cmd, notified) {
-  if (STARTS.includes(cmd) && tokenFailing(notified)) throw new Error(`the shift's token is ${notified.token.state}: ${cmd} starts nothing until it works`);
+  if (STARTS.includes(cmd) && tokenFailing(notified)) throw new Error(`your gh login is ${notified.token.state}: ${cmd} starts nothing until it works`);
 }
 
 // --- crucial decisions waiting
@@ -173,11 +173,12 @@ export function writeNotified(notified, env = process.env) {
   renameSync(tmp, file);
 }
 
-// Runs `gh api user` with the pass's GH_TOKEN. Its output goes nowhere but tokenState.
-export function checkToken(env = process.env, { missing = false } = {}) {
-  if (missing || !env.GH_TOKEN) return tokenState({ hasToken: false });
-  const r = spawnSync("gh", ["api", "user", "--jq", ".login"], { env, encoding: "utf8", timeout: 30_000 });
-  return tokenState({ hasToken: true, status: r.error ? 1 : r.status, stderr: r.error ? r.error.message : r.stderr });
+// Runs `gh api user` with the owner's gh login. Its output goes nowhere but tokenState.
+export function checkToken(env = process.env) {
+  const r = spawnSync(env.SHIP_GH || "gh", ["api", "user", "--jq", ".login"], { env, encoding: "utf8", timeout: 30_000 });
+  const stderr = r.error ? r.error.message : r.stderr;
+  const loggedOut = /gh auth login|not logged in/i.test(String(stderr ?? ""));
+  return tokenState({ hasToken: !loggedOut, status: r.error ? 1 : r.status, stderr });
 }
 
 // --- the command line
@@ -188,7 +189,7 @@ export function main(argv, env = process.env) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "token": {
-      const check = checkToken(env, { missing: rest.includes("--missing") });
+      const check = checkToken(env);
       const { send, next } = tokenPlan(readNotified(env), check);
       writeNotified(next, env);
       for (const n of send) raise(n, env);
@@ -204,7 +205,7 @@ export function main(argv, env = process.env) {
       return print({ sent: send, waiting: decisionWaits(repos).length });
     }
     default:
-      throw new Error("usage: notify.mjs token [--missing]|notify < pass.json");
+      throw new Error("usage: notify.mjs token|notify < pass.json");
   }
 }
 

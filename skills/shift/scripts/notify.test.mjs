@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { tokenState, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT } from "./notify.mjs";
+import { tokenState, checkToken, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT, STARTS } from "./notify.mjs";
 import { renderStatus, tokenLines } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -18,11 +18,32 @@ const stuckIssue = (number, reason, at = ago(30), association = "OWNER") => ({ n
 
 // --- the token's health
 
-test("token: a check that succeeds is ok; none in GH_TOKEN is missing; a 401 is expired", () => {
+// A gh stand-in for checkToken ($SHIP_GH): records its arguments, then runs `body`.
+function fakeGh(body) {
+  const dir = mkdtempSync(join(tmpdir(), "shift-gh-"));
+  const bin = join(dir, "gh");
+  writeFileSync(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\n${body}\n`, { mode: 0o755 });
+  return { bin, args: () => readFileSync(join(dir, "args"), "utf8") };
+}
+const NOT_LOGGED_IN = `echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2; exit 4`;
+
+test("token: a check that succeeds is ok; gh with no login is missing; a 401 is expired", () => {
   assert.deepEqual(tokenState({ hasToken: true, status: 0, stderr: "" }), { state: "ok", why: "" });
-  assert.deepEqual(tokenState({ hasToken: false }), { state: "missing", why: "no token in the Keychain (service ship-shift, account github)" });
+  assert.deepEqual(tokenState({ hasToken: false }), { state: "missing", why: "gh isn't logged in" });
   assert.equal(tokenState({ hasToken: true, status: 1, stderr: "gh: Bad credentials (HTTP 401)\n" }).state, "expired");
   assert.equal(tokenState({ hasToken: true, status: 1, stderr: "HTTP 401: Unauthorized" }).state, "expired");
+});
+
+test("token: checkToken asks the owner's gh login (`gh api user`), with no GH_TOKEN needed", () => {
+  const ok = fakeGh("echo octocat");
+  const env = { PATH: process.env.PATH, SHIP_GH: ok.bin };
+  assert.deepEqual(checkToken(env), { state: "ok", why: "" });
+  assert.equal(ok.args(), "api user --jq .login\n");
+  assert.deepEqual(checkToken({ ...env, SHIP_GH: fakeGh(NOT_LOGGED_IN).bin }), { state: "missing", why: "gh isn't logged in" });
+  assert.deepEqual(checkToken({ ...env, SHIP_GH: fakeGh(`echo "error: not logged in to github.com" >&2; exit 1`).bin }).state, "missing");
+  const expired = checkToken({ ...env, SHIP_GH: fakeGh(`echo "gh: Bad credentials (HTTP 401)" >&2; exit 1`).bin });
+  assert.deepEqual(expired, { state: "expired", why: "gh: Bad credentials (HTTP 401)" });
+  assert.equal(checkToken({ ...env, SHIP_GH: fakeGh(`echo "error connecting to api.github.com" >&2; exit 1`).bin }).state, "unknown");
 });
 
 test("token: another failure (the network, GitHub down) is unknown, not a token failure", () => {
@@ -39,7 +60,10 @@ test("token: the reason never carries a token-shaped string", () => {
 test("token: notifies on the first failing check, not again while it keeps failing, and again after it worked", () => {
   const first = tokenPlan({}, { state: "expired", why: "HTTP 401" }, NOW);
   assert.equal(first.send.length, 1);
+  assert.equal(first.send[0].title, "Ship: the shift's GitHub login failed");
   assert.match(first.send[0].message, /expired/);
+  assert.match(first.send[0].message, /gh auth login/);
+  assert.equal(tokenPlan({}, { state: "missing", why: "gh isn't logged in" }, NOW).send[0].message, "gh isn't logged in: nothing is dispatched. Run gh auth login.");
   assert.equal(first.next.token.state, "expired");
   assert.equal(first.next.token.since, NOW.toISOString());
 
@@ -63,7 +87,7 @@ test("token: an unknown check keeps the last state and notifies nothing", () => 
   assert.deepEqual(tokenPlan({}, { state: "unknown", why: "offline" }, NOW).send, []);
 });
 
-test("token: a failing one holds the pass's starts: no dispatch, no relaunch, no green job or re-run, no copy", () => {
+test("token: a failing one holds the pass's starts: no dispatch, no relaunch, no copy, no recovery", () => {
   const failing = { token: { state: "missing", since: ago(5), why: "no token" } };
   assert.equal(tokenFailing(failing), true);
   assert.equal(tokenFailing({ token: { state: "ok" } }), false);
@@ -71,8 +95,10 @@ test("token: a failing one holds the pass's starts: no dispatch, no relaunch, no
   const plan = { cap: 4, inFlight: 1, dispatch: [{ repo: "a/b", number: 1 }], relaunch: [{ repo: "a/b", record: "r" }], uncommented: [], skipped: [] };
   assert.deepEqual(holdForToken(plan, failing), { ...plan, dispatch: [], relaunch: [], token: "missing" });
   assert.equal(holdForToken(plan, {}), plan);
-  const green = { start: [{ pr: 1 }], rerun: [{ pr: 2 }], running: [], waiting: [], none: [] };
-  assert.deepEqual(holdForToken(green, failing), { ...green, start: [], rerun: [], token: "missing" });
+  const copies = { prepare: [{ pr: 1 }], refresh: [{ pr: 2 }], remove: [{ pr: 3 }] };
+  assert.deepEqual(holdForToken(copies, failing), { ...copies, prepare: [], refresh: [], token: "missing" });
+  const recoveries = { recover: [{ number: 7 }], report: [{ number: 8 }] };
+  assert.deepEqual(holdForToken(recoveries, failing), { ...recoveries, recover: [], token: "missing" });
 });
 
 // --- crucial decisions waiting
@@ -137,27 +163,28 @@ test("notification: osascript gets the text as arguments, never inside the scrip
 
 // --- status
 
-test("status: a failing token is said first, then the rest", () => {
-  const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [] }], installed: false, lastPass: { at: ago(4) }, now: NOW, token: { state: "expired", since: ago(30), why: "HTTP 401" } });
+test("status: a failing login is said first, then the rest", () => {
+  const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [] }], lastPass: { at: ago(4) }, now: NOW, token: { state: "expired", since: ago(30), why: "HTTP 401" } });
   const lines = text.split("\n");
-  assert.match(lines[0], /^The shift's token failed at 11:30 \(expired: HTTP 401\): no pass dispatches until it works\./);
-  assert.match(lines[1], /install/);
+  assert.equal(lines[0], "The shift's GitHub login failed at 11:30 (expired: HTTP 401): no pass dispatches until it works. Run `gh auth login` on the Mac.");
+  assert.match(lines[1], /^Last pass 11:56; next pass about 12:06\.$/);
   assert.match(text, /acme\/app: nothing building/);
 });
 
 test("status: a working or never-checked token says nothing", () => {
   assert.deepEqual(tokenLines(null, NOW), []);
   assert.deepEqual(tokenLines({ state: "ok" }, NOW), []);
-  assert.match(tokenLines({ state: "missing", since: ago(3), why: "no token" }, NOW)[0], /missing/);
+  assert.equal(tokenLines({ state: "missing", since: ago(3), why: "gh isn't logged in" }, NOW)[0], "The shift's GitHub login failed at 11:57 (missing: gh isn't logged in): no pass dispatches until it works. Run `gh auth login` on the Mac.");
 });
 
 // --- the command line
 
 const run = (args, home, input = "", env = {}) => spawnSync(process.execPath, [script, ...args], { input, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, SHIP_HOME: join(home, ".ship"), SHIP_NO_NOTIFY: "1", ...env } });
 
-test("cli: `token --missing` records the failure, notifies once, and queue then dispatches nothing", () => {
+test("cli: `token` with gh not logged in records the failure, notifies once, and queue then dispatches nothing", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
-  const first = run(["token", "--missing"], home);
+  const loggedOut = { SHIP_GH: fakeGh(NOT_LOGGED_IN).bin };
+  const first = run(["token"], home, "", loggedOut);
   assert.equal(first.status, 0, first.stderr);
   const out = JSON.parse(first.stdout);
   assert.equal(out.ok, false);
@@ -165,7 +192,7 @@ test("cli: `token --missing` records the failure, notifies once, and queue then 
   assert.equal(out.notified, true);
   const file = join(home, ".ship", "shift", "notified.json");
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.equal(JSON.parse(run(["token", "--missing"], home).stdout).notified, false);
+  assert.equal(JSON.parse(run(["token"], home, "", loggedOut).stdout).notified, false);
 
   writeFileSync(join(home, ".ship", "shift", "config.json"), JSON.stringify({ repos: ["acme/app"] }));
   const pass = { repos: [{ repo: "acme/app", shipping: "", issues: [{ number: 1, title: "x", labels: [{ name: "spec:ready" }], created_at: ago(60), comments: [] }] }] };
@@ -176,16 +203,17 @@ test("cli: `token --missing` records the failure, notifies once, and queue then 
   assert.equal(plan.token, "missing");
 });
 
-test("cli: `token` with GH_TOKEN checks it with gh, and never prints it", () => {
+test("cli: `token` checks the owner's gh login, and never prints a token", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
-  const bin = join(home, "bin");
-  spawnSync("mkdir", ["-p", bin]);
-  writeFileSync(join(bin, "gh"), '#!/bin/sh\necho "gh: Bad credentials (HTTP 401)" >&2\nexit 1\n', { mode: 0o755 });
-  const r = run(["token"], home, "", { PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "github_pat_SECRET0123456789abcdef" });
+  const gh = fakeGh(`echo "gh: Bad credentials (HTTP 401)" >&2; exit 1`);
+  const r = run(["token"], home, "", { SHIP_GH: gh.bin, GH_TOKEN: "github_pat_SECRET0123456789abcdef" });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!r.stdout.includes("SECRET") && !r.stderr.includes("SECRET"));
   assert.equal(JSON.parse(r.stdout).state, "expired");
   assert.ok(!readFileSync(join(home, ".ship", "shift", "notified.json"), "utf8").includes("SECRET"));
+  assert.equal(gh.args(), "api user --jq .login\n");
+  const ok = run(["token"], home, "", { SHIP_GH: fakeGh("echo octocat").bin });
+  assert.deepEqual([JSON.parse(ok.stdout).ok, JSON.parse(ok.stdout).state], [true, "ok"]);
 });
 
 test("cli: `notify` notifies each crucial decision once", () => {
@@ -197,19 +225,13 @@ test("cli: `notify` notifies each crucial decision once", () => {
   assert.deepEqual(JSON.parse(run(["notify"], home, pass).stdout).sent, []);
 });
 
-test("cli: while the token fails, shift.mjs refuses every start: start-cloud, follow-up, green-start, prepare-copy, and recover acts on nothing", () => {
+test("cli: while the login fails, shift.mjs refuses every start (prepare-copy), and recover acts on nothing", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-notify-"));
-  assert.equal(run(["token", "--missing"], home).status, 0);
-  for (const args of [
-    ["start-cloud", "--repo", "acme/app", "--spec", "7"],
-    ["follow-up", "--session", "cse_1", "--message", "nudge"],
-    ["green-start", "--repo", "acme/app", "--pr", "4", "--branch", "spec/7-x", "--head", "a".repeat(40), "--action", "merge"],
-    ["prepare-copy", "--repo", "acme/app", "--pr", "4"],
-  ]) {
-    const r = run(args, home, "", { SHIP_CLAUDE: "/bin/false" });
-    assert.equal(r.status, 1, args[0]);
-    assert.match(r.stderr, /token is missing: .* starts nothing/, args[0]);
-  }
+  assert.equal(run(["token"], home, "", { SHIP_GH: fakeGh(NOT_LOGGED_IN).bin }).status, 0);
+  assert.deepEqual(STARTS, ["prepare-copy"]);
+  const r0 = run(["prepare-copy", "--repo", "acme/app", "--pr", "4"], home);
+  assert.equal(r0.status, 1);
+  assert.match(r0.stderr, /^shift: your gh login is missing: prepare-copy starts nothing until it works/);
   // A cloud build quiet for 5 hours would get a nudge; held, none.
   const at = new Date(Date.now() - 300 * 60_000).toISOString();
   const issue = { number: 7, labels: [{ name: "spec:building" }], created_at: at, comments: [{ body: `<!-- night-shift ${JSON.stringify({ status: "dispatched", shift: "shift", host: "cloud", session: "cse_1" })} -->\nx`, created_at: at, author_association: "OWNER" }] };

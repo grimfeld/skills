@@ -215,21 +215,22 @@ test("supervise: classifyBuilds classifies every dispatched build of every repo,
 
 // --- status
 
-test("status: the next pass is the last one plus the job's interval; overdue says so", () => {
+test("status: the next pass is the last one plus the loop's interval; overdue says so", () => {
   assert.deepEqual(nextPass({ at: ago(4) }, NOW, 600), { at: "2026-12-08T12:06:00.000Z", overdue: false });
   assert.equal(nextPass({ at: ago(25) }, NOW, 600).overdue, true);
   assert.equal(nextPass(null, NOW, 600), null);
 });
 
 test("status: with no repos it says to run add, and nothing else", () => {
-  assert.equal(renderStatus({ repos: [], installed: true, now: NOW }), "No repos yet: run `/ship:shift add <owner/repo>`\n");
+  assert.equal(renderStatus({ repos: [], now: NOW }), "No repos yet: run `/ship:shift add <owner/repo>`\n");
 });
 
-test("status: with the job not installed it says to run install first, then the repos", () => {
-  const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [] }], installed: false, now: NOW });
+test("status: with no pass yet it says to start the `/loop /ship:shift` session first, then the repos", () => {
+  const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [] }], now: NOW });
   const lines = text.split("\n");
-  assert.equal(lines[0], "The shift isn't installed: run `/ship:shift install` on your Mac.");
+  assert.equal(lines[0], "No pass has run yet: start the shift with `/loop /ship:shift` in a session of its own.");
   assert.ok(lines.includes("acme/app: nothing building, nothing waits for you."));
+  assert.doesNotMatch(text, /install/);
 });
 
 test("status: per repo, the builds (host, since when, state) and what waits for the owner, then the next pass", () => {
@@ -240,7 +241,7 @@ test("status: per repo, the builds (host, since when, state) and what waits for 
     { number: 4, kind: "spec", host: "cloud", since: ago(300), state: "stuck", why: "decision" },
   ];
   const waits = [{ number: 4, what: "stuck", why: "decision" }, { number: 40, pr: true, spec: 7, what: "review" }];
-  const text = renderStatus({ repos: [{ repo: "acme/app", builds, waits }], installed: true, lastPass: { at: ago(4) }, now: NOW });
+  const text = renderStatus({ repos: [{ repo: "acme/app", builds, waits }], lastPass: { at: ago(4) }, now: NOW });
   assert.equal(text, [
     "Last pass 11:56; next pass about 12:06.",
     "",
@@ -257,10 +258,10 @@ test("status: per repo, the builds (host, since when, state) and what waits for 
 });
 
 test("status: an overdue pass and an unreachable repo are said", () => {
-  const text = renderStatus({ repos: [{ repo: "acme/app", reachable: false, builds: [], waits: [] }], installed: true, lastPass: { at: ago(40) }, now: NOW });
-  assert.match(text, /^Last pass 11:20; a pass is overdue: is the Mac awake and the job loaded\?/);
-  assert.match(text, /acme\/app: the shift's token can't reach it/);
-  assert.match(renderStatus({ repos: [{ repo: "a/b", builds: [], waits: [] }], installed: true, now: NOW }), /^No pass has run yet/);
+  const text = renderStatus({ repos: [{ repo: "acme/app", reachable: false, builds: [], waits: [] }], lastPass: { at: ago(40) }, now: NOW });
+  assert.match(text, /^Last pass 11:20; a pass is overdue: is the `\/loop \/ship:shift` session still running, and the Mac awake\?\n/);
+  assert.match(text, /^acme\/app: your gh login can't reach it$/m);
+  assert.match(renderStatus({ repos: [{ repo: "a/b", builds: [], waits: [] }], now: NOW }), /^No pass has run yet/);
 });
 
 test("status: what waits for the owner is stuck specs and ready build PRs; changes-requested and ship PRs don't", () => {
@@ -350,8 +351,8 @@ test("cli: classify prints the pass's builds; status prints the text, with no re
   const t = spawnSync(process.execPath, [script, "status", "--status", passFile], { env, encoding: "utf8" });
   assert.equal(t.status, 0, t.stderr);
   const lines = t.stdout.split("\n");
-  assert.equal(lines[0], "The shift isn't installed: run `/ship:shift install` on your Mac.");
-  assert.match(lines[1], /^Last pass \d\d:\d\d; none is scheduled until it is installed\.$/);
+  assert.match(lines[0], /^Last pass \d\d:\d\d; next pass about \d\d:\d\d\.$/);
+  assert.doesNotMatch(t.stdout, /install/);
   assert.ok(t.stdout.includes("    #3 in the cloud since"), t.stdout);
 });
 

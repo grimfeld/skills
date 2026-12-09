@@ -1438,7 +1438,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       el("p", { class: "sr-only", role: "status", text: "Loading the shift's report" })],
     // No database here, no snapshot yet, or a read that failed (its code on hover).
     unreported: ({ code }) => [el("p", { class: "shift-off", ...(code ? { title: `Couldn't read the shift's snapshot (${code})` } : {}) },
-      "The shift hasn't reported. Is ", el("code", { text: "/ship:shift install" }), " done?")],
+      "The shift hasn't reported. Is ", el("code", { text: "/loop /ship:shift" }), " running?")],
     malformed: () => [el("p", { class: "shift-off", text: "shift: no data" })],
     reported: ({ snapshot }) => renderSnapshot(snapshot),
   };

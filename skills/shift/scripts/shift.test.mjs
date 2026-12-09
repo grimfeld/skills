@@ -8,7 +8,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
 import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
-import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, passArgv, renderPlist, renderWrapper, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt, startedSession, passTools } from "./shift.mjs";
+import { editRoutines, isRoutineId, readShipping, routinesFor, shippingArgs } from "./config.mjs";
+import { DEFAULT_CONFIG, parseConfig, addRepo, removeRepo, shiftPaused, listLines, shiftDirs, acquireLock, releaseLock, takeOverLock, isManaged, capFor, dispatchedComment, queue, isUsageLimit, resetFrom, limitReset, logEvent, passPlan, lastDispatchedRepo, cloudPrompt } from "./shift.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 
@@ -17,13 +18,13 @@ const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 test("config: a missing or empty file is the defaults: no repos, 1 build 08:00–20:00, 4 otherwise", () => {
   const defaults = { version: 1, repos: [], caps: { day: 1, night: 4 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null };
   assert.deepEqual(DEFAULT_CONFIG, defaults);
-  assert.deepEqual(parseConfig(undefined), { ...defaults, warnings: [] });
-  assert.deepEqual(parseConfig(""), { ...defaults, warnings: [] });
+  assert.deepEqual(parseConfig(undefined), { ...defaults, routines: {}, warnings: [] });
+  assert.deepEqual(parseConfig(""), { ...defaults, routines: {}, warnings: [] });
 });
 
 test("config: missing keys take their defaults, set ones are kept", () => {
   assert.deepEqual(parseConfig('{"repos":["acme/app"],"caps":{"night":6}}'), {
-    version: 1, repos: ["acme/app"], caps: { day: 1, night: 6 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null, warnings: [],
+    version: 1, repos: ["acme/app"], caps: { day: 1, night: 6 }, hours: { dayStart: "08:00", dayEnd: "20:00" }, dashboard: null, routines: {}, warnings: [],
   });
   assert.deepEqual(parseConfig('{"hours":{"dayStart":"07:30"}}').hours, { dayStart: "07:30", dayEnd: "20:00" });
 });
@@ -42,6 +43,59 @@ test("config: a malformed value takes its default, with a warning naming it", ()
 test("config: a file that isn't a JSON object fails, so add never overwrites it", () => {
   assert.throws(() => parseConfig("{oops"), /config\.json is not JSON/);
   assert.throws(() => parseConfig("[]"), /config\.json is not a JSON object/);
+});
+
+// --- builder routines
+
+const T1 = "trig_01AbCdEfGh";
+const T2 = "trig_02ZyXwVuTs";
+
+test("routines: a routine id is trig_ and 8 to 64 letters or digits", () => {
+  for (const id of [T1, "trig_" + "a".repeat(64)]) assert.equal(isRoutineId(id), true, id);
+  for (const id of ["trig_short", "trig_" + "a".repeat(65), "trig_01AbCdEf-h", "TRIG_01AbCdEfGh", "01AbCdEfGh", "", null, 5]) assert.equal(isRoutineId(id), false, String(id));
+});
+
+test("routines: parsed per repo, duplicates dropped; a bad repo, a non-array or a bad id is dropped with a warning", () => {
+  const c = parseConfig(JSON.stringify({ routines: { "acme/app": [T1, T1, "nope"], "not a repo": [T1], "acme/site": T2, "acme/web": [T2] } }));
+  assert.deepEqual(c.routines, { "acme/app": [T1], "acme/web": [T2] });
+  assert.equal(c.warnings.length, 3);
+  assert.match(c.warnings.join("\n"), /routines\.acme\/app: ignoring ids/);
+  assert.match(c.warnings.join("\n"), /routines: ignoring "not a repo"/);
+  assert.match(c.warnings.join("\n"), /routines: ignoring "acme\/site"/);
+  // A repo left with no good id isn't kept.
+  assert.deepEqual(parseConfig(JSON.stringify({ routines: { "acme/app": ["nope"] } })).routines, {});
+});
+
+test("routines: a value that isn't an object is no routines, with a warning", () => {
+  for (const routines of [[T1], "trig", 3, null]) {
+    const c = parseConfig(JSON.stringify({ routines }));
+    assert.deepEqual(c.routines, {}, JSON.stringify(routines));
+    assert.deepEqual(c.warnings, ["routines is not an object: no builder routines"], JSON.stringify(routines));
+  }
+});
+
+test("routines: routinesFor reads a repo's in any letter case, [] when none, and a copy", () => {
+  const c = { ...parseConfig(""), routines: { "Acme/App": [T1, T2] } };
+  assert.deepEqual(routinesFor(c, "acme/app"), [T1, T2]);
+  assert.deepEqual(routinesFor(c, "acme/site"), []);
+  assert.deepEqual(routinesFor(parseConfig(""), "acme/app"), []);
+  routinesFor(c, "acme/app").push("x");
+  assert.deepEqual(c.routines["Acme/App"], [T1, T2]);
+});
+
+test("routines: editRoutines adds once and removes, dropping the repo when empty; a bad id throws", () => {
+  const base = { ...parseConfig(""), repos: ["acme/app"], routines: { "acme/web": [T2] } };
+  const one = editRoutines(base, "acme/app", { add: T1 });
+  assert.deepEqual(one.routines, { "acme/web": [T2], "acme/app": [T1] });
+  assert.deepEqual(one.repos, ["acme/app"]);
+  assert.deepEqual(base.routines, { "acme/web": [T2] }, "the config given is left as it was");
+  const again = editRoutines(one, "ACME/APP", { add: T1 });
+  assert.deepEqual(routinesFor(again, "acme/app"), [T1]);
+  assert.equal(Object.keys(again.routines).length, 2, "the same repo in another case is one key");
+  assert.deepEqual(editRoutines(one, "acme/app", { remove: T1 }).routines, { "acme/web": [T2] });
+  assert.deepEqual(editRoutines(one, "acme/app", { remove: T2 }).routines, one.routines);
+  for (const bad of [{ add: "trig_x" }, { remove: "nope" }, { add: "" }]) assert.throws(() => editRoutines(one, "acme/app", bad), /not a routine id/, JSON.stringify(bad));
+  assert.throws(() => editRoutines(one, "not a repo", { add: T1 }), /repo/);
 });
 
 // --- repos
@@ -101,7 +155,7 @@ test("list: no repos says to run /ship:shift add", () => {
   assert.equal(listLines(config([]), {}), "No repos yet: run `/ship:shift add <owner/repo>`\n");
 });
 
-test("list: one line per repo, flagging the ones the token can't reach and the paused ones", () => {
+test("list: one line per repo, flagging the ones your gh login can't reach and the paused ones", () => {
   const status = {
     "acme/app": { reachable: true, shipping: "- **Shift:** running\n" },
     "acme/site": { reachable: true, shipping: "- **Shift:** paused\n" },
@@ -110,14 +164,14 @@ test("list: one line per repo, flagging the ones the token can't reach and the p
   assert.equal(listLines(config(["acme/app", "acme/site", "acme/gone"]), status), [
     "acme/app",
     "acme/site: paused (its shipping.md says `Shift: paused`)",
-    "acme/gone: the shift's token can't reach it",
+    "acme/gone: your gh login can't reach it",
     "",
   ].join("\n"));
 });
 
 test("list: status is matched in any letter case; a repo with no status gets no flag", () => {
   assert.equal(listLines(config(["Acme/App", "acme/new"]), { "acme/app": { reachable: false } }),
-    "Acme/App: the shift's token can't reach it\nacme/new\n");
+    "Acme/App: your gh login can't reach it\nacme/new\n");
 });
 
 // --- managed (night-shift and day-shift refuse a managed repo)
@@ -134,6 +188,32 @@ test("managed: a listed repo is managed in any letter case; another, or none lis
 function cli(home, ...argv) {
   return spawnSync("node", [script, ...argv], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home } });
 }
+
+test("cli: routines records a repo's builder routines in the config, private, and prints them", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  const file = join(home, "shift", "config.json");
+  let out = cli(home, "routines", "acme/app");
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { repo: "acme/app", routines: [] });
+  out = cli(home, "routines", "acme/app", "--add", T1);
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), { repo: "acme/app", routines: [T1] });
+  cli(home, "routines", "acme/app", "--add", T2);
+  assert.deepEqual(JSON.parse(cli(home, "routines", "ACME/APP").stdout).routines, [T1, T2]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).routines, { "acme/app": [T1, T2] });
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  out = cli(home, "routines", "acme/app", "--remove", T1);
+  assert.deepEqual(JSON.parse(out.stdout).routines, [T2]);
+  cli(home, "routines", "acme/app", "--remove", T2);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).routines ?? {}, {});
+  const before = readFileSync(file, "utf8");
+  for (const argv of [["acme/app", "--add", "not-an-id"], ["not a repo"], []]) {
+    out = cli(home, "routines", ...argv);
+    assert.equal(out.status, 1, argv.join(" "));
+    assert.match(out.stderr, /^shift: /, argv.join(" "));
+  }
+  assert.equal(readFileSync(file, "utf8"), before, "a refused edit leaves the file as it was");
+});
 
 test("cli: dashboard stores the Ship dashboard's link, --none clears it, and anything else is refused", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
@@ -224,176 +304,6 @@ test("cli: a bad name or a broken config fails with shift: on stderr, leaving th
   assert.match(out.stderr, /^shift: usage:/);
 });
 
-// --- the pass's command line
-
-test("pass: claude runs the skill headless in dontAsk mode, never with --bare", () => {
-  const argv = passArgv();
-  assert.deepEqual(argv.slice(0, 4), ["-p", "/ship:shift", "--permission-mode", "dontAsk"]);
-  assert.ok(!argv.includes("--bare"));
-  assert.ok(!argv.some((a) => /--bare/.test(a)));
-});
-
-// The pass's tools for a plugin at /p and a shift directory under /h, as install renders them.
-const TOOLS = passTools({ root: "/p", tmp: "/h/.ship/shift/tmp" });
-
-// Whether a Bash command matches one of the pass's Bash(<prefix>:*) rules.
-const passAllows = (cmd, tools = TOOLS) => tools.some((t) => {
-  const m = t.match(/^Bash\((.*):\*\)$/);
-  return m && (cmd === m[1] || cmd.startsWith(`${m[1]} `));
-});
-
-test("pass: the tools allow every command dispatch runs, and claude only through shift.mjs start-cloud", () => {
-  for (const cmd of [
-    "node /p/skills/shift/scripts/shift.mjs queue",
-    "node /p/skills/shift/scripts/shift.mjs start-cloud --repo acme/app --spec 12",
-    "node /p/skills/day-shift/scripts/mac-runner.mjs start --repo acme/app --shift shift --no-run",
-    "node /p/skills/day-shift/scripts/mac-runner.mjs launch --repo acme/app --records 20261208T220000Z-0-5",
-    "node /p/skills/shift/scripts/shift.mjs log",
-    "node /p/skills/shift/scripts/shift.mjs comment",
-    "node /p/skills/day-shift/scripts/day-shift.mjs stuck-comment --spec 12",
-    "gh api repos/acme/app/issues?labels=spec:ready",
-    "gh api repos/acme/app/labels -f name=priority:high",
-  ]) assert.ok(passAllows(cmd), cmd);
-  assert.ok(TOOLS.includes("Read"));
-  // The dashboard's database, for the snapshot each pass writes.
-  assert.ok(TOOLS.includes("ArtifactData"));
-  // A pass never runs claude itself: start-cloud spawns `claude --cloud` with a fixed argument list.
-  assert.equal(passAllows("claude --cloud x"), false);
-  assert.equal(passAllows("claude -p x"), false);
-});
-
-test("pass: no Keychain, no other node code, and files written only in the shift's tmp folder", () => {
-  for (const cmd of [
-    "security find-generic-password -s ship-shift -a github -w",
-    "node -e 1",
-    "node /p/skills/other/scripts/x.mjs",
-    "node /elsewhere/skills/shift/scripts/shift.mjs queue",
-    "mktemp -d",
-  ]) assert.equal(passAllows(cmd), false, cmd);
-  assert.ok(TOOLS.includes("Edit(//h/.ship/shift/tmp/**)"));
-  for (const tool of ["Write", "Edit", "Bash(node:*)"]) assert.equal(TOOLS.includes(tool), false, tool);
-  // The installed plugin's own scripts, by default.
-  assert.ok(passAllows(`node ${join(dirname(script), "shift.mjs")} queue`, passTools({ tmp: "/h/tmp" })));
-});
-
-test("pass: refuses a plugin or tmp path a rule can't hold", () => {
-  for (const root of ["/my plugins/ship", "/a,b", "/a(b)", "relative"]) assert.throws(() => passTools({ root, tmp: "/h/tmp" }), /path/, root);
-  assert.throws(() => passTools({ root: "/p", tmp: "/h a/tmp" }), /path/);
-});
-
-test("pass: an extra argument can't add --bare", () => {
-  assert.deepEqual(passArgv(["--model", "opus"]).slice(-2), ["--model", "opus"]);
-  assert.throws(() => passArgv(["--bare"]), /--bare/);
-  assert.throws(() => passArgv(["--bare=true"]), /--bare/);
-});
-
-// --- the launchd job
-
-// The plist's top-level dict as {key: value}: strings, integers, booleans, arrays of strings and
-// one level of nested dict. Enough to read back what renderPlist wrote, without a plist library.
-function readPlist(xml) {
-  assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<!DOCTYPE plist /);
-  const body = xml.match(/<plist version="1\.0">\s*<dict>([\s\S]*)<\/dict>\s*<\/plist>\s*$/);
-  assert.ok(body, "a plist with one top-level dict");
-  const unescape = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-  const value = /<key>([^<]*)<\/key>\s*(<string>([^<]*)<\/string>|<integer>(\d+)<\/integer>|<(true|false)\/>|<array>([\s\S]*?)<\/array>|<dict>([\s\S]*?)<\/dict>)/g;
-  const read = (text) => {
-    const out = {};
-    for (const m of text.matchAll(value)) {
-      const [, key, , str, int, bool, arr, dict] = m;
-      out[unescape(key)] = str !== undefined ? unescape(str)
-        : int !== undefined ? Number(int)
-        : bool !== undefined ? bool === "true"
-        : arr !== undefined ? [...arr.matchAll(/<string>([^<]*)<\/string>/g)].map((x) => unescape(x[1]))
-        : read(dict);
-    }
-    return out;
-  };
-  return read(body[1]);
-}
-
-const job = {
-  label: "ship.shift",
-  programArgs: ["/bin/sh", "/Users/o/.ship/shift/pass.sh"],
-  workingDirectory: "/Users/o/.ship/shift",
-  log: "/Users/o/.ship/shift/launchd.log",
-  env: { PATH: "/opt/homebrew/bin:/usr/bin:/bin", HOME: "/Users/o" },
-};
-
-test("plist: the job runs the wrapper every 600 seconds from the shift's directory, logging there", () => {
-  const p = readPlist(renderPlist(job));
-  assert.deepEqual(p, {
-    Label: "ship.shift",
-    ProgramArguments: ["/bin/sh", "/Users/o/.ship/shift/pass.sh"],
-    WorkingDirectory: "/Users/o/.ship/shift",
-    StartInterval: 600,
-    RunAtLoad: true,
-    StandardOutPath: "/Users/o/.ship/shift/launchd.log",
-    StandardErrorPath: "/Users/o/.ship/shift/launchd.log",
-    EnvironmentVariables: { PATH: "/opt/homebrew/bin:/usr/bin:/bin", HOME: "/Users/o" },
-  });
-});
-
-test("plist: values are escaped, so a path with & or < stays one string", () => {
-  const p = readPlist(renderPlist({ ...job, workingDirectory: "/Users/o/a & <b>", interval: 900 }));
-  assert.equal(p.WorkingDirectory, "/Users/o/a & <b>");
-  assert.equal(p.StartInterval, 900);
-});
-
-test("plist: refuses a relative path or a missing field", () => {
-  assert.throws(() => renderPlist({ ...job, workingDirectory: "shift" }), /absolute/);
-  assert.throws(() => renderPlist({ ...job, label: "" }), /label/);
-});
-
-test("plist: plutil -lint accepts the rendered job", (t) => {
-  if (spawnSync("plutil", ["-help"]).error) return t.skip("plutil isn't here (it ships with macOS)");
-  const file = join(mkdtempSync(join(tmpdir(), "shift-plist-")), "ship.shift.plist");
-  writeFileSync(file, renderPlist({ ...job, workingDirectory: "/Users/o/a & <b>" }));
-  const out = spawnSync("plutil", ["-lint", file], { encoding: "utf8" });
-  assert.equal(out.status, 0, out.stdout + out.stderr);
-});
-
-// --- the wrapper the job runs
-
-test("wrapper: reads the token from the Keychain into GH_TOKEN and runs one pass, never --bare", () => {
-  const sh = renderWrapper({ claude: "/Users/o/.local/bin/claude", dir: "/Users/o/.ship/shift" });
-  assert.match(sh, /^#!\/bin\/sh\n/);
-  assert.match(sh, /GH_TOKEN="\$\(\/usr\/bin\/security find-generic-password -s ship-shift -a github -w\)"/);
-  assert.match(sh, /export GH_TOKEN/);
-  assert.match(sh, /^cd '\/Users\/o\/\.ship\/shift' \|\| exit 1$/m);
-  const run = sh.split("\n").find((l) => l.startsWith("exec "));
-  assert.equal(run, `exec '/Users/o/.local/bin/claude' ${passArgv().map((a) => `'${a}'`).join(" ")}`);
-  assert.ok(!sh.includes("--bare"));
-});
-
-test("wrapper: with no token in the Keychain it says so and starts no pass", () => {
-  const dir = mkdtempSync(join(tmpdir(), "shift-wrap-"));
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  // A claude stand-in that records it ran; security is /usr/bin/security, absent off a Mac or failing without the item.
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho ran > '${dir}/ran'\n`, { mode: 0o755 });
-  const sh = renderWrapper({ claude: join(bin, "claude"), dir });
-  writeFileSync(join(dir, "pass.sh"), sh);
-  const out = spawnSync("/bin/sh", [join(dir, "pass.sh")], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", SHIP_HOME: join(dir, "ship"), SHIP_NO_NOTIFY: "1" } });
-  if (out.status === 0) return; // a Mac whose Keychain has the item: nothing to check here
-  assert.match(out.stderr, /no shift token in the Keychain/);
-  assert.throws(() => readFileSync(join(dir, "ran")));
-  // It records the missing token, which notifies the owner and holds the next passes' starts.
-  assert.equal(JSON.parse(readFileSync(join(dir, "ship", "shift", "notified.json"), "utf8")).token.state, "missing");
-});
-
-test("wrapper: records a missing token with node's and shift.mjs's absolute paths, the token never named", () => {
-  const sh = renderWrapper({ claude: "/c/claude", dir: "/d", node: "/n/node", script: "/p/shift.mjs" });
-  assert.match(sh, /^  '\/n\/node' '\/p\/shift\.mjs' token --missing >\/dev\/null 2>&1$/m);
-  assert.throws(() => renderWrapper({ claude: "/c/claude", dir: "/d", node: "node" }), /absolute/);
-});
-
-test("wrapper: quotes paths with spaces and quotes; refuses relative ones", () => {
-  const sh = renderWrapper({ claude: "/Users/o'b/bin/claude", dir: "/Users/o'b/my ship" });
-  assert.match(sh, /^cd '\/Users\/o'\\''b\/my ship' \|\| exit 1$/m);
-  assert.throws(() => renderWrapper({ claude: "claude", dir: "/x" }), /absolute/);
-});
-
 // --- the pass lock
 
 const lockDirs = () => shiftDirs({ SHIP_HOME: join(mkdtempSync(join(tmpdir(), "shift-lock-")), "ship") });
@@ -457,10 +367,7 @@ test("unlock: only the pass holding the lock releases it", () => {
   assert.equal(acquireLock(dirs, process.pid + 1).acquired, true);
 });
 
-// --- cli: lock, install-files, plist, paths
-
-const cliEnv = (home, user, ...argv) =>
-  spawnSync("node", [script, ...argv], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home, HOME: user } });
+// --- cli: lock
 
 test("cli: lock and unlock by pid, as JSON", () => {
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
@@ -475,49 +382,6 @@ test("cli: lock and unlock by pid, as JSON", () => {
   out = cli(home, "lock");
   assert.equal(out.status, 1);
   assert.match(out.stderr, /^shift: lock takes --pid/);
-});
-
-test("cli: install-files writes the wrapper in the shift's directory and the job in LaunchAgents", () => {
-  const root = mkdtempSync(join(tmpdir(), "shift-"));
-  const home = join(root, "ship");
-  const user = join(root, "user");
-  const claude = join(root, "claude");
-  writeFileSync(claude, "#!/bin/sh\n", { mode: 0o755 });
-  const out = cliEnv(home, user, "install-files", "--claude", claude);
-  assert.equal(out.status, 0, out.stderr);
-  const r = JSON.parse(out.stdout);
-  assert.equal(r.label, "ship.shift");
-  assert.equal(r.plist, join(user, "Library", "LaunchAgents", "ship.shift.plist"));
-  assert.equal(r.wrapper, join(home, "shift", "pass.sh"));
-  assert.equal(statSync(r.wrapper).mode & 0o777, 0o700);
-  assert.match(readFileSync(r.wrapper, "utf8"), /find-generic-password -s ship-shift -a github -w/);
-  const p = readPlist(readFileSync(r.plist, "utf8"));
-  assert.deepEqual(p.ProgramArguments, ["/bin/sh", r.wrapper]);
-  assert.equal(p.WorkingDirectory, join(home, "shift"));
-  assert.equal(p.StartInterval, 600);
-  assert.equal(p.StandardOutPath, join(home, "shift", "launchd.log"));
-  assert.equal(p.EnvironmentVariables.HOME, user);
-  assert.ok(!readFileSync(r.wrapper, "utf8").includes("--bare"));
-});
-
-test("cli: install-files refuses a claude that isn't an absolute path to a file", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
-  for (const args of [[], ["--claude", "claude"], ["--claude", "/nonexistent/claude"]]) {
-    const out = cli(home, "install-files", ...args);
-    assert.equal(out.status, 1);
-    assert.match(out.stderr, /^shift: .*claude/);
-  }
-});
-
-test("cli: paths names the job's files; there is no plist command", () => {
-  const root = mkdtempSync(join(tmpdir(), "shift-"));
-  const [home, user] = [join(root, "ship"), join(root, "user")];
-  assert.match(cliEnv(home, user, "plist").stderr, /^shift: usage:/);
-  const paths = JSON.parse(cliEnv(home, user, "paths").stdout);
-  assert.deepEqual(paths, {
-    label: "ship.shift", dir: join(home, "shift"), plist: join(user, "Library", "LaunchAgents", "ship.shift.plist"),
-    wrapper: join(home, "shift", "pass.sh"), launchdLog: join(home, "shift", "launchd.log"),
-  });
 });
 
 test("cli: managed prints whether the config lists the repo, in any letter case; no config file is false", () => {
@@ -877,94 +741,92 @@ test("cloud prompt: a bug is a bugs-only session run by fix-me", () => {
   assert.throws(() => cloudPrompt({ repo: "acme/app; rm", kind: "spec", number: 1 }), /repo/);
 });
 
-test("cloud start: the session id from claude's JSON output", () => {
-  assert.equal(startedSession('{"session_id":"session_01x","type":"result"}'), "session_01x");
-  assert.equal(startedSession('noise\n{"session_id":"session_02"}\n'), "session_02");
-  assert.equal(startedSession('{"session":{"id":"session_03"}}'), "session_03");
-  assert.equal(startedSession("not json"), null);
+test("cli: cloud-prompt prints the prompt a cloud build starts with, as text: the session check, then the issue", () => {
+  const spec = spawnSync("node", [script, "cloud-prompt", "--repo", "acme/app", "--spec", "12"], { encoding: "utf8" });
+  assert.equal(spec.status, 0, spec.stderr);
+  assert.equal(spec.stdout, cloudPrompt({ repo: "acme/app", kind: "spec", number: 12 }));
+  assert.ok(spec.stdout.startsWith("## Session check (first)"));
+  assert.match(spec.stdout, /On each issue of this session \(#12\)/);
+  const resume = spawnSync("node", [script, "cloud-prompt", "--repo", "acme/app", "--spec", "12", "--resume"], { encoding: "utf8" });
+  assert.equal(resume.status, 0, resume.stderr);
+  assert.match(resume.stdout, /`#12 unattended resume`/);
+  const bug = spawnSync("node", [script, "cloud-prompt", "--repo", "acme/app", "--bug", "20"], { encoding: "utf8" });
+  assert.equal(bug.status, 0, bug.stderr);
+  assert.match(bug.stdout, /#20: \/ship:fix-me #20 unattended/);
 });
 
-test("cloud start: an error result, or a bare id, is no session", () => {
-  assert.equal(startedSession('{"type":"result","is_error":true,"session_id":"session_01x","result":"boom"}'), null);
-  assert.equal(startedSession('{"id":"msg_01"}'), null);
+test("cli: cloud-prompt refuses a bug's resume, a missing or doubled issue, and a bad repo", () => {
+  const run = (...argv) => spawnSync("node", [script, "cloud-prompt", ...argv], { encoding: "utf8" });
+  const resumedBug = run("--repo", "acme/app", "--bug", "20", "--resume");
+  assert.equal(resumedBug.status, 1);
+  assert.match(resumedBug.stderr, /^shift: .*only a spec/);
+  for (const argv of [["--repo", "acme/app"], ["--repo", "acme/app", "--spec", "1", "--bug", "2"], ["--repo", "acme/app", "--spec", "x"]]) {
+    const out = run(...argv);
+    assert.equal(out.status, 1, argv.join(" "));
+    assert.match(out.stderr, /^shift: cloud-prompt takes .*--spec <n> or --bug <n>/, argv.join(" "));
+    assert.equal(out.stdout, "");
+  }
+  for (const argv of [["--spec", "12"], ["--repo", "acme/app; rm", "--spec", "12"]]) {
+    const out = run(...argv);
+    assert.equal(out.status, 1, argv.join(" "));
+    assert.match(out.stderr, /^shift: /);
+    assert.equal(out.stdout, "");
+  }
 });
 
-test("cli: start-cloud reads an exit-0 error result as a failure: a usage limit stops, another error logs nothing", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
-  mkdirSync(home);
-  const limit = fakeClaude(`echo '{"type":"result","is_error":true,"session_id":"session_5","result":"Claude AI usage limit reached|4102444800"}'`);
-  assert.deepEqual(JSON.parse(startCli(home, limit.bin, "--repo", "acme/app", "--spec", "12").stdout), { started: false, usageLimit: true, reset: "2100-01-01T00:00:00.000Z" });
-  const other = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
-  mkdirSync(other);
-  const boom = fakeClaude(`echo '{"type":"result","is_error":true,"session_id":"session_6","result":"boom"}'`);
-  const out = JSON.parse(startCli(other, boom.bin, "--repo", "acme/app", "--spec", "12").stdout);
-  assert.equal(out.started, false);
-  assert.match(out.error, /boom/);
-  assert.equal(existsSync(join(other, "shift", "shift.log")), false);
+test("cli: the launchd job's commands are gone: install-files, paths, start-cloud, follow-up and green-* are usage errors", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
+  for (const cmd of ["install-files", "paths", "plist", "start-cloud", "follow-up", "green-choice", "green-plan", "green-start", "green-marker", "green-comment", "green-section"]) {
+    const out = cli(home, cmd);
+    assert.equal(out.status, 1, cmd);
+    assert.match(out.stderr, /^shift: usage:/, cmd);
+  }
 });
 
-function fakeClaude(script) {
-  const dir = mkdtempSync(join(tmpdir(), "shift-claude-"));
-  const bin = join(dir, "claude");
-  writeFileSync(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\n${script}\n`, { mode: 0o755 });
+// A gh stand-in for `shift.mjs shipping`: records its arguments, then runs `body`.
+function fakeGh(body) {
+  const dir = mkdtempSync(join(tmpdir(), "shift-gh-"));
+  const bin = join(dir, "gh");
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\n${body}\n`, { mode: 0o755 });
   return { bin, args: () => readFileSync(join(dir, "args"), "utf8") };
 }
 
-const startEnv = (home, claude) => ({ ...process.env, SHIP_HOME: home, SHIP_CLAUDE: claude, SHIP_CLOUD_CWD: home });
-const startCli = (home, claude, ...argv) => spawnSync("node", [script, "start-cloud", ...argv], { encoding: "utf8", env: startEnv(home, claude) });
-
-test("cli: start-cloud runs claude --cloud with the prompt, prints the session, logs the dispatch", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
-  mkdirSync(home);
-  const fake = fakeClaude(`echo '{"session_id":"session_77"}'`);
-  const r = startCli(home, fake.bin, "--repo", "acme/app", "--spec", "12");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), { started: true, session: "session_77" });
-  assert.match(fake.args(), /^--cloud ## Session check/);
-  assert.match(fake.args(), /--output-format json\n$/);
-  const log = readFileSync(join(home, "shift", "shift.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual({ ...log.at(-1), at: undefined }, { at: undefined, event: "dispatched", repo: "acme/app", number: 12, host: "cloud", session: "session_77" });
-  assert.equal(statSync(join(home, "shift", "shift.log")).mode & 0o777, 0o600);
+test("shipping: shippingArgs reads HEAD:docs/agents/shipping.md with gh api graphql, printing nothing when it isn't there", () => {
+  const args = shippingArgs("acme/app");
+  assert.deepEqual(args.slice(0, 2), ["api", "graphql"]);
+  assert.match(args.find((a) => a.startsWith("query=")), /expression:"HEAD:docs\/agents\/shipping\.md"/);
+  assert.ok(args.includes("owner=acme") && args.includes("name=app"), args.join(" "));
+  assert.deepEqual(args.slice(-2), ["--jq", ".data.repository.object.text // empty"]);
+  assert.ok(!args.some((a) => a.includes("contents")));
+  assert.throws(() => shippingArgs("acme/app; rm"), /repo/);
 });
 
-test("cli: start-cloud on a usage limit logs the stop with its reset, and dispatches nothing until then", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
-  mkdirSync(home);
-  const fake = fakeClaude(`echo "Claude AI usage limit reached|4102444800" >&2; exit 1`);
-  const r = startCli(home, fake.bin, "--repo", "acme/app", "--bug", "20");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), { started: false, usageLimit: true, reset: "2100-01-01T00:00:00.000Z" });
-  const q = spawnSync("node", [script, "queue"], { encoding: "utf8", env: startEnv(home, fake.bin), input: JSON.stringify({ repos: [repoOf("acme/app", [issue(1)])] }) });
-  assert.equal(q.status, 0, q.stderr);
-  const out = JSON.parse(q.stdout);
-  assert.equal(out.limitReset, "2100-01-01T00:00:00.000Z");
-  assert.deepEqual(out.dispatch, []);
+test("shipping: readShipping gives the text with one trailing newline, null when gh prints nothing, and throws on a failure", () => {
+  const ok = fakeGh(`printf '# Shipping\\n\\n- **Shift:** running'`);
+  assert.equal(readShipping("acme/app", { ...process.env, SHIP_GH: ok.bin }), "# Shipping\n\n- **Shift:** running\n");
+  assert.equal(ok.args(), shippingArgs("acme/app").join("\n") + "\n");
+  assert.equal(readShipping("acme/app", { ...process.env, SHIP_GH: fakeGh(`printf '# Shipping\\n'`).bin }), "# Shipping\n");
+  assert.equal(readShipping("acme/app", { ...process.env, SHIP_GH: fakeGh("echo").bin }), null);
+  assert.equal(readShipping("acme/app", { ...process.env, SHIP_GH: fakeGh("exit 0").bin }), null);
+  assert.throws(() => readShipping("acme/app", { ...process.env, SHIP_GH: fakeGh(`echo "HTTP 502: Bad Gateway" >&2; exit 1`).bin }), /^Error: couldn't read acme\/app's shipping\.md: HTTP 502: Bad Gateway$/);
+  assert.throws(() => readShipping("not a repo", { ...process.env, SHIP_GH: ok.bin }), /repo/);
 });
 
-test("cli: start-cloud with another failure says why, scrubbed, and logs nothing", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
-  mkdirSync(home);
-  const fake = fakeClaude(`echo "boom GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123" >&2; exit 2`);
-  const r = startCli(home, fake.bin, "--repo", "acme/app", "--spec", "12");
-  const out = JSON.parse(r.stdout);
-  assert.equal(out.started, false);
-  assert.match(out.error, /boom/);
-  assert.doesNotMatch(out.error, /ghp_/);
-  assert.equal(existsSync(join(home, "shift", "shift.log")), false);
-  assert.match(startCli(home, fake.bin, "--repo", "acme/app").stderr, /--spec <n> or --bug <n>/);
-});
-
-test("cli: start-cloud that times out logs the start as uncertain, so the next pass holds the spec", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-start-")), "ship");
-  mkdirSync(home);
-  const fake = fakeClaude("sleep 5");
-  const r = spawnSync("node", [script, "start-cloud", "--repo", "acme/app", "--spec", "12"], { encoding: "utf8", env: { ...startEnv(home, fake.bin), SHIP_START_TIMEOUT_MS: "300" } });
-  const out = JSON.parse(r.stdout);
-  assert.equal(out.started, false);
-  assert.equal(out.uncertain, true);
-  assert.match(out.error, /didn't return/);
-  const log = readFileSync(join(home, "shift", "shift.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual({ ...log.at(-1), at: undefined }, { at: undefined, event: "uncertain", repo: "acme/app", number: 12 });
+test("cli: shipping prints the repo's shipping.md read with GraphQL; none, or a failure, exits 1", () => {
+  const run = (gh, ...argv) => spawnSync("node", [script, "shipping", ...argv], { encoding: "utf8", env: { ...process.env, SHIP_GH: gh } });
+  const ok = fakeGh(`printf '## Build environment\\n\\n- **Shift:** running\\n'`);
+  const out = run(ok.bin, "acme/app");
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout, "## Build environment\n\n- **Shift:** running\n");
+  assert.match(ok.args(), /^api\ngraphql\n/);
+  assert.match(ok.args(), /HEAD:docs\/agents\/shipping\.md/);
+  const none = run(fakeGh("exit 0").bin, "acme/app");
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /^shift: acme\/app has no docs\/agents\/shipping\.md/);
+  const failing = run(fakeGh(`echo "HTTP 403: Forbidden" >&2; exit 1`).bin, "acme/app");
+  assert.equal(failing.status, 1);
+  assert.match(failing.stderr, /^shift: couldn't read acme\/app's shipping\.md: HTTP 403/);
+  assert.match(run(ok.bin, "not a repo").stderr, /^shift: /);
 });
 
 test("cli: queue applies the cap for --now, rotates after the log's last dispatch, and log appends an event", () => {
@@ -989,19 +851,4 @@ test("cli: comment prints the dispatched comment from JSON", () => {
   const r = spawnSync("node", [script, "comment"], { encoding: "utf8", input: JSON.stringify({ host: "cloud", reason: "label build:cloud", session: "session_1" }) });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readBack(r.stdout).session, "session_1");
-});
-
-test("pass: the tools allow the green steps through shift.mjs, and still no git or claude", () => {
-  for (const cmd of ["node /p/skills/shift/scripts/shift.mjs green-plan", "node /p/skills/shift/scripts/shift.mjs green-start --repo acme/app --pr 7"]) assert.ok(passAllows(cmd), cmd);
-  for (const cmd of ["git push origin HEAD:refs/heads/spec/7-x", "claude -p /ship:shift green acme/app#7"]) assert.equal(passAllows(cmd), false, cmd);
-});
-
-test("cli: green-plan, dispatched to green.mjs, starts and re-runs nothing while the token fails", () => {
-  const home = mkdtempSync(join(tmpdir(), "shift-green-hold-"));
-  mkdirSync(join(home, "shift"), { recursive: true });
-  writeFileSync(join(home, "shift", "notified.json"), JSON.stringify({ token: { state: "expired", since: "2026-12-08T00:00:00Z", why: "401" } }));
-  const out = spawnSync("node", [script, "green-plan"], { encoding: "utf8", env: { ...process.env, SHIP_HOME: home }, input: JSON.stringify({ repos: [] }) });
-  assert.equal(out.status, 0, out.stderr);
-  const plan = JSON.parse(out.stdout);
-  assert.deepEqual([plan.start, plan.rerun, plan.token], [[], [], "expired"]);
 });

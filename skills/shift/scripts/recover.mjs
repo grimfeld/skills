@@ -21,10 +21,6 @@
 //     Writes the "Shift recoveries" section (every attempt and cause) of a build given up into its
 //     PR's Stuck section: reads and edits the body itself with `gh api`, so no PR text reaches the pass.
 //
-//   follow-up --session <id> --message try-again|nudge
-//     Sends the fixed message into the cloud session (`claude -p <text> --cloud <id>`).
-//     Prints {sent, error?}.
-//
 //   guidance < markers.json
 //     markers.json: the issue's trusted comments' first lines, an array or one object per line.
 //     build-spec's side, on a resume: the shift's diagnosis for the cause its latest trusted resume
@@ -58,7 +54,8 @@ export const countsToward = (r) => r?.cause !== "limit" && r?.recovery !== "gave
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const SESSION = /^[A-Za-z0-9_-]{1,100}$/;
 
-// The messages a follow-up sends: fixed text, never anything read from GitHub or a log.
+// The messages a try-again or a nudge would send. No route reaches a cloud session from a pass
+// (`claude --cloud` needs an interactive terminal), so the pass does each one's fallback instead.
 export const MESSAGES = Object.freeze({
   "try-again": "Try again",
   nudge: "The shift sees no progress from this session for a while. If you are waiting on something, say what in one line and carry on; if you are stuck, finish the spec as build-spec's step 6 says (stuck, with its reason).",
@@ -346,29 +343,10 @@ export function recoveryGuidance(markers) {
   return n && GUIDANCE[n.cause] ? { cause: n.cause, guidance: GUIDANCE[n.cause] } : null;
 }
 
-// --- the follow-up into a cloud session
-
-export const FOLLOW_UP_TIMEOUT_MS = 2 * 60_000;
-
-// `claude -p <MESSAGES[message]> --cloud <session>` ($SHIP_CLAUDE stands in for claude in tests).
-// → {sent: true} when claude exits 0, else {sent: false, error (scrubbed, one line)}.
-export function followUp(session, message, env = process.env) {
-  if (typeof session !== "string" || !SESSION.test(session)) throw new Error(`not a session id: ${JSON.stringify(session)}`);
-  if (!Object.hasOwn(MESSAGES, message)) throw new Error(`message must be one of ${Object.keys(MESSAGES).join(", ")}`);
-  const r = spawnSync(env.SHIP_CLAUDE || "claude", ["-p", MESSAGES[message], "--cloud", session], { encoding: "utf8", timeout: FOLLOW_UP_TIMEOUT_MS, env });
-  if (r.status === 0) return { sent: true };
-  const last = `${r.stderr ?? ""}\n${r.stdout ?? ""}`.trim().split("\n").filter(Boolean).at(-1);
-  return { sent: false, error: oneLine(r.error?.message ?? last ?? `claude exited ${r.status}`) };
-}
-
 // --- the command line
 
 const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
 const stdinJson = () => JSON.parse(readFileSync(0, "utf8") || "null");
-function flag(rest, name) {
-  const i = rest.indexOf(name);
-  return i === -1 ? undefined : rest[i + 1];
-}
 
 // A dependency's state, projected: {state, state_reason, labels}; null when gh can't read it.
 function readDependency(repo, number) {
@@ -414,8 +392,6 @@ export function main(argv, { slots = () => ({ free: 0, limitReset: null }), hold
       if (write.status !== 0) throw new Error(`couldn't edit PR #${done.pr}'s body: ${oneLine(write.stderr)}`);
       return print({ pr: done.pr, spliced: true });
     }
-    case "follow-up":
-      return print(followUp(flag(rest, "--session"), flag(rest, "--message")));
     case "guidance": {
       // An array, or one JSON object per line (gh api --paginate --jq '.[] | …' prints those).
       const text = readFileSync(0, "utf8").trim();
@@ -423,7 +399,7 @@ export function main(argv, { slots = () => ({ free: 0, limitReset: null }), hold
       return print(recoveryGuidance(markers));
     }
     default:
-      throw new Error("usage: recover.mjs recover < pass.json|recovered < done.json|recovery-status < done.json|recovery-section < done.json|follow-up --session <id> --message try-again|nudge|guidance < markers.json");
+      throw new Error("usage: recover.mjs recover < pass.json|recovered < done.json|recovery-status < done.json|recovery-section < done.json|guidance < markers.json");
   }
 }
 
