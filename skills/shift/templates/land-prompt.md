@@ -10,9 +10,9 @@ You are the shift's landing session for {{REPO}}. Nobody will answer questions: 
 
 **Never call a ship skill with the Skill tool.** Ship skills are user-invoked only, so the Skill tool refuses `land`: read its `SKILL.md` and follow it instead.
 
-1. **Find the plugin root, `<root>`.** Run:
-   `node -e 'const f=require("path").join(process.env.CLAUDE_CONFIG_DIR||require("os").homedir()+"/.claude","plugins/installed_plugins.json");let p={};try{p=JSON.parse(require("fs").readFileSync(f,"utf8")).plugins||{}}catch{}const e=Object.entries(p).find(([k,v])=>k.startsWith("ship@")&&Array.isArray(v)&&v.some(x=>typeof x?.installPath==="string"));if(e)console.log(e[1].find(x=>typeof x?.installPath==="string").installPath)'`
-   - It prints the `installPath` of the `ship@*` entry in the installed-plugins file. Use that path.
-   - It prints nothing: the plugin isn't installed. Only then run `git clone --depth 1 https://github.com/grimfeld/skills /tmp/ship` and use `/tmp/ship`.
+1. **Find the plugin root, `<root>`: the ship of `main`'s tip.** Run:
+   `I=$(node -e 'const f=require("path").join(process.env.CLAUDE_CONFIG_DIR||require("os").homedir()+"/.claude","plugins/installed_plugins.json");let p={};try{p=JSON.parse(require("fs").readFileSync(f,"utf8")).plugins||{}}catch{}const e=Object.entries(p).find(([k,v])=>k.startsWith("ship@")&&Array.isArray(v)&&v.some(x=>typeof x?.installPath==="string"));if(e){const x=e[1].find(x=>typeof x?.installPath==="string");console.log(x.installPath+" "+(x.gitCommitSha||""))}'); M=$(git ls-remote https://github.com/grimfeld/skills refs/heads/main | cut -f1); echo "installed: ${I:-none}"; echo "main: ${M:-unknown}"`
+   - The installed copy's commit (the second word of `installed:`) equals `main:`, or `main:` is `unknown` (GitHub unreachable): `<root>` is the installed path (its first word). Never pick a folder by sorting the plugin cache, whose folders are named by commit.
+   - Otherwise (no plugin installed, or an installed copy behind `main`: a cloud session can keep an old one from its saved setup): `rm -rf /tmp/ship && git clone --depth 1 https://github.com/grimfeld/skills /tmp/ship`, and `<root>` is `/tmp/ship`. A copy under `~/.claude/skills/` doesn't count: it has no `references` folder.
 2. **Run `land`:** read `<root>/skills/land/SKILL.md` and follow it as run with **no arguments**, with `<root>` as the plugin root, as `<root>/references/running-skills.md` says. With no arguments it adds `ship` to nothing: it lands exactly the PRs that already carry it, parents before their children, and leaves a comment on each one it can't land.
 3. End with its report.
