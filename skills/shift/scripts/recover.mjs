@@ -45,7 +45,7 @@ export const MAX_LIMIT_RECOVERIES = 3;
 // message into the cloud session; gave-up: the cap was reached, and it stays spec:stuck; report:
 // a message that didn't reach its session, left for the owner, so the next pass doesn't send it again.
 export const RECOVERY_ACTIONS = Object.freeze(["resume", "rebuild", "redispatch", "try-again", "nudge", "gave-up", "report"]);
-export const RECOVERY_CAUSES = Object.freeze(["crashed", "limit", "stalled", "red-check", "head-mismatch", "ticket", "dependency"]);
+export const RECOVERY_CAUSES = Object.freeze(["crashed", "limit", "stalled", "red-check", "head-mismatch", "ticket", "dependency", "unsliced"]);
 const MECHANICAL = new Set(["red-check", "head-mismatch", "ticket"]);
 // Actions whose effect shows only in a later status: until one comes, the build waits.
 const AWAITS_STATUS = new Set(["rebuild", "redispatch", "nudge", "gave-up", "report"]);
@@ -212,6 +212,11 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
       if (state.count >= MAX_RECOVERIES) return giveUp("dependency", `${state.count} recoveries already`);
       if (outOfQuota) return out("wait", "dependency", { on: c.on, why: `the account is out of quota until ${limitReset}` });
       return out("redispatch", "dependency", { attempt: next, on: c.on, relabel: "spec:ready", why: `#${c.on} is built` });
+    }
+    if (c.cause === "unsliced") {
+      if (state.count >= MAX_RECOVERIES) return giveUp("unsliced", `${state.count} recoveries already`);
+      if (outOfQuota) return out("wait", "unsliced", { why: `the account is out of quota until ${limitReset}` });
+      return out("redispatch", "unsliced", { attempt: next, relabel: "spec:ready", why: "it stopped for having no Slicing section; a builder now slices it itself" });
     }
     if (!canResume) return out("owner", c.cause, { why: `${oneLine(reason)}: no PR to resume` });
     if (state.attempts.some((a) => a.recovery === "resume" && a.cause === c.cause) || state.count >= MAX_RECOVERIES) {

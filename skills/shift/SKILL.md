@@ -97,7 +97,7 @@ Opens the testable copy a pass prepared of a PR flagged **Manual testing: needed
 
 A pass runs in the owner's `/loop /ship:shift` session, unattended: it asks the owner nothing, and what needs them goes in its report, a notification and the dashboard.
 
-1. **Take the lock** before anything else: `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs lock --pid $PPID` (`$PPID` in your Bash command is your own `claude` process, so the lock ends with you). With `"acquired": false`, print "Another pass (pid <pid>) is still running: this one stops." and stop, without unlocking. Acquired, it prints `tmp`, the pass's folder for its files.
+1. **Take the lock** before anything else: `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs lock --pid $PPID` (`$PPID` in your Bash command is your own `claude` process, so the lock ends with you). With `"acquired": false`, print "Another pass (pid <pid>) is still running: this one stops." and stop, without unlocking. Acquired, it prints `tmp`, the pass's folder for its files, emptied for this pass: write every file and script a pass needs there afresh, and name the plugin's scripts by `${CLAUDE_SKILL_DIR}` each time, never by a path an earlier pass wrote down.
 2. **Check GitHub:** `shift.mjs token`. It checks your `gh` login with one `gh api user` call, records the result and, on the first failing check since it last worked, raises a desktop notification. With `"ok": false` (`missing`: not logged in; `expired`: refused), print "Your gh login is <state> (<why>): this pass starts nothing. Run `gh auth login`.", write `{"repos": []}` to `<tmp>/pass.json` with the file tool and go to step 9: every step below it needs GitHub, and none of them, Recover's resumes included, runs. `unknown` (GitHub or the network failed, not the login) keeps the last check's result: go on.
 3. Dispatch (below).
 4. Supervise (below).
@@ -170,6 +170,7 @@ After Supervise, the pass recovers the builds that failed for a mechanical reaso
    No route reaches a cloud session from a pass, so a `try-again` or a `nudge` is never sent: the pass does its `fallback` (step 2).
    - `stuck` for a mechanical reason (a red check after the fix rounds, a review head mismatch, a ticket that couldn't be built): one `resume` per cause, with the shift's diagnosis as guidance (the marker's `cause`; build-spec reads it). It takes a free build slot, and waits without one.
    - `stuck` waiting on a dependency ("depends on #N, which isn't built" or "is stuck"): `redispatch` once #N is closed as completed or `spec:in-review`; `waiting` until then.
+   - `stuck` for having no Slicing section (a build from before builders sliced unattended): `redispatch` (cause `unsliced`): back to `spec:ready`, where a builder slices it itself.
    - `stuck` on anything else (a decision, a `needs-person` finding, the environment, a session check, a reason it can't read): `owner`. Never answered.
    - The third failure: `gave-up`. The spec stays `spec:stuck` and its Stuck section lists every attempt and cause.
    - Nothing that dispatches while the account is out of quota.

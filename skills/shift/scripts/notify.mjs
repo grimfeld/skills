@@ -96,6 +96,8 @@ export function stuckCause(reason) {
   if (DECISION.test(r)) return { cause: "decision" };
   const dep = r.match(/^depends on #(\d+), which (?:isn't built|is stuck)/);
   if (dep) return { cause: "dependency", on: Number(dep[1]) };
+  // A build from before builders sliced unattended stopped here: a builder now slices it itself.
+  if (/\bno "?Slicing"? section\b|\bnot sliced\b/i.test(r)) return { cause: "unsliced" };
   if (!r.trim() || /^(?:environment|session check|resume refused)\b/i.test(r) || /\bowner\b/i.test(r)) return { cause: "owner" };
   if (/head (?:mismatch|check)|unreviewed commit|review(?:ed)? head/i.test(r)) return { cause: "head-mismatch" };
   if (/red check|checks? (?:still )?(?:red|fail)|CI (?:is |still )?(?:red|fail)/i.test(r)) return { cause: "red-check" };
