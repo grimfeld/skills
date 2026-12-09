@@ -79,6 +79,13 @@
 //     comment or the log) whose record, read from the Mac runner's records (readRecords), is still
 //     `held`, never launched: the pass launches it.
 //
+//   land-prompt --repo <owner/repo>
+//     The prompt of a cloud session that runs /ship:land with no arguments for the repo
+//     (templates/land-prompt.md), printed raw.
+//
+//   landable --repo <owner/repo>
+//     The approved PRs a land session would take, and those waiting on their last stop: see land.mjs.
+//
 //   cloud-prompt --repo <owner/repo> --spec <n> [--resume] | --bug <n>
 //     The prompt one cloud build starts with (the session check, then night-shift's builder
 //     prompt for that one issue, host cloud), as text. The pass puts it into a builder routine
@@ -348,6 +355,10 @@ export function passPlan(input, { config = DEFAULT_CONFIG, lines = [], now = new
 
 const BUILDER_TEMPLATE = join(HERE, "..", "..", "night-shift", "templates", "builder-prompt.md");
 const SESSION_CHECK_TEMPLATE = join(HERE, "..", "templates", "session-check.md");
+const LAND_TEMPLATE = join(HERE, "..", "templates", "land-prompt.md");
+
+// The prompt of a cloud session that runs /ship:land for the repo (SKILL.md, "Land").
+export const landPrompt = (repo, template = readFileSync(LAND_TEMPLATE, "utf8")) => template.replaceAll("{{REPO}}", checkRepo(repo));
 
 const buildOf = ({ kind, number, resume = false }) => normalizeBuilds([kind === "bug" ? { bugs: [number] } : { specs: [number], resume: Boolean(resume) }])[0];
 
@@ -567,6 +578,12 @@ function route(cmd, rest) {
       return import("./recover.mjs").then((recover) => recover.main([cmd, ...rest]));
     case "comment":
       return process.stdout.write(dispatchedComment(JSON.parse(readFileSync(0, "utf8"))));
+    case "land-prompt": {
+      const i = rest.indexOf("--repo");
+      return process.stdout.write(landPrompt(i < 0 ? undefined : rest[i + 1]));
+    }
+    case "landable":
+      return import("./land.mjs").then((land) => land.main([cmd, ...rest]));
     case "cloud-prompt": {
       // The prompt a cloud build starts with, for the builder routine the pass runs (SKILL.md, Dispatch).
       const spec = flag(rest, "--spec");
@@ -580,7 +597,7 @@ function route(cmd, rest) {
       return process.stdout.write(text);
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|cloud-prompt --repo <owner/repo> --spec <n> [--resume]|--bug <n>|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|land-prompt --repo <r>|landable --repo <r>|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|cloud-prompt --repo <owner/repo> --spec <n> [--resume]|--bug <n>|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
   }
 }
 

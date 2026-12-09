@@ -2,7 +2,7 @@
 name: slice
 description: Size a spec:ready spec and cut it so each PR it produces takes about ten minutes to review. Keep it as one spec, or split it into specs that ship on their own (with the user's OK), then break each into tickets that are built as local commits on one branch. Run on one spec, or on every spec:ready spec.
 disable-model-invocation: true
-argument-hint: "#<issue> | all"
+argument-hint: "#<issue> | all [unattended]"
 ---
 
 # Slice
@@ -12,6 +12,8 @@ The rule: **one spec, one PR, about ten minutes to review.** The reviewer reads 
 Tickets are how the builder breaks the work up. They become commits on the spec's branch, never PRs of their own.
 
 Read the project's `docs/agents/issue-tracker.md` (how issues are created, edited and linked here) and `docs/agents/shipping.md` (a **review budget**, if the project sets one) as `${CLAUDE_PLUGIN_ROOT}/references/project-docs.md` says: from the default branch, with its defaults for a missing file. Reach GitHub through the rows of `${CLAUDE_PLUGIN_ROOT}/references/github.md`.
+
+**`unattended`** (a builder, or the shift, slicing with nobody there): you ask nothing. Where the steps below ask the user for a yes, take your own recommendation as the answer and write it down instead: step 3's keep or split, and `to-tickets`' approval of its breakdown (step 5). Each Slicing section then carries a `- **Sliced:** unattended; <the decision, and why, in one line>` line, so the owner sees what was decided without them.
 
 ## 1. Pick the specs
 
@@ -40,7 +42,7 @@ Done when each spec has a range, its prior art and a behaviour count.
   - A part that must not reach users yet ships behind the project's flag, or a hidden route, named in the spec.
 
 Show every decision in one message: per spec, the estimate, its basis, and keep or split. For each proposed split, show the new specs' titles, their acceptance criteria and their Depends on.
-Ask for one yes, or for changes. A split happens only on a yes. Keeping a spec as it is needs no approval.
+Ask for one yes, or for changes. A split happens only on a yes. Keeping a spec as it is needs no approval. **Unattended:** show nothing and ask nothing: apply your own decision, keep or split, as if the user had said yes.
 
 ## 4. Write it down
 
@@ -81,7 +83,7 @@ For each spec that will be built, kept or new, run `to-tickets` on its issue, as
 
 - When it runs in subagents, one per spec, each gets its own scratch folder, as "Subagents' scratch folders" in that file says.
 - Tickets are tracer-bullet vertical slices with blocking edges, published as sub-issues. That's what `implement-spec` reads.
-- `to-tickets` asks the user to approve the breakdown, which is fine here: slicing happens while the user is present.
+- `to-tickets` asks the user to approve the breakdown, which is fine here: slicing happens while the user is present. **Unattended:** tell it the breakdown it drafts is approved as drafted: skip its quiz and publish its tickets.
 - Tell `to-tickets` to apply no triage label (no `ready-for-agent`): ship tracks work by the spec's `spec:*` label, and the repo may not have that label.
 - When it's done, add a "Tickets" line listing them in order to the spec's Slicing section. The line sits inside the `slice` markers, so splice the whole Slicing section again, Tickets line included, with the splice check.
 

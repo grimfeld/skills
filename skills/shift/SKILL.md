@@ -1,6 +1,6 @@
 ---
 name: shift
-description: The always-on shift on the owner's Mac, run as `/loop /ship:shift` in a Claude Code session of its own. Each pass, about every 10 minutes, dispatches spec:ready specs across the repos to the builder routines within a cap for the time of day, classifies every build in flight and recovers those that failed for a mechanical reason (at most twice per build), copies the owner's answers from the Ship dashboard and writes its snapshot; `status` shows what's building and what waits for the owner. It manages the repos it looks after (add, remove, list). Replaces night-shift and day-shift. Run it only when the user typed `/ship:shift` or a `/loop` firing names it, never on your own initiative.
+description: The always-on shift on the owner's Mac, run as `/loop /ship:shift` in a Claude Code session of its own. Each pass, about every 10 minutes, dispatches spec:ready specs across the repos to the builder routines within a cap for the time of day, classifies every build in flight and recovers those that failed for a mechanical reason (at most twice per build), lands the PRs the owner approved with `ship` (a `/ship:land` session per repo), copies the owner's answers from the Ship dashboard and writes its snapshot; `status` shows what's building and what waits for the owner. It manages the repos it looks after (add, remove, list). Replaces night-shift and day-shift. Run it only when the user typed `/ship:shift` or a `/loop` firing names it, never on your own initiative.
 argument-hint: "[add <owner/repo>|remove <owner/repo>|list|status|try <owner/repo>#<pr>]"
 ---
 
@@ -10,7 +10,8 @@ The shift runs on the owner's Mac, in a Claude Code session of its own running `
 
 You must never:
 - write the shift's config, log or lock inside a repository: they live in the shift's directory (below)
-- add the `ship` label, merge a PR, land anything, or push to any branch: the shift dispatches, recovers and reports, and only the builds it starts push (their own branches)
+- add the `ship` label, or merge or push anything itself: the builds it starts push their own branches, and the `/ship:land` sessions it starts (Land, below) merge only the PRs that already carry the owner's `ship`, as land's own rules say
+- start a land session while one it started for that repo is still running, or for a PR whose last land stop still stands (`landable` decides)
 - ask the owner anything during a pass: it runs unattended in its `/loop`; what needs the owner goes in its report, a notification and the dashboard
 - answer a build stuck on a decision, or write in a spec's `## Owner decisions`: that is the owner's, except copying an answer the owner gave on the Ship dashboard, as Answers says
 - start a second session or build on a branch whose session or Mac process may still push (a `stalled` build is reported to the owner, never dispatched again)
@@ -31,6 +32,7 @@ Everything is in `~/.ship/shift/` on the Mac (`$SHIP_HOME` moves `~/.ship`, as f
 - `dashboard --url <link>` / `dashboard --none`: store or clear the Ship dashboard's link, as "Snapshot" says. `snapshot`: the dashboard's `shift/snapshot` document, as "Snapshot" says (its rules in `${CLAUDE_SKILL_DIR}/scripts/snapshot.mjs`). `answers`: the owner's answers from the dashboard, copied into their specs, as "Answers" says (its rules in `${CLAUDE_SKILL_DIR}/scripts/answers.mjs`).
 - `lock`, `unlock`: the pass lock, used as "A pass" says.
 - `shipping <owner/repo>`: the repo's `docs/agents/shipping.md` on its default branch, as text (exit 1 when it has none). It reads it with GraphQL, since some `gh` shims refuse the contents endpoint inside Claude sessions: read `shipping.md` only this way.
+- `landable --repo <owner/repo>`, `land-prompt --repo <owner/repo>`: the approved PRs a land session takes, and its prompt, as "Land" says (their rules in `${CLAUDE_SKILL_DIR}/scripts/land.mjs`).
 - `queue`, `cloud-prompt`, `comment`, `log`: a pass's dispatch, used as "Dispatch" says. The log, `shift.log` in the same directory, holds one JSON line per dispatch, per start that timed out (`uncertain`), per usage-limit stop and per recovery.
 - `classify`, `status --status <file>`: supervision, used as "Supervise" and "status" say (their rules are in `${CLAUDE_SKILL_DIR}/scripts/supervise.mjs`). `lock` records when each pass started, in `last-pass.json` in the same directory, for `status`'s next pass time.
 - `token`, `notify`: telling the owner, used as "A pass" and "Supervise" say (their rules are in `${CLAUDE_SKILL_DIR}/scripts/notify.mjs`). They record the last check of the owner's `gh` login and the decisions already notified in `notified.json` in the same directory, and raise a desktop notification themselves (macOS's `osascript`, the text passed as its arguments), so a pass needs no tool beyond its own. While the last check failed, `queue`, `copies` and `recover` start nothing, and `prepare-copy` refuses with an error.
@@ -47,7 +49,7 @@ Answers and Snapshot reach the Ship dashboard's database with the Artifact datab
 
 ## Starting and stopping
 
-The shift is a session, not a service: open a Claude Code session of its own on the Mac (any folder) and run `/loop /ship:shift`. Each pass ends by scheduling the next one (A pass, step 10), so it runs about every 10 minutes while that session is open and the Mac awake. Stop it by ending the loop or closing the session; builds already started finish in the cloud, and the next pass picks up their reports.
+The shift is a session, not a service: open a Claude Code session of its own on the Mac (any folder) and run `/loop /ship:shift`. Each pass ends by scheduling the next one (A pass, step 11), so it runs about every 10 minutes while that session is open and the Mac awake. Stop it by ending the loop or closing the session; builds already started finish in the cloud, and the next pass picks up their reports.
 
 Its GitHub access is the owner's own `gh` login, and it reaches the Ship dashboard's database and the builder routines with the session's own tools. Give the session the permissions a pass needs without asking (Bash for `node` on the plugin's scripts and `gh api`, file edits in `~/.ship/shift/tmp`, RemoteTrigger and the Artifact database tool), or run it in auto mode: a pass that stops on a permission prompt waits for the owner.
 
@@ -96,15 +98,16 @@ Opens the testable copy a pass prepared of a PR flagged **Manual testing: needed
 A pass runs in the owner's `/loop /ship:shift` session, unattended: it asks the owner nothing, and what needs them goes in its report, a notification and the dashboard.
 
 1. **Take the lock** before anything else: `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs lock --pid $PPID` (`$PPID` in your Bash command is your own `claude` process, so the lock ends with you). With `"acquired": false`, print "Another pass (pid <pid>) is still running: this one stops." and stop, without unlocking. Acquired, it prints `tmp`, the pass's folder for its files.
-2. **Check GitHub:** `shift.mjs token`. It checks your `gh` login with one `gh api user` call, records the result and, on the first failing check since it last worked, raises a desktop notification. With `"ok": false` (`missing`: not logged in; `expired`: refused), print "Your gh login is <state> (<why>): this pass starts nothing. Run `gh auth login`.", write `{"repos": []}` to `<tmp>/pass.json` with the file tool and go to step 8: every step below it needs GitHub, and none of them, Recover's resumes included, runs. `unknown` (GitHub or the network failed, not the login) keeps the last check's result: go on.
+2. **Check GitHub:** `shift.mjs token`. It checks your `gh` login with one `gh api user` call, records the result and, on the first failing check since it last worked, raises a desktop notification. With `"ok": false` (`missing`: not logged in; `expired`: refused), print "Your gh login is <state> (<why>): this pass starts nothing. Run `gh auth login`.", write `{"repos": []}` to `<tmp>/pass.json` with the file tool and go to step 9: every step below it needs GitHub, and none of them, Recover's resumes included, runs. `unknown` (GitHub or the network failed, not the login) keeps the last check's result: go on.
 3. Dispatch (below).
 4. Supervise (below).
 5. Recover (below).
 6. Answers (below).
-7. Prepared copies (below).
-8. Snapshot (below).
-9. **Release the lock** at the end, whatever happened before, after an error too: `shift.mjs unlock --pid $PPID`.
-10. **The next pass.** Under `/loop`, schedule it about 10 minutes ahead (`ScheduleWakeup`, 600 seconds, the prompt `/ship:shift`), after a pass that stopped early too. Run without `/loop`, say that `/loop /ship:shift` keeps the shift going.
+7. Land (below).
+8. Prepared copies (below).
+9. Snapshot (below).
+10. **Release the lock** at the end, whatever happened before, after an error too: `shift.mjs unlock --pid $PPID`.
+11. **The next pass.** Under `/loop`, schedule it about 10 minutes ahead (`ScheduleWakeup`, 600 seconds, the prompt `/ship:shift`), after a pass that stopped early too. Run without `/loop`, say that `/loop /ship:shift` keeps the shift going.
 
 ### Dispatch
 
@@ -189,6 +192,14 @@ After Recover, the pass copies the answers the owner gave on the Ship dashboard 
 4. **Resume** each `apply` entry as Recover's `resume` does (its labels: the spec is already `spec:stuck`): cloud, Dispatch's cloud step with the prompt `shift.mjs cloud-prompt --repo <repo> --spec <n> --resume` prints; Mac, Dispatch's mac step with `{"specs":[<n>],"resume":true}`. Then the dispatched comment (Dispatch's step 3) with reason `the owner answered on the Ship dashboard`. Run no `recovered`: an answer is not a recovery and counts toward none. build-spec's resume reads the answer from the spec body.
 5. **Delete** each answer whose resume started: `ArtifactData` `delete`, with the same `url` and `collection`, its id as `doc_id` and `if_version` its version from step 2. A resume that failed keeps its document, so the next pass resumes it (the line is already written). A delete refused because the version moved (the owner answered again): leave it, and say so. The resumed build is no longer stuck, so the next pass leaves the new answer; once the build is stuck again, a pass applies it only if it was given after that stuck status, else it waits for the owner to answer the new question.
 6. **Report** one line per answer applied (`<repo>#<n> answered on the dashboard: resumed on #<pr>`) and per answer left, with its `why`.
+
+### Land
+
+The owner's `ship` label is the approval; the shift lands what carries it, so the owner never runs `/ship:land` by hand. Skip this step while the usage limit's reset hasn't passed (Dispatch). For each managed repo, paused ones included (landing what the owner approved isn't building):
+1. **What to land:** `shift.mjs landable --repo <repo>`. It prints `landable` (open, non-draft PRs from the repo carrying `ship`) and `waiting` (those whose last `/ship:land` stop still stands: no push since, under 24 hours old). An error: say it and skip the repo. `landable` empty: nothing to do for it.
+2. **One session at a time:** the repo's latest `land` event in `shift.log` (`{"event":"land","repo","routine","session"}`) names a routine; when its latest run (`RemoteTrigger` `list_runs`) is that session and still running, a land session is already at work: start none. It lands every PR carrying `ship`, those approved since it started included only if it reaches them; the next pass starts another for the rest.
+3. **Start it:** write the prompt `shift.mjs land-prompt --repo <repo>` prints to `<tmp>/land-prompt.md` and start it on a free builder routine of the repo, as Dispatch's "Builder routines" steps do (creating one when none is free). It doesn't count against the cap. Then log it: `shift.mjs log` with `{"event":"land","repo":"<repo>","routine":"<id>","session":"<the run's session id>"}`. No free routine and none can be made: say so; the next pass tries again.
+4. **Report** per repo: the PRs handed to the session, and the `waiting` ones with their reason. What landed shows on the next passes as merged PRs, and a PR land couldn't merge keeps `ship` with land's comment saying why: it waits for a push (the owner's, or an adjust), or for 24 hours.
 
 ### Prepared copies
 
