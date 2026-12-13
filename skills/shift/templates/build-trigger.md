@@ -42,7 +42,11 @@ ship: building now in the cloud.
 Ship skills can't be called with the Skill tool: read the skill's `SKILL.md` under `<root>/skills/` and follow it, with `<root>` as the plugin root, as `<root>/references/running-skills.md` says.
 
 - **A bug** (labelled `bug` and not `bug:specced`): `fix-me` with `#<n> unattended`.
-- **A resume** (the shift's latest `ship:shift` recovery marker on the issue is a `resume`, newer than the issue's latest `night-shift` status): relabel `spec:ready` → `spec:stuck`, then `build-spec` with `#<n> resume unattended`. The marker's cause is the shift's diagnosis.
+- **A resume**, when either holds:
+  - the shift's latest `ship:shift` recovery marker on the issue is a `resume`, newer than the issue's latest `night-shift` status (the marker's cause is the shift's diagnosis);
+  - the spec still has an open PR from this repository on a `spec/<n>-` branch (`gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq ".[] | select(.head.repo.full_name == \"$R\" and (.head.ref | startswith(\"spec/$N-\"))) | .number"`): its build stopped stuck, and the owner relabelled it after answering in the spec's `## Owner decisions`. To rebuild from scratch instead, the owner closes that PR first.
+
+  Relabel `spec:ready` → `spec:stuck`, then `build-spec` with `#<n> resume unattended`.
 - **Otherwise:** `build-spec` with `#<n> unattended`. It slices the spec itself when it has no Slicing section.
 
 Follow the skill to its end. Then, under the PR's **Environment notes** section, say where ship came from: "installed copy at <commit>" or "ran from a clone of main at <main> (installed: <commit or none>)".
