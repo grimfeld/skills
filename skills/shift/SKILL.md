@@ -93,11 +93,12 @@ A pass runs unattended. Work in the folder `lock` prints (`<tmp>`, emptied for e
    - **`nudge` and `try-again`:** no message can reach a cloud session, so do their `fallback`.
    - **`gave-up`:** with a PR, `shift.mjs recovery-section < <tmp>/done.json` writes every attempt into the PR's Stuck section.
    - `waiting`, `owner` and `report` entries: report them with their `why`.
-6. **Answers:** the owner's answers on the Ship dashboard (Answers, below).
-7. **Prepared copies:** `shift.mjs copies < <tmp>/pass.json`. It decides which ready PRs flagged **Manual testing: needed** without a preview get a testable copy on the Mac, prepares, refreshes and removes them itself, and prints what it did. Report each one.
-8. **Snapshot** (below).
-9. **Unlock:** `shift.mjs unlock --pid $PPID`, whatever happened before.
-10. **Report** in a few lines: what was recovered, what waits for the owner, and anything that failed. Under `/loop`, schedule the next pass about 30 minutes ahead (`ScheduleWakeup`, prompt `/ship:shift`).
+6. **Waiting specs:** per repo, `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/waiting.mjs promote --repo <repo>`. A build or a landing normally starts the `spec:waiting` specs that became due; this catches one whose session ended before it could. Report its `promoted` specs, and each `waiting` spec whose dependency is `spec:stuck` ("#<n> waits on stuck #<dep>").
+7. **Answers:** the owner's answers on the Ship dashboard (Answers, below).
+8. **Prepared copies:** `shift.mjs copies < <tmp>/pass.json`. It decides which ready PRs flagged **Manual testing: needed** without a preview get a testable copy on the Mac, prepares, refreshes and removes them itself, and prints what it did. Report each one.
+9. **Snapshot** (below).
+10. **Unlock:** `shift.mjs unlock --pid $PPID`, whatever happened before.
+11. **Report** in a few lines: what was recovered, what waiting specs started, what waits for the owner, and anything that failed. Under `/loop`, schedule the next pass about 30 minutes ahead (`ScheduleWakeup`, prompt `/ship:shift`).
 
 ### Answers
 

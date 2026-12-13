@@ -1419,7 +1419,7 @@ const ownPr = (number, labels, { head = `branch-${number}`, ...opts } = {}) => (
 
 test("PIPELINE names each panel's stages in order, with their tones", () => {
   assert.deepEqual(PIPELINE.specs.map((s) => [s.id, s.title, s.tone]), [
-    ["draft", "Draft", "draft"], ["stuck", "Stuck", "stuck"], ["ready", "Ready", "ready"],
+    ["draft", "Draft", "draft"], ["stuck", "Stuck", "stuck"], ["ready", "Ready", "ready"], ["waiting", "Waiting", "draft"],
     ["building", "Building", "flight"], ["inReview", "In review", "review"], ["landed", "Landed 7 d", "landed"],
   ]);
   assert.deepEqual(PIPELINE.prs.map((s) => [s.id, s.title, s.tone]), [
@@ -1431,17 +1431,17 @@ test("pipeline: each spec label is its stage; designs waiting are open design:re
   const issues = [
     issue(1, ["spec:draft"]), issue(2, ["spec:stuck"]), issue(3, ["spec:ready"]), issue(4, ["spec:building"]), issue(5, ["spec:in-review"]),
     issue(6, ["design:ready"]), issue(7, ["bug"]), issue(8, ["spec:ready"], { state: "CLOSED", updated: hoursAgo(5) }),
-    issue(9, ["design:ready"], { state: "CLOSED" }), issue(10, [{ name: "spec:draft" }]),
+    issue(9, ["design:ready"], { state: "CLOSED" }), issue(10, [{ name: "spec:draft" }]), issue(11, ["spec:waiting"]),
   ];
   const p = pipeline("acme/app", issues, [], {}, NOW);
-  assert.deepEqual(stageOf(p, "specs"), { draft: [1, 10], stuck: [2], ready: [3], building: [4], inReview: [5], landed: [8] });
+  assert.deepEqual(stageOf(p, "specs"), { draft: [1, 10], stuck: [2], ready: [3], waiting: [11], building: [4], inReview: [5], landed: [8] });
   assert.deepEqual(p.designs.map((d) => d.number), [6]);
   assert.deepEqual(p.specs.ready[0], { project: "acme/app", number: 3, title: "Issue 3", url: "https://github.com/acme/app/issues/3", since: hoursAgo(2), notes: [] });
 });
 
 test("pipeline: a spec with two stage labels is in one stage, the one needing the owner first", () => {
   const p = pipeline("acme/app", [issue(1, ["spec:ready", "spec:stuck"])], [], {}, NOW);
-  assert.deepEqual(stageOf(p, "specs"), { draft: [], stuck: [1], ready: [], building: [], inReview: [], landed: [] });
+  assert.deepEqual(stageOf(p, "specs"), { draft: [], stuck: [1], ready: [], waiting: [], building: [], inReview: [], landed: [] });
 });
 
 test("pipeline: Landed holds specs closed in the last 7 days (closing updates them), newest first", () => {
@@ -1539,7 +1539,7 @@ test("joinPipelines: every project's items, each stage in waiting order (Landed 
   const j = joinPipelines([a, b]);
   assert.deepEqual(j.specs.ready.map((i) => `${i.project}#${i.number}`), ["acme/web#9", "acme/app#1"]);
   assert.deepEqual(j.specs.landed.map((i) => `${i.project}#${i.number}`), ["acme/web#8", "acme/app#2"]);
-  assert.deepEqual(joinPipelines([]), { designs: [], specs: { draft: [], stuck: [], ready: [], building: [], inReview: [], landed: [] }, prs: { toReview: [], approved: [], adjusting: [], blocked: [] } });
+  assert.deepEqual(joinPipelines([]), { designs: [], specs: { draft: [], stuck: [], ready: [], waiting: [], building: [], inReview: [], landed: [] }, prs: { toReview: [], approved: [], adjusting: [], blocked: [] } });
 });
 
 // ---- Repo filter (#301, ticket #371): the header's pills show one repo, or all.
@@ -1579,7 +1579,7 @@ const viewOf = (selected) => {
 test("filterRepo: one repo picked, its groups, stages and building count only", () => {
   assert.deepEqual(viewOf("acme/web"), {
     groups: [["finish", [5]]],
-    specs: { draft: [5], stuck: [], ready: [], building: [6], inReview: [], landed: [] },
+    specs: { draft: [5], stuck: [], ready: [], waiting: [], building: [6], inReview: [], landed: [] },
     prs: { toReview: [], approved: [40], adjusting: [], blocked: [] },
     building: 1, projectsIn: ["Acme/Web"],
   });
@@ -1640,6 +1640,14 @@ test("pipeline: a spec waiting on open specs notes each, linked in its repo; a c
   assert.deepEqual(p.specs.ready.map((i) => [i.number, i.notes]), [
     [20, [{ text: "waits for #12", url: "https://github.com/acme/app/issues/12" }]],
     [21, []],
+  ]);
+});
+
+test("pipeline: a spec:waiting spec is in Waiting, its note marks a stuck dependency", () => {
+  const issues = [{ ...issue(30, ["spec:waiting"]), body: sliced("#31") }, issue(31, ["spec:stuck"])];
+  const p = pipeline("acme/app", issues, [], {}, NOW);
+  assert.deepEqual(p.specs.waiting.map((i) => [i.number, i.notes]), [
+    [30, [{ text: "waits for #31 (stuck)", url: "https://github.com/acme/app/issues/31" }]],
   ]);
 });
 
