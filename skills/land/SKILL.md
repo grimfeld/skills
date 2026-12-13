@@ -212,11 +212,14 @@ If the update fails, stop the child (4.6) with "couldn't retarget it to `<defaul
 
 Done when every PR in the batch is merged, stopped, skipped or waiting. Remove your worktree (`git worktree remove <dir>`).
 
+**Then start what waited:** when this run merged anything, run `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/waiting.mjs promote --repo <owner>/<repo>` once. It moves each `spec:waiting` spec whose dependencies are now merged (or ready for review) to `spec:ready`, which starts its build. It reads only labels, states and `Depends on` lines, and writes only those two labels. Its failure doesn't change the run: report it.
+
 ## 5. Report
 
 One line per PR, each linked, in landing order:
 
 - **Merged:** `merged #12 <url>`, and for a child `(after #11)`. Name the issues you closed yourself after it, `(closed #40, #41)`, and any you couldn't, `(couldn't close #42: <error>)`; issues GitHub closed aren't listed. Mark one whose conflict you resolved, `(resolved conflicts in <files>)`, and one whose check you fixed, `(fixed <check>)`.
+- **Started:** one line for the waiting specs `promote` moved to `spec:ready`, `started #51, #52`, or its error.
 - **Stopped:** `stopped #13 <url>: the sides contradict in <files>: <decision to make>` / `conflict in <files>: local checks fail after resolving` / `check <name> failed` / `check <name> still fails after <n> fixes` / `check <name> didn't finish in 30 minutes` / `GitHub refused: <error>` / `push rejected` / `base is <branch>, not <default>` / `couldn't retarget it`.
 - **Skipped:** `skipped #14 <url>: <reason>`: draft, fork, closed, `ship` removed, waiting on #<parent> (not approved, or stopped).
 - **Refused:** the named PRs step 2 refused, with the reason.

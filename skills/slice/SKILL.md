@@ -71,11 +71,11 @@ Every Slicing section goes into a spec body by one way only: the "Splice a secti
    - Under UI states, a part keeps the parent's `Manual testing:` line when its own UI states still hold a new screen or interaction, and reads `Manual testing: not needed` otherwise.
    - Each Decision record goes to the first part that relies on it, so it ships once.
    - Add a Depends on line where it applies.
-   - Label each one `spec:ready`.
+   - Label it `spec:ready` when its Depends on is none, or names only specs already merged (closed as completed). Label every other part `spec:waiting`, never `spec:ready`: each `spec:ready` label starts a build at once, and a part whose dependency isn't built can't build yet. A waiting part starts on its own once what it depends on is ready for review or merged (`${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/waiting.mjs`, which the dependency's build, `/ship:land` and the shift run).
    - Link each one as a sub-issue of the parent, using the tracker doc's operation.
    - Splice its own Slicing section in, with the splice check.
 2. Splice a "Slicing" section listing its parts into the parent, with the splice check.
-3. Remove the parent's `spec:ready` label, so the night shift builds the parts instead. Leave the parent open: it closes when its last part ships.
+3. Remove the parent's `spec:ready` label, so the parts are built instead of it. Leave the parent open: it closes when its last part ships.
 
 ## 5. Tickets
 
@@ -98,5 +98,6 @@ Print one table, with one row per spec built tonight:
 | Behaviours | how many |
 | Tickets | how many |
 | Depends on | the spec it waits for, or none |
+| Label | `spec:ready`, or `spec:waiting` for a part whose dependency isn't built |
 
 Then list the parents that were split, and anything the user asked to change. Add one line per spec whose splice check failed: the headings that were missing, and that its body was put back.

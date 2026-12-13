@@ -125,6 +125,7 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
     - `pr-reviewed`: "Reviewed by /ship:pr-review"
     - `spec:draft`
     - `spec:ready`
+    - `spec:waiting`: "Waits for a spec it depends on: its build starts on its own" (color `c5def5`)
     - `spec:building`
     - `spec:in-review`
     - `spec:stuck`

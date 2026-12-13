@@ -605,6 +605,7 @@ export const PIPELINE = {
     { id: "draft", title: "Draft", tone: "draft" },
     { id: "stuck", title: "Stuck", tone: "stuck" },
     { id: "ready", title: "Ready", tone: "ready" },
+    { id: "waiting", title: "Waiting", tone: "draft" },
     { id: "building", title: "Building", tone: "flight" },
     { id: "inReview", title: "In review", tone: "review" },
     { id: "landed", title: "Landed 7 d", tone: "landed" },
@@ -619,7 +620,7 @@ export const PIPELINE = {
 
 // An open spec's stage, by its label; a spec carrying two is in the one that needs the owner first
 // (stuck, then draft), else the earlier in the pipeline.
-const SPEC_STAGE = [["spec:stuck", "stuck"], ["spec:draft", "draft"], ["spec:ready", "ready"], ["spec:building", "building"], ["spec:in-review", "inReview"]];
+const SPEC_STAGE = [["spec:stuck", "stuck"], ["spec:draft", "draft"], ["spec:ready", "ready"], ["spec:waiting", "waiting"], ["spec:building", "building"], ["spec:in-review", "inReview"]];
 // An own-repo ready PR's stage: the first that matches, so a PR is in one at most. Blocked first (an
 // approved PR that fails or conflicts can't land), then Approved, Being adjusted, To review (Review's rule).
 const PR_STAGE = [
@@ -645,7 +646,8 @@ const sortStages = (p) => {
 
 // A spec item's notes: its builders' draft PRs as a count, in any stage ("2 draft PRs", linked when it is
 // one), its PR when that isn't one of them as "→ PR #n" while Building or In review, "waits for #n" for
-// each spec it depends on (dependsOn) that is still open (open: the open issues' numbers), then the host
+// each spec it depends on (dependsOn) that is still open, "waits for #n (stuck)" when that one is
+// spec:stuck (open: the open issues' labels, by number), then the host
 // the shift builds it on, when the snapshot has it.
 function specNotes(project, issue, stage, prs, snapshot, open) {
   const out = [];
@@ -653,7 +655,9 @@ function specNotes(project, issue, stage, prs, snapshot, open) {
   if (drafts.length) out.push(stageNote(plural(drafts.length, "draft PR"), drafts.length === 1 ? prLink(project, drafts[0].number).url : null));
   const found = specPr(project, issue.number, prs);
   if (found && !drafts.some((p) => p.number === found.number) && (stage === "building" || stage === "inReview")) out.push(stageNote(`→ PR #${found.number}`, found.url));
-  for (const n of dependsOn(issue.body)) if (open.has(n)) out.push(stageNote(`waits for #${n}`, `https://github.com/${project}/issues/${n}`));
+  for (const n of dependsOn(issue.body)) {
+    if (open.has(n)) out.push(stageNote(`waits for #${n}${open.get(n).includes("spec:stuck") ? " (stuck)" : ""}`, `https://github.com/${project}/issues/${n}`));
+  }
   const build = snapshot?.builds.find((b) => b.spec === issue.number && b.repo.toLowerCase() === project.toLowerCase());
   if (build) out.push(stageNote(build.host));
   return out;
@@ -667,7 +671,7 @@ function blockedNote(pr, check) {
 }
 
 // pipeline(project, issues, prs, checks, now, snapshot) → one project's stage lists:
-//   { designs: [item], specs: { draft, stuck, ready, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
+//   { designs: [item], specs: { draft, stuck, ready, waiting, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
 //   issues, prs, checks, now: as yourMove takes them; snapshot: the shift's (validated here), or null
 // Each item: { project, number, title, url, since (its updated_at), notes: [{ text, url (a GitHub link, or null) }] },
 // PR items also prFacts' review, action ("unapprove" on an approved PR) and landsAfter.
@@ -680,7 +684,7 @@ export function pipeline(project, issues, prs, checks, now, snapshot = null) {
   const snap = validSnapshot(snapshot);
   const item = (it, path) => ({ project, number: it.number, title: it.title, url: `https://github.com/${project}/${path}/${it.number}`, since: it.updated_at });
   const isOpen = (issue) => String(issue.state).toUpperCase() === "OPEN";
-  const openIssues = new Set((issues ?? []).filter(isOpen).map((i) => i.number));
+  const openIssues = new Map((issues ?? []).filter(isOpen).map((i) => [i.number, names(i.labels)]));
   for (const issue of issues ?? []) {
     const labels = names(issue.labels);
     if (!isOpen(issue)) {
