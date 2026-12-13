@@ -106,7 +106,7 @@ The dashboard saves each answer as the document `answers/<owner>~<repo>~<spec>` 
 1. `shift.mjs config` for `dashboard`. `null`: skip this step.
 2. List the `answers` collection into `<tmp>/db` (the dashboard's database, below), keeping each document's id and `version`. Don't read the files.
 3. `shift.mjs answers --dir <tmp>/db < <tmp>/pass.json` writes each usable answer into its spec's `## Owner decisions` and comments on the spec, reading and writing GitHub itself. It prints `apply` (the specs to resume) and `left` (with `why`).
-4. Resume each `apply` entry as Recover resumes, without `recovered`: an answer isn't a recovery. Then delete its document, with `if_version` its version. A refused delete means the owner answered again: leave it.
+4. Resume each `apply` entry by relabelling it `spec:stuck` → `spec:ready`, with no recovery marker: an answer isn't a recovery. Its open PR tells the build routine to resume it. Then delete its document, with `if_version` its version. A refused delete means the owner answered again: leave it.
 5. Report each answer applied, and each one left with its `why`.
 
 ### Snapshot
