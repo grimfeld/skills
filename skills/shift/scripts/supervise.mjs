@@ -19,6 +19,7 @@
 //
 // Errors print `shift: <message>` on stderr and exit 1.
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { SHIFT_ENDING_STATUSES, latestStuck, trustedStatuses } from "./statuses.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
@@ -71,7 +72,7 @@ function dispatchOf(statuses, logged) {
   const i = statuses.findLastIndex((s) => s.status === "dispatched");
   if (i < 0) return null;
   const d = statuses[i];
-  return { source: "comment", host: d.host, since: d.created_at, session: d.session, heartbeat: d.heartbeat, after: statuses.slice(i + 1) };
+  return { source: "comment", host: d.host, since: d.created_at, session: d.session, heartbeat: d.heartbeat, login: d.login, after: statuses.slice(i + 1) };
 }
 
 // One build's state. issue: {number, labels, comments} (trusted night-shift comments count);
@@ -93,9 +94,12 @@ function dispatchOf(statuses, logged) {
 //   running: none of these (phase `ci`: waiting on its PR's checks).
 // `checked` false: nothing showed the build alive (a session the pass can't see and no heartbeat, quiet
 // for less than CLOUD_QUIET_MS): running is then a guess, and #328 never recovers on it. A dispatch
-// without a heartbeat field (an older builder) keeps the CLOUD_QUIET_MS rule alone.
+// without a heartbeat field (an older builder) keeps the CLOUD_QUIET_MS rule alone, and so does one whose
+// author isn't `login`, the build session's own login: the routines post as the owner, the same `gh` login
+// the shift reads with, so a heartbeat counts only on a comment GitHub says that login wrote. Another
+// collaborator's dispatched comment can't fake a crash. login: a string, or a function giving it (null: none count).
 // → null when the issue has no build (no dispatch, a night-shift `not-started`, an uncertain start).
-export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, session = null, limits = [], recoveredAt = null, now = new Date() }) {
+export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, session = null, limits = [], recoveredAt = null, login = null, now = new Date() }) {
   const statuses = trustedStatuses(issue);
   const d = dispatchOf(statuses, logged);
   if (!d) return null;
@@ -139,7 +143,8 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
   // A dispatch with a heartbeat (heartbeat.mjs, in the builder's dispatched comment): its last sign of
   // life is the newest of that heartbeat, the shift's latest recovery of it, a status since, and its
   // PR's last update (a push).
-  const beat = d.heartbeat ? Math.max(after, Date.parse(d.heartbeat), ...d.after.map((s) => Date.parse(s.created_at) || -Infinity), Date.parse(pr?.updated_at ?? "") || -Infinity) : null;
+  const heartbeat = d.heartbeat && d.login && d.login === (typeof login === "function" ? login() : login) ? d.heartbeat : null;
+  const beat = heartbeat ? Math.max(after, Date.parse(heartbeat), ...d.after.map((s) => Date.parse(s.created_at) || -Infinity), Date.parse(pr?.updated_at ?? "") || -Infinity) : null;
   if (beat !== null && now.getTime() - beat > HEARTBEAT_DEAD_MS) {
     if (ci) return { ...out, phase: "ci", why: "waiting on CI" };
     return { ...out, state: "crashed", why: `no heartbeat for ${minutesSince(new Date(beat).toISOString(), now)} min: its session ended without a report` };
@@ -159,13 +164,13 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
     }
   }
   // A heartbeat in the last HEARTBEAT_DEAD_MS shows its session alive: checked.
-  if (beat !== null) return { ...out, why: `heartbeat ${minutesSince(d.heartbeat, now)} min ago` };
+  if (beat !== null) return { ...out, why: `heartbeat ${minutesSince(heartbeat, now)} min ago` };
   return { ...out, checked: false, why: "session not checked" };
 }
 
 // Every build of every repo the pass gathered (input: classify's pass.json), oldest issue first
 // per repo. sessions: cloud session states by session id.
-export function classifyBuilds(input, { now = new Date(), lines = [], sessions = {} } = {}) {
+export function classifyBuilds(input, { now = new Date(), lines = [], sessions = {}, login = null } = {}) {
   const logged = loggedStarts(lines);
   const limits = logEvents(lines).filter((e) => e.event === "usage-limit");
   const recovered = new Map();
@@ -182,7 +187,7 @@ export function classifyBuilds(input, { now = new Date(), lines = [], sessions =
       const d = dispatchOf(statuses, logged.get(issueKey(r.repo, issue.number)));
       const b = classifyBuild({
         repo: r.repo, issue, kind, logged: logged.get(issueKey(r.repo, issue.number)) ?? null, pr: buildPr(kind, issue.number, r.prs), now, limits,
-        recoveredAt: recovered.get(issueKey(r.repo, issue.number)) ?? null,
+        recoveredAt: recovered.get(issueKey(r.repo, issue.number)) ?? null, login,
         session: d?.session ? sessions?.[d.session] ?? null : null,
       });
       if (b) out.push(b);
@@ -318,9 +323,24 @@ function flag(rest, name) {
   return i === -1 ? undefined : rest[i + 1];
 }
 
+// The login whose dispatched comments' heartbeats count: pass.json's `login` when the pass wrote one, else the
+// shift's own `gh api user` (the owner's login, which the build routines post as), asked once and only when a
+// heartbeat needs it. null when gh can't say: then no heartbeat counts.
+export function readerLogin(input, env = process.env) {
+  if (typeof input?.login === "string" && input.login) return () => input.login;
+  let cached;
+  return () => {
+    if (cached === undefined) {
+      const r = spawnSync(env.SHIP_GH || "gh", ["api", "user", "--jq", ".login"], { env, encoding: "utf8", timeout: 30_000 });
+      cached = r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+    }
+    return cached;
+  };
+}
+
 // classify's builds, for the snapshot too (snapshot.mjs).
 export function gathered(input, now, lines = readLog(shiftDirs())) {
-  return classifyBuilds(input, { now, lines, sessions: isObject(input?.sessions) ? input.sessions : {} });
+  return classifyBuilds(input, { now, lines, sessions: isObject(input?.sessions) ? input.sessions : {}, login: readerLogin(input) });
 }
 
 function readLastPass(file) {

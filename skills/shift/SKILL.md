@@ -81,7 +81,7 @@ A pass runs unattended. Work in the folder `lock` prints (`<tmp>`, emptied for e
 2. **GitHub login:** `shift.mjs token`. With `"ok": false`, say "Your gh login is <state>: run `gh auth login`", skip to Snapshot (with `{"repos": []}` as `<tmp>/pass.json`), and unlock.
 3. **Gather**, per repo in `config` (a repo `gh` can't reach is left out, and said):
    - `shipping`: `shift.mjs shipping <repo>`.
-   - `issues`: its open `spec:ready` and `spec:building` issues (`number`, `title`, `labels`, `created_at`), each with its `comments`: the trusted `night-shift` comments (by `OWNER`, `MEMBER` or `COLLABORATOR`, keeping `body`, `created_at`, `author_association`) and the first line of each trusted `ship:shift` recovery marker.
+   - `issues`: its open `spec:ready` and `spec:building` issues (`number`, `title`, `labels`, `created_at`), each with its `comments`: the trusted `night-shift` comments (by `OWNER`, `MEMBER` or `COLLABORATOR`, keeping `body`, `created_at`, `author_association` and the author's `login` from `.user.login`: a builder's heartbeat counts only on a dispatched comment by your own login) and the first line of each trusted `ship:shift` recovery marker.
    - `stuck`: its open `spec:stuck` issues, gathered the same way.
    - `prs`: its open PRs from the repo itself (`number`, `draft`, `head`, `sha`, `updated_at`, `labels`). For a draft on a `spec/<n>-…` or `fix/<n>-…` branch, add `checks`: each check's latest run on `sha`, projected to `{id, name, status, conclusion, completed_at, app}` (never its output text), so a build waiting on CI doesn't read as stalled.
 
