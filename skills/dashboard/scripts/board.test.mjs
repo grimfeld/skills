@@ -711,7 +711,7 @@ test("statusComment: fields of the wrong type read as none; the reason is kept a
   assert.deepEqual(statusComment([html]), { status: "stuck", pr: null, reason: "<img src=x onerror=alert(1)>", decisions: 0, at: hoursAgo(2) });
 });
 
-import { yourMove, YOUR_MOVE, prSpec, groupMoves, buildingCount, commentSpecs } from "./board.mjs";
+import { yourMove, YOUR_MOVE, prSpec, groupMoves, buildingCount, commentSpecs, waitsOn } from "./board.mjs";
 
 const stuckSpec = (number, extra = {}) => ({ ...issue(number, ["spec:stuck"], extra), title: `Spec ${number}` });
 
@@ -722,7 +722,7 @@ test("a stuck spec is a Decide row: its status comment's reason, its PR, repo, n
   assert.deepEqual(row, {
     group: "decide", kind: "spec", project: "acme/app", number: 7, title: "Spec 7", url: "https://github.com/acme/app/issues/7",
     what: "e2e fails on the archive page", since: hoursAgo(5), age: "5 h",
-    reason: "e2e fails on the archive page", pr: { number: 40, url: "https://github.com/acme/app/pull/40" },
+    reason: "e2e fails on the archive page", pr: { number: 40, url: "https://github.com/acme/app/pull/40" }, blocks: [],
   });
 });
 
@@ -754,6 +754,46 @@ test("Decide: a latest status comment that isn't stuck gives no reason; a fork's
 test("closed stuck specs and other issues are no Decide rows", () => {
   const issues = [stuckSpec(1, { state: "CLOSED" }), issue(2, ["spec:ready"]), issue(3, ["spec:building"])];
   assert.deepEqual(yourMove("acme/app", issues, [], {}, {}, NOW), []);
+});
+
+const slicedOn = (deps) => `## Spec\n\nText.\n\n## Slicing\n\n- **Depends on:** ${deps}\n`;
+const withBody = (i, body) => ({ ...i, body });
+
+test("Decide: a stuck spec names the open specs it blocks, by Slicing section or as spec:waiting, in number order", () => {
+  const issues = [
+    stuckSpec(7),
+    withBody(issue(12, ["spec:waiting"]), "Intro.\n- **Depends on:** #7, #3\n"),
+    withBody(issue(9, ["spec:ready"]), slicedOn("#7")),
+    withBody(stuckSpec(11), slicedOn("#7, #8")),
+    withBody(issue(13, ["spec:ready"]), "- **Depends on:** #7\n"),
+    withBody(issue(14, ["spec:draft"], { state: "CLOSED" }), slicedOn("#7")),
+    withBody(issue(15, []), slicedOn("#7")),
+    withBody(issue(16, ["spec:ready"]), slicedOn("#70")),
+  ];
+  const rows = yourMove("acme/app", issues, [], {}, {}, NOW);
+  const seven = rows.find((r) => r.number === 7);
+  assert.deepEqual(seven.blocks, [9, 11, 12].map((n) => ({ number: n, url: `https://github.com/acme/app/issues/${n}` })));
+  assert.deepEqual(rows.find((r) => r.number === 11).blocks, []);
+});
+
+test("Decide: a spec never blocks itself, and a project's specs never block another project's", () => {
+  const self = withBody(stuckSpec(7), slicedOn("#7"));
+  assert.deepEqual(yourMove("acme/app", [self], [], {}, {}, NOW)[0].blocks, []);
+  const rows = [...yourMove("acme/app", [stuckSpec(7)], [], {}, {}, NOW), ...yourMove("acme/web", [withBody(issue(9, ["spec:ready"]), slicedOn("#7"))], [], {}, {}, NOW)];
+  assert.deepEqual(rows[0].blocks, []);
+});
+
+test("groupMoves: Decide rows that block others come first, then oldest first", () => {
+  const rows = [
+    ...yourMove("acme/app", [stuckSpec(7, { updated: hoursAgo(20) }), stuckSpec(8, { updated: hoursAgo(1) }), withBody(issue(9, ["spec:waiting"]), "- **Depends on:** #8")], [], {}, {}, NOW),
+    ...yourMove("acme/web", [stuckSpec(3, { updated: hoursAgo(2) }), withBody(stuckSpec(4, { updated: hoursAgo(30) }), slicedOn("#3"))], [], {}, {}, NOW),
+  ];
+  assert.deepEqual(groupMoves(rows)[0].rows.map((r) => `${r.project}#${r.number}`), ["acme/web#3", "acme/app#8", "acme/web#4", "acme/app#7"]);
+});
+
+test("waitsOn: the specs on every Depends on line, wherever it is, each once", () => {
+  assert.deepEqual(waitsOn("a\n- **Depends on:** #4, #2\n* **Depends on**: #4\nDepends on #9"), [4, 2]);
+  assert.deepEqual(waitsOn("- **Depends on:** none"), []);
 });
 
 const reviewPr = (number, labels, { head = `spec/${number - 30}-thing`, headRepo = "acme/app", ...opts } = {}) =>

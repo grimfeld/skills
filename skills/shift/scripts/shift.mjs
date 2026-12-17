@@ -30,8 +30,9 @@
 //     The dashboard's `shift/snapshot` document, as JSON: see snapshot.mjs, which holds its rules.
 //
 //   answers --dir <dir> [--taken <k>] < pass.json
-//     Copies the owner's answers from the dashboard into their specs' Owner decisions: see
-//     answers.mjs, which reads and edits the spec bodies and comments itself with `gh api`.
+//     Copies the owner's answers from the dashboard into their specs' Owner decisions, and applies
+//     Retry and Close on a spec the shift gave up on: see answers.mjs, which reads and edits the
+//     spec bodies, comments and closes them itself with `gh api`.
 //
 //   remove <owner/repo>
 //     Drops the repo from the config, in any letter case. Prints {removed, repo, repos}.
@@ -89,7 +90,7 @@
 //
 //   token / notify < pass.json
 //     Telling the owner (spec #316): the owner's gh login's check and the notifications for a failing login
-//     and a crucial decision waiting. See notify.mjs. While the last check failed, queue,
+//     and a crucial decision waiting, each with its phone message (`push`). See notify.mjs. While the last check failed, queue,
 //     recover and copies start nothing (their dispatch, prepare and refresh are empty, and
 //     `token` names the failure).
 //

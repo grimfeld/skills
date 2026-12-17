@@ -270,6 +270,33 @@ export function dependsOn(body) {
   return value.split(",").map((n) => Number(n.trim().slice(1)));
 }
 
+// The specs a spec:waiting spec waits on: every "**Depends on:**" line of its body, wherever it is
+// (build-spec's waiting.mjs dependsOn, the rule that keeps it waiting). → the numbers, each once.
+export function waitsOn(body) {
+  const out = new Set();
+  for (const line of String(body ?? "").split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:[-*]\s*)?\*\*Depends on:?\*\*:?(.*)$/i);
+    if (m) for (const n of m[1].matchAll(/#(\d+)\b/g)) out.add(Number(n[1]));
+  }
+  return [...out];
+}
+
+// The open specs a spec holds up: those whose Slicing section depends on it (dependsOn), and the
+// spec:waiting ones whose Depends on names it (waitsOn). issues: one project's, as yourMove takes them.
+// → [{ number, url }], in number order, the spec itself never.
+export function blockedSpecs(project, n, issues) {
+  const out = [];
+  for (const i of issues ?? []) {
+    if (i.number === n || String(i.state).toUpperCase() !== "OPEN") continue;
+    const labels = names(i.labels);
+    if (!isSpec(labels)) continue;
+    if (dependsOn(i.body).includes(n) || (labels.includes("spec:waiting") && waitsOn(i.body).includes(n))) {
+      out.push({ number: i.number, url: `https://github.com/${project}/issues/${i.number}` });
+    }
+  }
+  return out.sort((a, b) => a.number - b.number);
+}
+
 const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 // A build's status comment on a spec (skills/build-spec/SKILL.md, step 6; the marker keeps its old name):
@@ -406,13 +433,14 @@ function moveRow(group, kind, project, item, what, since, now) {
 // Decide: a stuck spec. Its reason and age come from its latest status comment when that says stuck;
 // its PR is specPr's, else the comment's PR number (linked in this repo). When the shift's snapshot
 // has a question for it (decisionFor), the question is the what line, the row carries it as ask, and
-// its PR is the decision's when it names one.
-function decideRow(project, issue, { prs, comments, now, snapshot }) {
+// its PR is the decision's when it names one. blocks: the open specs it holds up (blockedSpecs), so a
+// stuck spec others wait on shows its cascade.
+function decideRow(project, issue, { issues, prs, comments, now, snapshot }) {
   const status = statusComment(comments?.[issue.number]);
   const stuck = status?.status === "stuck" ? status : null;
   const pr = specPr(project, issue.number, prs) ?? (status?.pr != null ? prLink(project, status.pr) : null);
   const reason = stuck?.reason || (pr ? "Stuck: see the PR" : "Stuck: see the spec");
-  const row = { ...moveRow("decide", "spec", project, issue, reason, stuck?.at ?? issue.updated_at, now), reason, pr };
+  const row = { ...moveRow("decide", "spec", project, issue, reason, stuck?.at ?? issue.updated_at, now), reason, pr, blocks: blockedSpecs(project, issue.number, issues) };
   const ask = decisionFor(project, issue.number, snapshot);
   if (!ask) return row;
   const { pr: askPr, ...rest } = ask;
@@ -486,22 +514,25 @@ const MOVE_RULES = {
 //   comments: { [specNumber]: issue_read get_comments items }, for the specs commentSpecs names
 //   snapshot: the shift's snapshot document as read (validated here, once, for every row), or null
 // Each row: { group, kind: "spec"|"pr", project, number, title, url, what, since, age }, plus
-//   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null), and, only
+//   decide: reason (the status comment's, or a fallback), pr ({ number, url } or null), blocks
+//     (blockedSpecs': [{ number, url }] of the open specs waiting on it), and, only
 //     when the snapshot has a question for the spec, ask (decisionFor's, without its pr)
 //   review: decisions (a count or null), evidence (reviewEvidence's), and prFacts' review, action and landsAfter
 //   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
 //   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
 //   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
 export function yourMove(project, issues, prs, checks, comments, now, snapshot = null) {
-  const ctx = { project, prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now, snapshot: validSnapshot(snapshot) };
+  const ctx = { project, issues: issues ?? [], prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now, snapshot: validSnapshot(snapshot) };
   const place = (rules, item) => { const rule = rules.find((r) => r.when(item, ctx)); return rule ? rule.row(project, item, ctx) : null; };
   return [...(issues ?? []).map((i) => place(MOVE_RULES.issues, i)), ...(prs ?? []).map((p) => place(MOVE_RULES.prs, p))].filter(Boolean);
 }
 
 // The rows of every project → the groups that have rows, in YOUR_MOVE's order, each { ...group, rows },
-// its rows oldest first (what has waited longest).
+// its rows oldest first (what has waited longest). In Decide, the rows that block other specs come
+// first: settling one of them frees the specs waiting on it too.
+const blocking = (r) => (r.blocks?.length ? 1 : 0);
 export function groupMoves(rows) {
-  return YOUR_MOVE.map((g) => ({ ...g, rows: (rows ?? []).filter((r) => r.group === g.id).sort((a, b) => Date.parse(a.since) - Date.parse(b.since)) }))
+  return YOUR_MOVE.map((g) => ({ ...g, rows: (rows ?? []).filter((r) => r.group === g.id).sort((a, b) => blocking(b) - blocking(a) || Date.parse(a.since) - Date.parse(b.since)) }))
     .filter((g) => g.rows.length);
 }
 

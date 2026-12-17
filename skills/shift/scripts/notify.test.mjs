@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { tokenState, checkToken, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT, STARTS } from "./notify.mjs";
+import { tokenState, checkToken, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT, STARTS, pushMessage, decisionCategory } from "./notify.mjs";
 import { renderStatus, tokenLines } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -156,6 +156,33 @@ test("decision: the message is one short line, with no line break or markup", ()
   assert.ok(n.message.length <= 160, n.message.length);
 });
 
+// --- the phone message (PushNotification)
+
+test("push: a decision's phone message leads with what to do and carries only the repo, number and category", () => {
+  const repos = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (Data migration): drop the column? <!-- ghp_abcdefghijklmnop123 -->")] }];
+  const [n] = notifyPlan({}, repos).send;
+  assert.equal(n.push, "Decide acme/app#4: a crucial question (data migration) waits on the Ship dashboard.");
+  assert.doesNotMatch(n.push, /column|ghp_|<!--/);
+});
+
+test("push: a category that isn't a few plain words is left out, and the message stays one line under 200 characters", () => {
+  for (const reason of ["crucial (<b>x</b>): y", "crucial (a`b): y", "crucial (" + "x".repeat(60) + "): y", "needs-person finding: sign-off\nnext line"]) {
+    const [n] = notifyPlan({}, [{ repo: "acme/app", stuck: [stuckIssue(4, reason)] }]).send;
+    assert.equal(n.push, "Decide acme/app#4: a crucial question waits on the Ship dashboard.", reason);
+  }
+  const long = pushMessage({ kind: "decision", repo: `${"o".repeat(39)}/${"r".repeat(100)}`, number: 1234567890, category: "c".repeat(40) });
+  assert.ok(long.length < 200 && !long.includes("\n"), long.length);
+  assert.equal(decisionCategory("crucial (scope): which?"), "scope");
+  assert.equal(pushMessage({ kind: "decision", repo: "not a repo", number: 4 }), null);
+});
+
+test("push: one per failing-login episode, as the desktop notification", () => {
+  const first = tokenPlan({}, { state: "expired", why: "HTTP 401" }, NOW);
+  assert.equal(first.send[0].push, "Run gh auth login: the shift's gh login expired, so it starts nothing.");
+  assert.equal(tokenPlan({}, { state: "missing", why: "" }, NOW).send[0].push, "Run gh auth login: the shift's gh isn't logged in, so it starts nothing.");
+  assert.equal(tokenPlan(first.next, { state: "expired", why: "HTTP 401" }, NOW).send.length, 0);
+});
+
 // --- raising it on the Mac
 
 test("notification: osascript gets the text as arguments, never inside the script it runs", () => {
@@ -196,9 +223,11 @@ test("cli: `token` with gh not logged in records the failure, notifies once, and
   assert.equal(out.ok, false);
   assert.equal(out.state, "missing");
   assert.equal(out.notified, true);
+  assert.deepEqual(out.push, ["Run gh auth login: the shift's gh isn't logged in, so it starts nothing."]);
   const file = join(home, ".ship", "shift", "notified.json");
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.equal(JSON.parse(run(["token"], home, "", loggedOut).stdout).notified, false);
+  const second = JSON.parse(run(["token"], home, "", loggedOut).stdout);
+  assert.deepEqual([second.notified, second.push], [false, []]);
 
   writeFileSync(join(home, ".ship", "shift", "config.json"), JSON.stringify({ repos: ["acme/app"] }));
   const pass = { repos: [{ repo: "acme/app", shipping: "", issues: [{ number: 1, title: "x", labels: [{ name: "spec:ready" }], created_at: ago(60), comments: [] }] }] };
@@ -227,8 +256,10 @@ test("cli: `notify` notifies each crucial decision once", () => {
   const pass = JSON.stringify({ repos: [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): drop it?")] }] });
   const first = JSON.parse(run(["notify"], home, pass).stdout);
   assert.deepEqual(first.sent.map((s) => s.message), ["acme/app#4: crucial (data): drop it?"]);
+  assert.deepEqual(first.push, ["Decide acme/app#4: a crucial question (data) waits on the Ship dashboard."]);
   assert.equal(first.waiting, 1);
-  assert.deepEqual(JSON.parse(run(["notify"], home, pass).stdout).sent, []);
+  const again = JSON.parse(run(["notify"], home, pass).stdout);
+  assert.deepEqual([again.sent, again.push], [[], []]);
 });
 
 test("cli: while the login fails, shift.mjs refuses every start (prepare-copy), and recover acts on nothing", () => {

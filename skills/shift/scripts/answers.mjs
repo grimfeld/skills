@@ -2,16 +2,20 @@
 // question on the dashboard, which saves `answers/<owner>~<repo>~<spec>` in its database (#291's
 // Data section). Each pass copies each answer it can use into the spec body's `## Owner decisions`,
 // in build-spec's Resume format, comments on the spec, resumes the build and deletes the document.
-// shift.mjs hands this command line here.
+// On a spec the shift gave up on (the dashboard's tried-twice row), the answer is Retry (one more
+// resume the owner grants, ownerRetryComment), Close (the spec and its draft PR closed, applyClose)
+// or guidance (copied in as a decision is). shift.mjs hands this command line here.
 //
 //   answers --dir <dir> [--taken <k>] < pass.json
 //     <dir>: where the pass saved the `answers` collection (ArtifactData `list` with `out_dir`:
 //     <dir>/answers/<doc id>.json). --taken: the resumes Recover started this pass, so the free
 //     build slots are those left after them. For each answer it can use (answerPlan), it reads the
-//     spec's body and comments, comments on the spec and edits its body itself with `gh api`
-//     (applyToSpec), so no issue or PR text reaches the pass. Prints {apply: [{id, repo, number,
-//     host, session, pr}], left: [{id, why}]}: nothing of the answer document, the spec or
-//     the PR, and each `why` a fixed sentence or the key's repo and number.
+//     spec's body and comments, comments on the spec and edits its body (applyToSpec), posts a
+//     Retry's recovery marker (applyRetry) or closes the spec (applyClose) itself with `gh api`,
+//     so no issue or PR text reaches the pass. Prints {apply: [{id, repo, number, host, session,
+//     pr, retry?}], closed: [{id, repo, number, pr}], left: [{id, why}]}: nothing of the answer
+//     document, the spec or the PR, and each `why` a fixed sentence or the key's repo and number.
+//     apply's retry is "resume" or "rebuild" for a Retry; closed's pr is the draft PR it closed, or null.
 //     The question and the option's text come from the shift's own parse of the PR's Stuck
 //     section (stuckQuestion), never from the answer document; free text is the owner's guidance.
 import { readFileSync, readdirSync, rmSync } from "node:fs";
@@ -20,10 +24,12 @@ import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { TRUSTED_AUTHORS } from "./statuses.mjs";
 import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, isAnswerKey } from "../../dashboard/scripts/board.mjs";
-import { isObject, isRepo, sameRepo, shiftDirs } from "./config.mjs";
-import { readLog } from "./log.mjs";
+import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
+import { appendLog, readLog } from "./log.mjs";
 import { decisionWaits } from "./notify.mjs";
-import { gathered } from "./supervise.mjs";
+import { ownerRetryComment, recoveryNotes } from "./recover.mjs";
+import { trustedStatuses } from "./statuses.mjs";
+import { buildPr, gathered } from "./supervise.mjs";
 import { prBody, stuckQuestion } from "./snapshot.mjs";
 
 const KEY = /^(?:answers\/)?([^/~]+)~([^/~]+)~([1-9]\d{0,9})$/;
@@ -33,6 +39,8 @@ const isUtcTime = (v) => typeof v === "string" && UTC_TIME.test(v) && !Number.is
 const TRIED = new Set(TRIED_OPTIONS.map((o) => o.key));
 // The shift's comment on a spec it wrote an answer into begins so (applyToSpec).
 const COMMENT_HEAD = "The owner answered on the Ship dashboard (";
+// The shift's comment on a spec it closed for the owner's Close begins so (applyClose).
+const CLOSE_HEAD = "The owner closed this spec from the Ship dashboard (";
 export const UNCONFIRMED = "Owner decisions has lines the owner hasn't confirmed on the dashboard";
 
 // An answer document's id (or path) → {repo, spec}, or null.
@@ -93,15 +101,66 @@ export function withDecision(body, line) {
   return { body: lines.join("\n"), added: true };
 }
 
+// The tried-twice state of a spec:stuck issue (as the pass gathers it): the shift gave up on its
+// build, so the dashboard offers Retry, Give guidance and Close. Its latest trusted recovery marker
+// (the owner's own Retry markers aside) is `gave-up`, and no trusted status is newer: a build
+// since then (a dispatch, a new stuck status) ended it. → {at (the gave-up marker's time), cause,
+// retried (an owner Retry marker already follows it: the next pass doesn't post another)}, or null.
+export function triedTwiceOf(issue) {
+  const notes = recoveryNotes(issue?.comments);
+  const gaveUp = notes.filter((n) => n.by !== "owner").at(-1);
+  if (gaveUp?.recovery !== "gave-up") return null;
+  const at = Date.parse(gaveUp.at);
+  if (trustedStatuses(issue).some((s) => Date.parse(s.created_at) > at)) return null;
+  return { at: gaveUp.at, cause: gaveUp.cause, retried: notes.some((n) => n.by === "owner" && Date.parse(n.at) > at) };
+}
+
+// An answer document's shape: exactly one of option and text, and answeredAt a UTC time. → why, or null.
+function shapeWhy(doc) {
+  if (!isObject(doc) || (doc.option === undefined) === (doc.text === undefined)) return "not an answer: exactly one of option and text, with answeredAt";
+  return isUtcTime(doc.answeredAt) ? null : "not an answer: answeredAt isn't an ISO-8601 UTC time";
+}
+
+// Why an answer to a spec the shift gave up on isn't used, or what to do: Retry (resume its open
+// PR, else rebuild), Close, or guidance (written into Owner decisions as a decision's answer is).
+// → {why} | {retry} | {close} | {build, entry}.
+function triedRefusal(k, doc, repo, tried, builds) {
+  const shape = shapeWhy(doc);
+  if (shape) return { why: shape };
+  if (Date.parse(doc.answeredAt) < Date.parse(tried.at)) return { why: "answered before the shift gave up on it" };
+  const option = doc.option === undefined ? null : String(doc.option).toLowerCase();
+  if (option !== null && !TRIED.has(option)) return { why: "its option isn't Retry or Close" };
+  const issue = (repo.stuck ?? []).find((i) => i?.number === k.spec);
+  const kind = labelNames(issue).includes("bug") && !labelNames(issue).includes("bug:specced") ? "bug" : "spec";
+  const pr = buildPr(kind, k.spec, repo.prs);
+  const base = { repo: repo.repo, number: k.spec, by: plain(doc.by, 100), answeredAt: new Date(doc.answeredAt).toISOString() };
+  if (option === "close") return { close: { ...base, pr: pr?.draft === true ? pr.number : null } };
+  if (option === "retry") {
+    if (kind === "bug" && pr) return { why: "a bug with a PR can't be resumed" };
+    return { retry: { ...base, cause: tried.cause, pr: pr?.number ?? null, retried: tried.retried } };
+  }
+  const build = builds.find((x) => sameRepo(x.repo, k.repo) && x.number === k.spec && x.state === "stuck" && x.pr);
+  if (!build) return { why: `#${k.spec} has no stuck build with a PR to resume` };
+  const entry = decisionEntry(doc, null);
+  return entry.why ? { why: entry.why } : { build, entry };
+}
+
 // Why one answer isn't used, checked in order, or what to apply it to. ctx: answerPlan's, with
-// waits (decisionWaits'). → {why}, or {build, entry, wait}.
+// waits (decisionWaits'). A question the snapshot shows wins over the tried-twice row: a spec
+// stuck on a decision is answered as one. → {why}, or {build, entry}, {retry} or {close}.
 function refusal(id, doc, { repos, builds, questionOf, waits }) {
   const k = parseAnswerKey(id);
   if (!k) return { why: "its key isn't <owner>~<repo>~<spec>" };
-  if (isObject(doc) && TRIED.has(String(doc.option).toLowerCase())) return { why: "retry and close answers aren't applied yet" };
-  if (!repos.some((r) => sameRepo(r.repo, k.repo))) return { why: `${k.repo} isn't a repo this pass reached` };
+  const repo = repos.find((r) => sameRepo(r.repo, k.repo));
+  if (!repo) return { why: `${k.repo} isn't a repo this pass reached` };
   const wait = waits.find((w) => sameRepo(w.repo, k.repo) && w.number === k.spec);
-  if (!wait) return { why: `#${k.spec} isn't spec:stuck on a decision` };
+  if (!wait) {
+    const issue = (repo.stuck ?? []).find((i) => i?.number === k.spec);
+    const tried = issue && labelNames(issue).includes("spec:stuck") ? triedTwiceOf(issue) : null;
+    if (tried) return triedRefusal(k, doc, repo, tried, builds);
+    const option = isObject(doc) ? String(doc.option).toLowerCase() : "";
+    return { why: TRIED.has(option) ? `#${k.spec} isn't spec:stuck with the shift given up on it` : `#${k.spec} isn't spec:stuck on a decision` };
+  }
   const build = builds.find((x) => sameRepo(x.repo, k.repo) && x.number === k.spec && x.state === "stuck" && x.pr);
   if (!build) return { why: `#${k.spec} has no stuck build with a PR to resume` };
   const entry = decisionEntry(doc, questionOf(build.repo, build.pr));
@@ -111,19 +170,23 @@ function refusal(id, doc, { repos, builds, questionOf, waits }) {
   return { build, entry };
 }
 
-// The pass's answers ([{id, doc}]) → {apply, left}. Used only for a managed repo this pass reached,
-// on a spec whose latest trusted stuck status is a decision (decisionWaits), answered after that
-// status, with a stuck build and its PR (builds: classify's) and a free build slot;
-// questionOf(repo, pr) → stuckQuestion's, or null. Each apply entry carries the line, by and
-// answeredAt for applyToSpec; main prints none of them.
+// The pass's answers ([{id, doc}]) → {apply, retry, close, left}. Used only for a managed repo this
+// pass reached, on a spec whose latest trusted stuck status is a decision (decisionWaits), answered
+// after that status, with a stuck build and its PR (builds: classify's) and a free build slot;
+// or on a spec:stuck spec the shift gave up on (triedTwiceOf), answered after it gave up: Retry
+// with a free build slot, Close always, guidance as a decision's answer. questionOf(repo, pr) →
+// stuckQuestion's, or null. Each apply entry carries the line, by and answeredAt for applyToSpec,
+// each retry and close entry what applyRetry and applyClose need; main prints none of those.
 export function answerPlan(answers, { repos = [], builds = [], questionOf, free = 0, limitReset = null }) {
   const ctx = { repos, builds, questionOf, waits: decisionWaits(repos) };
-  const plan = { apply: [], left: [] };
+  const plan = { apply: [], retry: [], close: [], left: [] };
   for (const { id, doc } of answers) {
     const r = refusal(id, doc, ctx);
+    if (r.close) { plan.close.push({ id, ...r.close }); continue; }
     const why = r.why ?? (limitReset ? `the usage limit, until ${limitReset}` : free <= 0 ? "no free build slot" : null);
     if (why) { plan.left.push({ id, why }); continue; }
     free--;
+    if (r.retry) { plan.retry.push({ id, ...r.retry }); continue; }
     const b = r.build;
     plan.apply.push({
       id, repo: b.repo, number: b.number, host: b.host, session: b.session, pr: b.pr,
@@ -168,6 +231,37 @@ export function applyToSpec(a, gh) {
   return null;
 }
 
+// Posts one retry entry's marked comment (ownerRetryComment) on its spec with gh(args, input), unless
+// an earlier pass already posted the owner's Retry since the shift gave up (its relabel then failed).
+// → {did} when done (did: "resume" or "rebuild"; posted: whether this call commented), else {why}.
+export function applyRetry(a, gh) {
+  const { did, comment } = ownerRetryComment(a);
+  if (a.retried) return { did, posted: false };
+  if (gh([`repos/${a.repo}/issues/${a.number}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: comment })).status !== 0) return { why: "couldn't comment on the spec" };
+  return { did, posted: true };
+}
+
+// Closes one close entry's spec for the owner, with gh(args, input): a comment saying so (unless an
+// earlier pass posted it for this answer), its draft PR closed (the branch kept, so the work can be
+// picked up again), then the spec closed as not planned and its spec:stuck label removed, so the
+// dashboard reads it as neither stuck nor landed. A failed call stops there, and the next pass tries
+// the rest again. → null when done, else why.
+export function applyClose(a, gh) {
+  const issue = `repos/${a.repo}/issues/${a.number}`;
+  const comments = gh(["--paginate", `${issue}/comments`, "--jq", ".[] | {author_association, body}"]);
+  if (comments.status !== 0) return "couldn't read the spec's comments";
+  const head = `${CLOSE_HEAD}${a.answeredAt}, by \`${a.by || "unknown"}\`).`;
+  const posted = String(comments.stdout).split("\n").some((raw) => {
+    try { const c = JSON.parse(raw); return TRUSTED_AUTHORS.has(c?.author_association) && typeof c.body === "string" && c.body.startsWith(head); } catch { return false; }
+  });
+  const pr = a.pr ? ` and closed its draft PR #${a.pr}, keeping its branch` : "";
+  if (!posted && gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: `${head} The shift closed it as not planned${pr}. To build it after all, reopen it and label it \`spec:ready\`.\n` })).status !== 0) return "couldn't comment on the spec";
+  if (a.pr && gh(["-X", "PATCH", `repos/${a.repo}/pulls/${a.pr}`, "--input", "-", "--jq", ".number"], JSON.stringify({ state: "closed" })).status !== 0) return "couldn't close the spec's draft PR";
+  if (gh(["-X", "PATCH", issue, "--input", "-", "--jq", ".number"], JSON.stringify({ state: "closed", state_reason: "not_planned" })).status !== 0) return "couldn't close the spec";
+  if (gh(["-X", "DELETE", `${issue}/labels/${encodeURIComponent("spec:stuck")}`, "--silent"]).status !== 0) return "closed the spec, but couldn't remove its spec:stuck label";
+  return null;
+}
+
 // Reads one saved answer file, parses it (null when it can't) and removes it, so a later pass never
 // takes an answer its own listing no longer has. → {id, doc}.
 export function takeAnswer(dir, file) {
@@ -193,12 +287,25 @@ export function main(argv, { slots }) {
   const lines = readLog(shiftDirs());
   const { free, limitReset } = slots({ repos }, lines, now);
   const questionOf = (repo, pr) => { const body = prBody(repo, pr); return body == null ? null : stuckQuestion(body); };
-  const plan = answerPlan(answers, { repos, builds: gathered(input, now, lines), questionOf, free: free - (Number(flag("--taken")) || 0), limitReset });
-  const out = { apply: [], left: plan.left };
+  const builds = gathered(input, now, lines);
+  const plan = answerPlan(answers, { repos, builds, questionOf, free: free - (Number(flag("--taken")) || 0), limitReset });
+  const out = { apply: [], closed: [], left: plan.left };
   for (const a of plan.apply) {
     const why = applyToSpec(a, gh);
     if (why) out.left.push({ id: a.id, why });
     else out.apply.push(Object.fromEntries(PRINTED.filter((k) => k in a).map((k) => [k, a[k]])));
+  }
+  for (const a of plan.retry) {
+    const r = applyRetry(a, gh);
+    if (r.why) { out.left.push({ id: a.id, why: r.why }); continue; }
+    if (r.posted) appendLog(shiftDirs(), { event: "recovery", repo: a.repo, number: a.number, did: r.did, cause: a.cause, attempt: 0, why: "the owner's Retry on the Ship dashboard" }, now);
+    const b = builds.find((x) => sameRepo(x.repo, a.repo) && x.number === a.number);
+    out.apply.push({ id: a.id, repo: a.repo, number: a.number, host: b?.host ?? "cloud", session: b?.session ?? null, pr: a.pr, retry: r.did });
+  }
+  for (const a of plan.close) {
+    const why = applyClose(a, gh);
+    if (why) out.left.push({ id: a.id, why });
+    else out.closed.push({ id: a.id, repo: a.repo, number: a.number, pr: a.pr });
   }
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }

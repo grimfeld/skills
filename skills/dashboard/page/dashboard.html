@@ -1540,8 +1540,17 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // The short facts in a row's context line, after the item.
   const MOVE_FACTS = {
-    // A shift question's category ("crucial: scope").
-    decide: (row) => (row.ask?.category ? [el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` })] : []),
+    // A shift question's category ("crucial: scope"), then the specs it holds up ("blocks #a, #b",
+    // each linked: board.mjs's blockedSpecs builds the URLs from the project).
+    decide: (row) => [
+      row.ask?.category ? el("span", { class: "fact-crucial", text: `crucial: ${row.ask.category}` }) : null,
+      row.blocks?.length ? el("span", { class: "fact-warn" }, "blocks ", ...row.blocks.flatMap((b, i) => {
+        const href = safeUrl(b.url, ["github.com"]);
+        const link = href ? el("a", { class: "fact-link", href, target: "_blank", rel: "noopener noreferrer", "data-key": `move-blocks:${row.project}#${row.number}:${b.number}`,
+          "aria-label": `Spec #${b.number}, which waits on #${row.number} (opens in a new tab)`, text: `#${b.number}` }) : `#${b.number}`;
+        return i ? [", ", link] : [link];
+      })) : null,
+    ].filter(Boolean),
     // Its verdict, its media and "manual testing needed" (board.mjs's reviewEvidence), then reviewFacts
     // (risks or out of date, lands after); the links are on the row's evidence line (MOVE_DETAILS).
     review: (row) => {

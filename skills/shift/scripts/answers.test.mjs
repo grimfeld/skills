@@ -1,7 +1,8 @@
 // node --test skills/shift/scripts/answers.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAnswerKey, decisionEntry, withDecision, ownerDecisionLines, answerPlan, applyToSpec, takeAnswer } from "./answers.mjs";
+import { parseAnswerKey, decisionEntry, withDecision, ownerDecisionLines, answerPlan, applyToSpec, applyRetry, applyClose, takeAnswer, triedTwiceOf } from "./answers.mjs";
+import { countsToward, parseRecovery, recoveryState } from "./recover.mjs";
 import { answerKey } from "../../dashboard/scripts/board.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -118,7 +119,7 @@ const plan = (answers, over = {}) => answerPlan(answers, { repos, builds, questi
 test("answerPlan: an answer to a spec stuck on a decision is applied, with its resume's host and PR", () => {
   assert.deepEqual(plan([{ id: "acme~APP~4", doc }]), {
     apply: [{ id: "acme~APP~4", repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9, line: "- Should old rows be dropped or migrated?: Migrate them: keeps every row", by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" }],
-    left: [],
+    retry: [], close: [], left: [],
   });
 });
 
@@ -143,7 +144,7 @@ test("answerPlan: a decision-stuck spec whose build is running, or whose stuck b
 
 test("answerPlan: an answer given before the current stuck status answered an earlier question → left", () => {
   const out = plan([{ id: "acme~app~4", doc: { ...doc, answeredAt: "2026-12-08T09:59:59Z" } }]);
-  assert.deepEqual(out, { apply: [], left: [{ id: "acme~app~4", why: "answered before the current question" }] });
+  assert.deepEqual(out, { apply: [], retry: [], close: [], left: [{ id: "acme~app~4", why: "answered before the current question" }] });
 });
 
 test("answerPlan: by is plain text that can't open a marker or a code span", () => {
@@ -151,10 +152,136 @@ test("answerPlan: by is plain text that can't open a marker or a code span", () 
   assert.doesNotMatch(a.by, /`|<!--|-->|<|>|\n/);
 });
 
-test("answerPlan: Retry and Close answers (the tried-twice row) aren't applied yet", () => {
-  for (const option of ["retry", "Close"]) {
-    assert.deepEqual(plan([{ id: "acme~app~4", doc: { ...doc, option } }]).left, [{ id: "acme~app~4", why: "retry and close answers aren't applied yet" }]);
-  }
+// --- the tried-twice row: Retry, Close and guidance on a spec the shift gave up on
+
+const GAVE_UP_AT = "2026-12-08T10:30:00Z";
+const shiftMarker = (fields, at, author_association = "OWNER") => ({ marker: `<!-- ship:shift ${JSON.stringify(fields)} -->`, created_at: at, author_association });
+const gaveUp = (at = GAVE_UP_AT, author = "OWNER") => shiftMarker({ recovery: "gave-up", cause: "red-check", attempt: 0, pr: 20 }, at, author);
+const givenUp = (number, extra = [], labels = [{ name: "spec:stuck" }]) => ({ number, labels, comments: [marked("red check after 2 fix rounds"), gaveUp(), ...extra] });
+const triedRepos = [{ repo: "acme/app", stuck: [givenUp(20), givenUp(21), givenUp(22, [], [{ name: "spec:stuck" }, { name: "bug" }]), decision(4), { number: 5, labels: [{ name: "spec:stuck" }], comments: [marked("red check after 2 fix rounds")] }],
+  prs: [{ number: 30, head: "spec/20-x", draft: true }, { number: 31, head: "spec/21-y", draft: false }, { number: 32, head: "fix/22-z", draft: true }] }];
+const triedBuilds = [...builds, { repo: "acme/app", number: 20, host: "cloud", session: "s20", pr: 30, state: "stuck" }];
+const triedPlan = (answers, over = {}) => answerPlan(answers, { repos: triedRepos, builds: triedBuilds, questionOf: () => Q, free: 1, ...over });
+const retry = { option: "retry", answeredAt: AT, by: "u_1" };
+const close = { option: "Close", answeredAt: AT, by: "u_1" };
+
+test("triedTwiceOf: the shift's gave-up marker, newer than every trusted status, is the tried-twice state", () => {
+  assert.deepEqual(triedTwiceOf(givenUp(20)), { at: GAVE_UP_AT, cause: "red-check", retried: false });
+  assert.equal(triedTwiceOf({ comments: [marked("red check")] }), null, "never given up");
+  assert.equal(triedTwiceOf(givenUp(20, [{ ...marked("crucial: which?"), created_at: "2026-12-08T10:31:00Z" }])), null, "a status since: a later build ended it");
+  assert.equal(triedTwiceOf({ comments: [marked("red check"), gaveUp(GAVE_UP_AT, "NONE")] }), null, "an untrusted look-alike marker");
+  const later = shiftMarker({ recovery: "resume", cause: "red-check", attempt: 1 }, "2026-12-08T10:40:00Z");
+  assert.equal(triedTwiceOf(givenUp(20, [later])), null, "a recovery since it gave up");
+  const owner = shiftMarker({ recovery: "resume", cause: "red-check", attempt: 0, by: "owner" }, "2026-12-08T10:40:00Z");
+  assert.deepEqual(triedTwiceOf(givenUp(20, [owner])), { at: GAVE_UP_AT, cause: "red-check", retried: true }, "the owner's Retry, relabel still to do");
+});
+
+test("answerPlan: Retry on a spec the shift gave up on resumes its PR, or rebuilds without one, taking a build slot", () => {
+  const out = triedPlan([{ id: "acme~app~20", doc: retry }, { id: "acme~app~21", doc: retry }], { free: 2 });
+  assert.deepEqual(out.retry, [
+    { id: "acme~app~20", repo: "acme/app", number: 20, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z", cause: "red-check", pr: 30, retried: false },
+    { id: "acme~app~21", repo: "acme/app", number: 21, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z", cause: "red-check", pr: 31, retried: false },
+  ]);
+  assert.deepEqual(out.left, []);
+  assert.match(triedPlan([{ id: "acme~app~20", doc: retry }], { free: 0 }).left[0].why, /slot/);
+  assert.match(triedPlan([{ id: "acme~app~20", doc: retry }], { limitReset: AT }).left[0].why, /usage limit/);
+  assert.deepEqual(triedPlan([{ id: "acme~app~22", doc: retry }]).left, [{ id: "acme~app~22", why: "a bug with a PR can't be resumed" }]);
+});
+
+test("answerPlan: Close closes the spec and its draft PR (a ready one stays), with no build slot needed", () => {
+  const out = triedPlan([{ id: "acme~app~20", doc: close }, { id: "acme~app~21", doc: close }], { free: 0, limitReset: AT });
+  assert.deepEqual(out.close.map((c) => [c.id, c.number, c.pr]), [["acme~app~20", 20, 30], ["acme~app~21", 21, null]]);
+  assert.deepEqual(out.left, []);
+});
+
+test("answerPlan: Retry or Close on a spec the shift hasn't given up on, or given before it gave up → left in place, with why", () => {
+  const out = triedPlan([
+    { id: "acme~app~5", doc: retry },
+    { id: "acme~app~4", doc: close },
+    { id: "acme~app~20", doc: { ...retry, answeredAt: "2026-12-08T10:29:59Z" } },
+    { id: "acme~app~21", doc: { option: "maybe", answeredAt: AT } },
+    { id: "acme~app~20", doc: { option: "retry", text: "x", answeredAt: AT } },
+  ], { free: 5 });
+  assert.deepEqual(out.retry, []);
+  assert.deepEqual(out.close, []);
+  assert.deepEqual(out.left, [
+    { id: "acme~app~5", why: "#5 isn't spec:stuck with the shift given up on it" },
+    { id: "acme~app~4", why: "its option isn't one of the question's in its PR's Stuck section" },
+    { id: "acme~app~20", why: "answered before the shift gave up on it" },
+    { id: "acme~app~21", why: "its option isn't Retry or Close" },
+    { id: "acme~app~20", why: "not an answer: exactly one of option and text, with answeredAt" },
+  ]);
+  const unlabelled = answerPlan([{ id: "acme~app~20", doc: close }], { repos: [{ ...triedRepos[0], stuck: [givenUp(20, [], [])] }], builds: triedBuilds, questionOf: () => Q });
+  assert.match(unlabelled.left[0].why, /isn't spec:stuck/);
+});
+
+test("answerPlan: Give guidance on a spec the shift gave up on is written into Owner decisions, as a decision's answer", () => {
+  const out = triedPlan([{ id: "acme~app~20", doc: { text: "Mock the clock in that test", answeredAt: AT, by: "u_1" } }]);
+  assert.deepEqual(out.apply.map((a) => [a.number, a.pr, a.line]), [[20, 30, "- Guidance: Mock the clock in that test"]]);
+});
+
+test("applyRetry: posts the owner's resume marker, which never counts toward the automatic recoveries", () => {
+  const { gh, calls } = stubGh();
+  const a = { repo: "acme/app", number: 20, cause: "red-check", pr: 30, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z", retried: false };
+  assert.deepEqual(applyRetry(a, gh), { did: "resume", posted: true });
+  const [w] = writesOf(calls);
+  assert.equal(w.path, "repos/acme/app/issues/20/comments");
+  const body = JSON.parse(w.input).body;
+  const fields = parseRecovery(body.split("\n")[0]);
+  assert.deepEqual(fields, { recovery: "resume", cause: "red-check", attempt: 0, pr: 30, by: "owner" });
+  assert.equal(countsToward(fields), false);
+  assert.match(body, /owner chose Retry on the Ship dashboard \(2026-12-08T11:00:00\.000Z, by `u_1`\)/);
+  assert.deepEqual(applyRetry({ ...a, pr: null }, stubGh().gh), { did: "rebuild", posted: true });
+});
+
+test("applyRetry: a Retry already posted since the shift gave up isn't posted again; a failed comment is its why", () => {
+  const { gh, calls } = stubGh();
+  assert.deepEqual(applyRetry({ repo: "acme/app", number: 20, cause: "red-check", pr: 30, retried: true, answeredAt: AT, by: "u_1" }, gh), { did: "resume", posted: false });
+  assert.deepEqual(writesOf(calls), []);
+  assert.deepEqual(applyRetry({ repo: "acme/app", number: 20, cause: "red-check", pr: 30, answeredAt: AT, by: "u_1" }, stubGh({ fail: ["POST repos/acme/app/issues/20/comments"] }).gh), { why: "couldn't comment on the spec" });
+});
+
+test("the owner's Retry doesn't use up the build's recoveries: after it, the shift still has its two", () => {
+  const issue = { comments: [
+    { body: `<!-- night-shift ${JSON.stringify({ status: "stuck", reason: "red check" })} -->`, created_at: "2026-12-08T10:00:00Z", author_association: "OWNER" },
+    gaveUp("2026-12-08T10:30:00Z"),
+    shiftMarker({ recovery: "resume", cause: "red-check", attempt: 0, pr: 30, by: "owner" }, "2026-12-08T11:00:00Z"),
+  ] };
+  const state = recoveryState(issue);
+  assert.equal(state.attempts.length, 1);
+  assert.equal(state.count, 0);
+});
+
+test("applyClose: comments, closes the draft PR, closes the spec as not planned, then removes spec:stuck", () => {
+  const { gh, calls } = stubGh();
+  const a = { repo: "acme/app", number: 20, pr: 30, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  assert.equal(applyClose(a, gh), null);
+  const w = writesOf(calls);
+  assert.deepEqual(w.map((c) => [c.method, c.path]), [
+    ["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/pulls/30"], ["PATCH", "repos/acme/app/issues/20"], ["DELETE", "repos/acme/app/issues/20/labels/spec%3Astuck"],
+  ]);
+  assert.match(JSON.parse(w[0].input).body, /^The owner closed this spec from the Ship dashboard \(2026-12-08T11:00:00\.000Z, by `u_1`\)\. The shift closed it as not planned and closed its draft PR #30/);
+  assert.deepEqual(JSON.parse(w[1].input), { state: "closed" });
+  assert.deepEqual(JSON.parse(w[2].input), { state: "closed", state_reason: "not_planned" });
+  const bare = stubGh();
+  assert.equal(applyClose({ ...a, pr: null }, bare.gh), null);
+  assert.ok(!writesOf(bare.calls).some((c) => c.path.includes("/pulls/")), "no draft PR, none closed");
+});
+
+test("applyClose: a failed call stops there; the comment an earlier pass posted for this answer isn't posted again", () => {
+  const a = { repo: "acme/app", number: 20, pr: 30, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const prFails = stubGh({ fail: ["PATCH repos/acme/app/pulls/30"] });
+  assert.equal(applyClose(a, prFails.gh), "couldn't close the spec's draft PR");
+  assert.ok(!writesOf(prFails.calls).some((c) => c.path === "repos/acme/app/issues/20" ), "the spec stays open, so the next pass finds it again");
+  assert.equal(applyClose(a, stubGh({ fail: ["POST repos/acme/app/issues/20/comments"] }).gh), "couldn't comment on the spec");
+  assert.equal(applyClose(a, stubGh({ fail: ["PATCH repos/acme/app/issues/20"] }).gh), "couldn't close the spec");
+  const earlier = JSON.stringify({ author_association: "OWNER", body: "The owner closed this spec from the Ship dashboard (2026-12-08T11:00:00.000Z, by `u_1`). The shift closed it" });
+  const again = stubGh({ comments: [earlier] });
+  assert.equal(applyClose(a, again.gh), null);
+  assert.ok(!writesOf(again.calls).some((c) => c.method === "POST"));
+  const lookalike = stubGh({ comments: [JSON.stringify({ author_association: "NONE", body: JSON.parse(earlier).body })] });
+  applyClose(a, lookalike.gh);
+  assert.ok(writesOf(lookalike.calls).some((c) => c.method === "POST"), "an untrusted look-alike vouches for nothing");
 });
 
 // --- writing one answer into its spec (gh injected)
@@ -165,7 +292,7 @@ function stubGh({ body = "## Problem\nx\n", comments = [], fail = [] } = {}) {
   const calls = [];
   const gh = (args, input) => {
     const path = args.find((x) => x.startsWith("repos/"));
-    const method = args.includes("PATCH") ? "PATCH" : input != null ? "POST" : "GET";
+    const method = args.includes("PATCH") ? "PATCH" : args.includes("DELETE") ? "DELETE" : input != null ? "POST" : "GET";
     calls.push({ method, path, input });
     if (fail.includes(`${method} ${path}`)) return { status: 1, stdout: "" };
     if (method !== "GET") return { status: 0, stdout: "1\n" };
@@ -239,16 +366,16 @@ const fs = require("fs");
 const a = process.argv.slice(2);
 const path = a.find((x) => x.startsWith("repos/"));
 const input = a.includes("--input") ? fs.readFileSync(0, "utf8") : null;
-const method = a.includes("PATCH") ? "PATCH" : input ? "POST" : "GET";
+const method = a.includes("PATCH") ? "PATCH" : a.includes("DELETE") ? "DELETE" : input ? "POST" : "GET";
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ method, path, input }) + "\\n");
 let done = [];
 try { done = JSON.parse(fs.readFileSync(${JSON.stringify(failed)}, "utf8")); } catch {}
 const key = method + " " + path;
 if (${JSON.stringify(failOnce)}.includes(key) && !done.includes(key)) { fs.writeFileSync(${JSON.stringify(failed)}, JSON.stringify([...done, key])); process.exit(1); }
-process.stdout.write(input ? "1\\n" : ${JSON.stringify(routes)}[path] ?? "");
+process.stdout.write(method !== "GET" ? "1\\n" : ${JSON.stringify(routes)}[path] ?? "");
 `);
   chmodSync(gh, 0o755);
-  return { gh, writes: () => readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.input) };
+  return { gh, writes: () => readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.method !== "GET") };
 }
 
 const PR_BODY = "## Stuck\n**Question:** Should old rows be dropped or migrated?\n**Options:**\n- **A** Migrate them: keeps every row\n- **B** Drop them: faster\n";
@@ -290,7 +417,7 @@ test("cli: --taken exhausting the build slots leaves the answer", () => {
   const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
   save(home, "acme~app~4", doc);
   const { gh } = fakeGh(home, { "repos/acme/app/pulls/9": PR_BODY, "repos/acme/app/issues/4": "## Problem\nx\n" });
-  assert.deepEqual(JSON.parse(runAnswers(home, gh, "--taken", "99").stdout), { apply: [], left: [{ id: "acme~app~4", why: "no free build slot" }] });
+  assert.deepEqual(JSON.parse(runAnswers(home, gh, "--taken", "99").stdout), { apply: [], closed: [], left: [{ id: "acme~app~4", why: "no free build slot" }] });
 });
 
 test("cli: a comment that fails is posted on the next pass, and the body edited then", () => {
@@ -304,4 +431,39 @@ test("cli: a comment that fails is posted on the next pass, and the body edited 
   out = JSON.parse(runAnswers(home, gh).stdout);
   assert.deepEqual(out.apply.map((a) => a.id), ["acme~app~4"]);
   assert.deepEqual(writes().map((c) => c.method), ["POST", "POST", "PATCH"]);
+});
+
+const triedInput = JSON.stringify({ repos: [{ repo: "acme/app", issues: [], prs: [{ number: 30, draft: true, head: "spec/20-x", sha: "b".repeat(40) }], stuck: [
+  { number: 20, labels: [{ name: "spec:stuck" }], comments: [
+    night({ status: "dispatched", shift: "shift", host: "cloud", session: "s20" }, "2026-12-08T09:00:00Z"),
+    night({ status: "stuck", pr: 30, reason: "red check after 2 fix rounds" }, STUCK_AT),
+    { marker: '<!-- ship:shift {"recovery":"gave-up","cause":"red-check","attempt":0,"pr":30} -->', created_at: "2026-12-08T10:30:00Z", author_association: "OWNER" },
+  ] },
+] }] });
+const runTried = (home, gh) => spawnSync("node", [shiftScript, "answers", "--dir", join(home, "db")], { input: triedInput, encoding: "utf8", env: { ...process.env, SHIP_HOME: home, SHIP_GH: gh } });
+
+test("cli: Retry posts the owner's resume marker, logs it and hands the spec back to resume; nothing of the answer printed", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  save(home, "acme~app~20", { option: "retry", answeredAt: AT, by: "u_1" });
+  const { gh, writes } = fakeGh(home, {});
+  const r = runTried(home, gh);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual(out, { apply: [{ id: "acme~app~20", repo: "acme/app", number: 20, host: "cloud", session: "s20", pr: 30, retry: "resume" }], closed: [], left: [] });
+  const w = writes();
+  assert.deepEqual(w.map((c) => [c.method, c.path]), [["POST", "repos/acme/app/issues/20/comments"]]);
+  assert.match(JSON.parse(w[0].input).body, /^<!-- ship:shift \{"recovery":"resume","cause":"red-check","attempt":0,"pr":30,"by":"owner"\} -->/);
+  const log = readFileSync(join(home, "shift", "shift.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(log.map((e) => [e.event, e.number, e.did, e.attempt]), [["recovery", 20, "resume", 0]]);
+});
+
+test("cli: Close closes the spec and its draft PR, and prints it under closed", () => {
+  const home = mkdtempSync(join(tmpdir(), "shift-answers-"));
+  save(home, "acme~app~20", { option: "close", answeredAt: AT, by: "u_1" });
+  const { gh, writes } = fakeGh(home, {});
+  const out = JSON.parse(runTried(home, gh).stdout);
+  assert.deepEqual(out, { apply: [], closed: [{ id: "acme~app~20", repo: "acme/app", number: 20, pr: 30 }], left: [] });
+  assert.deepEqual(writes().map((c) => [c.method, c.path]), [
+    ["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/pulls/30"], ["PATCH", "repos/acme/app/issues/20"], ["DELETE", "repos/acme/app/issues/20/labels/spec%3Astuck"],
+  ]);
 });

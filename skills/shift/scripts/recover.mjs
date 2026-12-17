@@ -49,8 +49,9 @@ export const RECOVERY_CAUSES = Object.freeze(["crashed", "limit", "stalled", "re
 const MECHANICAL = new Set(["red-check", "head-mismatch", "ticket"]);
 // Actions whose effect shows only in a later status: until one comes, the build waits.
 const AWAITS_STATUS = new Set(["rebuild", "redispatch", "nudge", "gave-up", "report"]);
-// Whether a recovery counts toward MAX_RECOVERIES: a usage-limit one, giving up and a report don't.
-export const countsToward = (r) => r?.cause !== "limit" && r?.recovery !== "gave-up" && r?.recovery !== "report";
+// Whether a recovery counts toward MAX_RECOVERIES: a usage-limit one, giving up, a report and the
+// owner's Retry (`by: "owner"`, ownerRetryComment) don't.
+export const countsToward = (r) => r?.cause !== "limit" && r?.recovery !== "gave-up" && r?.recovery !== "report" && r?.by !== "owner";
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const SESSION = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -82,7 +83,8 @@ const ownersCause = (c) => c.cause === "decision" || c.cause === "owner";
 
 // <!-- ship:shift {"recovery":…} -->, from checked fields only: recovery (RECOVERY_ACTIONS), cause
 // (RECOVERY_CAUSES), attempt (the count this recovery made, 1..MAX_RECOVERIES; 0 when it doesn't
-// count), pr, host, session (where it went), saw (one line).
+// count), pr, host, session (where it went), saw (one line), by ("owner" for the owner's Retry from
+// the dashboard, which never counts).
 export function recoveryMarker(fields) {
   const f = isObject(fields) ? fields : {};
   if (!RECOVERY_ACTIONS.includes(f.recovery)) throw new Error(`recovery must be one of ${RECOVERY_ACTIONS.join(", ")}: ${JSON.stringify(f.recovery)}`);
@@ -95,6 +97,7 @@ export function recoveryMarker(fields) {
   if (typeof f.session === "string" && SESSION.test(f.session)) out.session = f.session;
   if (Number.isInteger(f.on) && f.on > 0) out.on = f.on;
   if (f.saw !== undefined) out.saw = oneLine(f.saw);
+  if (f.by === "owner") out.by = "owner";
   return `<!-- ship:shift ${JSON.stringify(out).replace(/--/g, "-\\u002d")} -->`;
 }
 
@@ -287,6 +290,19 @@ export function recoveryComment(entry, { did = entry?.action, session } = {}) {
     : did === "report" ? "Its message didn't reach the session: it doesn't count, and the next pass reports it rather than sending it again."
     : "A usage-limit stop: it doesn't count toward the build's recoveries.";
   return `${marker}\nshift: recovered #${entry.number} (${entry.cause}).\n- Saw: ${oneLine(saw)}\n- Did: ${DID[did]}${session ? `, session ${session}` : ""}.\n- ${count}\n`;
+}
+
+// The owner's Retry from the Ship dashboard, after the shift gave up on a build (answers.mjs): one
+// more resume on its PR, else a rebuild, which the owner granted. Its marker says `by: "owner"`, so it
+// never counts toward MAX_RECOVERIES; one answer makes one retry. retry: {number, cause (the gave-up
+// marker's), pr (its open PR, or null), answeredAt (ISO), by (plain text)}. → {did, comment}.
+export function ownerRetryComment({ number, cause, pr = null, answeredAt, by }) {
+  const did = Number.isInteger(pr) && pr > 0 ? "resume" : "rebuild";
+  const marker = recoveryMarker({ recovery: did, cause, attempt: 0, pr, by: "owner" });
+  return {
+    did,
+    comment: `${marker}\nshift: the owner chose Retry on the Ship dashboard (${answeredAt}, by \`${by || "unknown"}\`) after the shift gave up on #${number} (${cause}).\n- Did: ${DID[did]}.\n- The owner's retry: it doesn't count toward the build's ${MAX_RECOVERIES} automatic recoveries.\n`,
+  };
 }
 
 // The night-shift status a recovery posts before it acts, so the old dispatch stops counting as
