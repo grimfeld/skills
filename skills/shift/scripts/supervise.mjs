@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Supervising the builds in flight (spec #316): each pass classifies every build it, night-shift
-// or day-shift dispatched, and `/ship:shift status` shows them. shift.mjs hands these command
+// Supervising the builds in flight (spec #316): each pass classifies every build in flight, and
+// `/ship:shift status` shows them. shift.mjs hands these command
 // lines here. Recovering a build (#328) builds on classifyBuild and renderStatus below; notifying
 // the owner is notify.mjs's.
 //
@@ -9,25 +9,21 @@
 //     per repo ({repo, issues: [spec:ready and spec:building issues, as queue takes them],
 //     stuck: [spec:stuck issues, the same fields], prs: [open PRs: {number, head, sha, draft,
 //     labels, updated_at, checks?}]}, and optionally a top-level `sessions`: {"<cloud session id>": {state,
-//     updatedAt, reset?}}), shift.log, and the Mac runner's records, which it reads itself
-//     (gatherMac). Prints {now, builds: [{repo, number, kind, shift, host, since, source,
-//     session|record, pr, state, phase?, why, reset?, reportedAt?, checked}]}.
+//     updatedAt, reset?}}) and shift.log. Prints {now, builds: [{repo, number, kind, host, since,
+//     source, session, pr, state, phase?, why, reset?, reportedAt?, checked}]}.
 //
 //   status --status <file>
 //     The text of /ship:shift status, by renderStatus below. <file> holds what the skill gathered,
 //     as classify's input, with each repo's `reachable`. Reads the config, the last pass's time (last-pass.json, written by `shift.mjs lock`), the token's
-//     last check (notified.json, written by `shift.mjs token`), shift.log and the Mac runner's records.
+//     last check (notified.json, written by `shift.mjs token`) and shift.log.
 //
 // Errors print `shift: <message>` on stderr and exit 1.
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { macBuildStates, SHIFT_ENDING_STATUSES, trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { pidAlive, readRecords, runnerPid, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
+import { SHIFT_ENDING_STATUSES, latestStuck, trustedStatuses } from "./statuses.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { INTERVAL, isObject, isRepo, labelNames, readConfig, sameRepo, shiftDirs } from "./config.mjs";
-import { isClaudeUsageLimit, logEvents, loggedStarts, readLog, resetFrom } from "./log.mjs";
+import { logEvents, loggedStarts, readLog } from "./log.mjs";
 import { FAILING, readNotified } from "./notify.mjs";
 
 // A build whose output hasn't grown for this long, and that isn't waiting on CI, is stalled.
@@ -67,47 +63,41 @@ export const waitingOnCi = (pr) => (pr?.checks ?? []).some((c) => !SHIP_CHECKS.h
 function dispatchOf(statuses, logged) {
   const last = statuses.at(-1);
   if (logged?.event === "dispatched" && (!last || Date.parse(last.created_at) < Date.parse(logged.at))) {
-    const host = logged.host === "mac" ? "mac" : "cloud";
-    const record = isObject(logged.record) ? String(logged.record.id ?? "") : String(logged.record ?? "");
-    return { source: "log", shift: "shift", host, since: logged.at, session: host === "cloud" ? String(logged.session ?? "") : null, record: host === "mac" ? record : null, after: [] };
+    return { source: "log", host: "cloud", since: logged.at, session: String(logged.session ?? "") || null, after: [] };
   }
   const i = statuses.findLastIndex((s) => s.status === "dispatched");
   if (i < 0) return null;
   const d = statuses[i];
-  return { source: "comment", shift: d.shift, host: d.host, since: d.created_at, session: d.session, record: d.record, after: statuses.slice(i + 1) };
+  return { source: "comment", host: d.host, since: d.created_at, session: d.session, after: statuses.slice(i + 1) };
 }
 
 // One build's state. issue: {number, labels, comments} (trusted night-shift comments count);
 // logged: shift.log's latest start for it (loggedStarts); pr: its open PR, with `checks`;
-// mac: gatherMac's entry for its record (null: no such record on this Mac); session: the cloud
-// session's {state: running|idle|ended|limit, updatedAt, reset?} when the pass has a route to it
+// session: the cloud session's {state: running|idle|ended|limit, updatedAt, reset?} when the pass has a route to it
 // (none today: see the skill); limits: shift.log's usage-limit events; recoveredAt: its latest
 // recovery in shift.log (recover.mjs: a stop before it was recovered); now: the pass's time.
 //   ready / stuck / environment: a later status comment reported it (no-feedback reads ready),
 //     or a label set since says so (spec:in-review, spec:stuck; but spec:stuck on a dispatch after a
 //     stuck status is a resume not relabelled yet: running, then stalled after START_GRACE_MS);
-//   limit:   stopped at the account's usage limit, with its `reset` and `limitFrom`: `output` (a Mac
-//     build's output ends on claude's message), `session` (its session's state says so) or `log` (a
-//     cloud build dispatched before a usage-limit stop in shift.log, with no report since: a guess,
-//     its session may still run);
-//   crashed: its session or Mac process ended without a report;
+//   limit:   stopped at the account's usage limit, with its `reset` and `limitFrom`: `session` (its
+//     session's state says so) or `log` (dispatched before a usage-limit stop in shift.log, with no
+//     report since: a guess, its session may still run);
+//   crashed: its session ended without a report;
 //   stalled: its output hasn't grown for STALL_MS and its PR isn't waiting on CI; or, in the cloud
 //     with no session state, it is still spec:ready START_GRACE_MS after its dispatch, or
 //     spec:building with no status and no PR update for CLOUD_QUIET_MS (its PR not waiting on CI);
-//   running: none of these (phase `queued` on the Mac runner, `ci` waiting on its PR's checks).
-// `checked` false: nothing showed the build alive (a cloud session the pass can't see, quiet for
-// less than CLOUD_QUIET_MS; a Mac record not on this Mac): running is then a guess, and #328
-// never recovers on it.
+//   running: none of these (phase `ci`: waiting on its PR's checks).
+// `checked` false: nothing showed the build alive (a session the pass can't see, quiet for less
+// than CLOUD_QUIET_MS): running is then a guess, and #328 never recovers on it.
 // → null when the issue has no build (no dispatch, a night-shift `not-started`, an uncertain start).
-export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, mac, session = null, limits = [], recoveredAt = null, now = new Date() }) {
+export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null, pr = null, session = null, limits = [], recoveredAt = null, now = new Date() }) {
   const statuses = trustedStatuses(issue);
   const d = dispatchOf(statuses, logged);
   if (!d) return null;
   const ending = d.after.filter((s) => SHIFT_ENDING_STATUSES.includes(s.status)).at(-1);
   if (ending?.status === "not-started") return null;
   const out = {
-    repo, number: Number(issue.number), kind, shift: d.shift, host: d.host, since: d.since, source: d.source,
-    ...(d.host === "mac" ? { record: d.record } : { session: d.session }),
+    repo, number: Number(issue.number), kind, host: d.host, since: d.since, source: d.source, session: d.session,
     pr: pr?.number ?? [...d.after].reverse().find((s) => Number.isInteger(s.pr))?.pr ?? null,
     state: "running", why: "", checked: true,
   };
@@ -132,14 +122,6 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
     if (ci) return { ...out, phase: "ci", why: "waiting on CI" };
     return { ...out, state: "stalled", why: at ? `no ${what} for ${minutesSince(at, now)} min` : `no ${what} yet` };
   };
-
-  if (d.host === "mac") {
-    if (!mac) return { ...out, checked: false, why: `no record ${d.record || "(none)"} on this Mac` };
-    if (mac.state === "queued") return { ...out, phase: "queued" };
-    if (mac.state === "running") return quiet(mac.activityAt, "output");
-    if (mac.limit) return { ...out, state: "limit", limitFrom: "output", reset: mac.limit.reset, why: "its output ends on the usage limit" };
-    return { ...out, state: "crashed", why: mac.error ? oneLine(mac.error) : "its process ended without a report" };
-  }
 
   if (isObject(session)) {
     if (session.state === "limit") return { ...out, state: "limit", limitFrom: "session", reset: session.reset ?? null, why: "its session stopped at the usage limit" };
@@ -166,8 +148,8 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
 }
 
 // Every build of every repo the pass gathered (input: classify's pass.json), oldest issue first
-// per repo. mac: gatherMac's entries by repo; sessions: cloud session states by session id.
-export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, sessions = {} } = {}) {
+// per repo. sessions: cloud session states by session id.
+export function classifyBuilds(input, { now = new Date(), lines = [], sessions = {} } = {}) {
   const logged = loggedStarts(lines);
   const limits = logEvents(lines).filter((e) => e.event === "usage-limit");
   const recovered = new Map();
@@ -178,7 +160,6 @@ export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, 
     if (!isRepo(r?.repo)) continue;
     const byNumber = new Map();
     for (const issue of [...(r.issues ?? []), ...(r.stuck ?? [])]) if (Number.isInteger(issue?.number)) byNumber.set(issue.number, issue);
-    const records = Object.entries(mac ?? {}).find(([k]) => sameRepo(k, r.repo))?.[1] ?? {};
     for (const issue of [...byNumber.values()].sort((a, b) => a.number - b.number)) {
       const kind = kindOf(issue);
       const statuses = trustedStatuses(issue);
@@ -186,7 +167,6 @@ export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, 
       const b = classifyBuild({
         repo: r.repo, issue, kind, logged: logged.get(issueKey(r.repo, issue.number)) ?? null, pr: buildPr(kind, issue.number, r.prs), now, limits,
         recoveredAt: recovered.get(issueKey(r.repo, issue.number)) ?? null,
-        mac: d?.record ? records[d.record] ?? null : null,
         session: d?.session ? sessions?.[d.session] ?? null : null,
       });
       if (b) out.push(b);
@@ -196,15 +176,16 @@ export function classifyBuilds(input, { now = new Date(), lines = [], mac = {}, 
 }
 
 // What waits for the owner in one repo: each spec:stuck issue (`stuck`, with its latest
-// stuck status's reason), then each ready build PR awaiting review (open, not a draft, on a
+// stuck or environment status's reason), then each ready build PR awaiting review (open, not a draft, on a
 // spec/<n>- or fix/<n>- branch, carrying neither `ship`, which the owner gave already, nor
 // `changes-requested`, which waits for an adjust, not the owner).
 // → [{number, what: "stuck", why} | {number, pr: true, spec, what: "review"}].
 export function ownerWaits({ stuck = [], prs = [] } = {}) {
   const out = [];
   for (const issue of stuck ?? []) {
-    const last = trustedStatuses(issue).filter((s) => s.status === "stuck").at(-1);
-    out.push({ number: Number(issue.number), what: "stuck", why: oneLine(last?.reason ?? "") });
+    const last = latestStuck(issue);
+    const why = last?.status === "environment" ? `environment failure: ${last.reason}` : last?.reason ?? "";
+    out.push({ number: Number(issue.number), what: "stuck", why: oneLine(why) });
   }
   for (const p of prs ?? []) {
     const m = typeof p?.head === "string" ? p.head.match(/^(?:spec|fix)\/(\d+)-/) : null;
@@ -241,13 +222,12 @@ function age(iso, now) {
   if (m < 24 * 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
   return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
 }
-const WHERE = { cloud: "in the cloud", mac: "on the Mac" };
+const WHERE = { cloud: "in the cloud", mac: "on the Mac (an older build)" };
 
 function stateText(b, now) {
   const why = b.why ? ` (${b.why})` : "";
   switch (b.state) {
     case "running":
-      if (b.phase === "queued") return "queued";
       if (b.phase === "ci") return "running (waiting on CI)";
       return b.checked === false ? `running${why}` : "running";
     case "limit": return `stopped at the usage limit${b.reset ? ` (resets ${clock(b.reset, now)})` : ""}`;
@@ -313,61 +293,6 @@ export function renderStatus({ repos = [], lastPass = null, now = new Date(), in
   return [...head, ...blocks.flatMap((b) => ["", ...b])].join("\n").replace(/^\n/, "") + "\n";
 }
 
-// --- the Mac's side: records, processes, output
-
-// The last `bytes` of a file, or "" when it can't be read.
-function tail(file, bytes = 8192) {
-  let fd;
-  try {
-    fd = openSync(file, "r");
-    const size = fstatSync(fd).size;
-    const buf = Buffer.alloc(Math.min(bytes, size));
-    readSync(fd, buf, 0, buf.length, size - buf.length);
-    return buf.toString("utf8");
-  } catch { return ""; } finally { if (fd !== undefined) closeSync(fd); }
-}
-const mtime = (file) => { try { return statSync(file).mtime.toISOString(); } catch { return null; } };
-
-// The session's transcript, which grows with every turn (a `claude -p` build writes its log only
-// when it ends): ~/.claude/projects/<its folder>/<session>.jsonl. projects: those folders, listed
-// once per pass (projectDirs).
-function projectDirs(env) {
-  const projects = join(env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"), "projects");
-  try { return readdirSync(projects).map((d) => join(projects, d)); } catch { return []; }
-}
-function transcriptTime(session, projects) {
-  if (typeof session !== "string" || !/^[A-Za-z0-9-]+$/.test(session)) return null;
-  return projects.map((d) => mtime(join(d, `${session}.jsonl`))).filter(Boolean).sort().at(-1) ?? null;
-}
-
-// Each Mac build record's side of the classification (ids: those records, macRecordIds' for a
-// pass; null: all of them):
-// {state: running|queued|crashed (day-shift's macBuildStates: does its process live), activityAt
-// (its log's or session transcript's last write), limit: {reset} when its output's last line is claude's own usage
-// limit, error (the record's, scrubbed)}, by id. Its output is untrusted: only matched, never shown.
-export function gatherMac(repo, ids = null, { env = process.env, now = new Date(), issues = [] } = {}) {
-  const wanted = ids ? new Set(ids) : null;
-  const records = readRecords(repo, env).filter((r) => !wanted || wanted.has(r.id));
-  if (!records.length) return {};
-  const runner = runnerPid(shipDirs(repo, env));
-  const live = [...records.flatMap((r) => [r.pid, r.runner_pid]), runner].filter((p) => pidAlive(p));
-  const byId = new Map(records.map((r) => [r.id, r]));
-  const projects = projectDirs(env);
-  const out = {};
-  for (const s of macBuildStates(records, issues, live, { runner, ids, now: now.getTime() })) {
-    const r = byId.get(s.id);
-    const state = s.state === "reported" ? "crashed" : s.state;
-    const times = [mtime(r.log), transcriptTime(r.session, projects)].filter(Boolean).sort();
-    let limit = null;
-    if (state === "crashed") {
-      const line = [tail(r.log).split(/\r?\n/).filter((l) => l.trim()).at(-1)].find(isClaudeUsageLimit);
-      if (line) limit = { reset: resetFrom(line, new Date(r.ended_at ?? now)).reset };
-    }
-    out[s.id] = { state, activityAt: times.at(-1) ?? null, limit, error: s.error };
-  }
-  return out;
-}
-
 // --- the command line
 
 const print = (v) => process.stdout.write(JSON.stringify(v, null, 2) + "\n");
@@ -377,34 +302,9 @@ function flag(rest, name) {
   return i === -1 ? undefined : rest[i + 1];
 }
 
-// The Mac records the pass's builds run under, by repo: each gathered issue's dispatch on the Mac
-// (dispatchOf: its comment, or a start only shift.log has). → {"<owner/repo>": [<record id>…]}.
-export function macRecordIds(input, lines = []) {
-  const logged = loggedStarts(lines);
-  const out = {};
-  for (const r of input?.repos ?? []) {
-    if (!isRepo(r?.repo)) continue;
-    const ids = new Set();
-    for (const issue of [...(r.issues ?? []), ...(r.stuck ?? [])]) {
-      if (!Number.isInteger(issue?.number)) continue;
-      const d = dispatchOf(trustedStatuses(issue), logged.get(issueKey(r.repo, issue.number)));
-      if (d?.host === "mac" && d.record) ids.add(String(isObject(d.record) ? d.record.id ?? "" : d.record));
-    }
-    out[r.repo] = [...ids].filter(Boolean);
-  }
-  return out;
-}
-
-// gatherMac for every repo of the pass, only the records its builds run under.
-export function gatherPassMac(input, lines, now) {
-  const ids = macRecordIds(input, lines);
-  return Object.fromEntries(Object.entries(ids).map(([repo, list]) => [repo, gatherMac(repo, list, { now })]));
-}
-
 // classify's builds, for the snapshot too (snapshot.mjs).
 export function gathered(input, now, lines = readLog(shiftDirs())) {
-  const mac = gatherPassMac(input, lines, now);
-  return classifyBuilds(input, { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {} });
+  return classifyBuilds(input, { now, lines, sessions: isObject(input?.sessions) ? input.sessions : {} });
 }
 
 function readLastPass(file) {

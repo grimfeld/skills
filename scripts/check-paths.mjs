@@ -9,7 +9,7 @@
 //     for each one that won't resolve, and exits 1 when there is any.
 //
 // Where a path resolves:
-//   ${CLAUDE_PLUGIN_ROOT}/…, /tmp/ship/… and <root>/… (the builder prompt's plugin root):
+//   ${CLAUDE_PLUGIN_ROOT}/…, /tmp/ship/… and <root>/… (the build routine's plugin root):
 //     from the repo root.
 //   ${CLAUDE_SKILL_DIR}/… and a bare path: in the citing file's own skill folder. A bare
 //     path that exists only at the repo root fails: the skill runs inside another project.

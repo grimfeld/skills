@@ -8,8 +8,10 @@
 //
 //   routineBody({repo, kind, shipping}) → the RemoteTrigger `create` body
 //   webhookBody({repo, kind, routine})  → the RemoteTrigger `create_webhook_trigger` body
-import { BUILDER_ALLOWED_TOOLS } from "../../day-shift/scripts/mac-runner.mjs";
 import { randomUUID } from "node:crypto";
+
+// The tools a build or landing session may use.
+export const BUILDER_ALLOWED_TOOLS = Object.freeze(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent", "ToolSearch", "WebFetch"]);
 
 export const KINDS = Object.freeze({
   build: { template: "build-trigger.md", event: "issues.labeled", field: "issue.labels", label: "spec:ready" },

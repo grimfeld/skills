@@ -2,11 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toolOf, scrub, lastLine, checkEnvironment, environmentComment, readHost } from "./environment-check.mjs";
+import { toolOf, scrub, lastLine, checkEnvironment, environmentComment, environmentLabels, parseBuildEnvironment, ENVIRONMENT_DEFAULTS } from "./environment-check.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "environment-check.mjs");
 const MARKER = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/;
@@ -133,21 +133,12 @@ test("the failure's last line is scrubbed", () => {
   assert.ok(!r.failed.last.includes("--"));
 });
 
-test("readHost: cloud or mac, cloud by default", () => {
-  assert.equal(readHost(undefined), "cloud");
-  assert.equal(readHost(""), "cloud");
-  assert.equal(readHost("mac"), "mac");
-  assert.equal(readHost(" Mac "), "mac");
-  assert.equal(readHost("{{HOST}}"), "cloud");
-  assert.throws(() => readHost("windows"), /host/);
-});
-
 const failed = { result: "failed", failed: { tool: "node", command: "node --version", last: "node: command not found" } };
 
 test("environmentComment: the status marker, built by a serializer, then one sentence", () => {
-  const text = environmentComment(failed, { host: "mac" });
+  const text = environmentComment(failed, {});
   const json = JSON.parse(MARKER.exec(text)[1]);
-  assert.deepEqual(json, { status: "environment", mode: "build", host: "mac", pr: null, reason: "node: node --version failed", tool: "node", command: "node --version", output: "node: command not found", decisions: 0, rounds: 0 });
+  assert.deepEqual(json, { status: "environment", mode: "build", host: "cloud", pr: null, reason: "node: node --version failed", tool: "node", command: "node --version", output: "node: command not found", decisions: 0, rounds: 0 });
   const sentence = text.split("\n")[1];
   assert.match(sentence, /^night-shift: environment failure: /);
   assert.ok(sentence.includes("`node --version`"));
@@ -165,7 +156,7 @@ test("environmentComment: no `--` anywhere inside the marker, and the JSON still
 });
 
 test("environmentComment: pr and adjust when given", () => {
-  const json = JSON.parse(MARKER.exec(environmentComment(failed, { host: "cloud", pr: 41, adjust: 41 }))[1]);
+  const json = JSON.parse(MARKER.exec(environmentComment(failed, { pr: 41, adjust: 41 }))[1]);
   assert.equal(json.pr, 41);
   assert.equal(json.adjust, 41);
 });
@@ -177,7 +168,7 @@ test("environmentComment: the mode, build by default, adjust with --adjust; the 
   };
   const build = read({});
   assert.equal(build.json.mode, "build");
-  assert.match(build.sentence, /back to `spec:ready`/);
+  assert.match(build.sentence, /now `spec:stuck`: fix the cloud environment's setup .*then relabel it `spec:ready`\.$/);
   const resume = read({ mode: "resume", pr: 9 });
   assert.equal(resume.json.mode, "resume");
   assert.match(resume.sentence, /stays `spec:stuck`/);
@@ -189,16 +180,15 @@ test("environmentComment: the mode, build by default, adjust with --adjust; the 
   assert.throws(() => environmentComment(failed, { mode: "resume", adjust: 41 }), /adjust/);
 });
 
-test("environmentComment: a build's next step depends on its host (F3)", () => {
-  const sentence = (host) => environmentComment(failed, { host }).split("\n")[1];
-  assert.match(sentence("cloud"), /back to `spec:ready` and rebuilds on the Mac next\.$/);
-  assert.match(sentence(undefined), /rebuilds on the Mac next/);
-  assert.match(sentence("mac"), /back to `spec:ready`, and the next evening labels it `spec:stuck` with what to install on the Mac\.$/);
-  assert.doesNotMatch(sentence("mac"), /rebuilds/);
-});
-
 test("environmentComment refuses a result that didn't fail", () => {
   assert.throws(() => environmentComment({ result: "passed", failed: null }, {}), /failed/);
+});
+
+test("environmentLabels: a failed check moves a spec:ready spec to spec:stuck (the check runs before the relabel to spec:building)", () => {
+  assert.deepEqual(environmentLabels(["spec:ready", "bug"]), { remove: ["spec:ready"], add: ["spec:stuck"] });
+  assert.deepEqual(environmentLabels(["spec:building"]), { remove: ["spec:building"], add: ["spec:stuck"] });
+  assert.deepEqual(environmentLabels(["spec:waiting"]), { remove: ["spec:waiting"], add: ["spec:stuck"] });
+  assert.deepEqual(environmentLabels(["spec:stuck"]), { remove: [], add: [] });
 });
 
 const cli = (args, input, cwd) => spawnSync(process.execPath, [script, ...args], { input, encoding: "utf8", cwd });
@@ -206,7 +196,7 @@ const cli = (args, input, cwd) => spawnSync(process.execPath, [script, ...args],
 test("CLI run: reads shipping.md on stdin, runs the checks in bash, prints the result; exit 1 when it fails", () => {
   const dir = mkdtempSync(join(tmpdir(), "envcheck-"));
   const md = (check, setup = "none") =>
-    `# Shipping\n\n## Build environment\n\n- **Builds:** \`cloud\`\n- **Setup:** ${setup}\n- **Check:** ${check}\n\n## Spec labels\n`;
+    `# Shipping\n\n## Build environment\n\n- **Setup:** ${setup}\n- **Check:** ${check}\n\n## Spec labels\n`;
   const ok = cli(["run"], md("`true`, `echo hi && test -d .`"), dir);
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).result, "passed");
@@ -228,16 +218,95 @@ test("CLI run: reads shipping.md on stdin, runs the checks in bash, prints the r
 });
 
 test("CLI comment: reads the run result on stdin and prints the comment", () => {
-  const out = cli(["comment", "--host", "mac", "--pr", "7"], JSON.stringify(failed));
+  const out = cli(["comment", "--pr", "7"], JSON.stringify(failed));
   assert.equal(out.status, 0, out.stderr);
   const json = JSON.parse(MARKER.exec(out.stdout)[1]);
-  assert.equal(json.host, "mac");
+  assert.equal(json.host, "cloud");
   assert.equal(json.pr, 7);
   assert.equal(json.mode, "build");
   const resumed = cli(["comment", "--mode", "resume", "--pr", "7"], JSON.stringify(failed));
   assert.equal(resumed.status, 0, resumed.stderr);
   assert.equal(JSON.parse(MARKER.exec(resumed.stdout)[1]).mode, "resume");
   assert.equal(JSON.parse(MARKER.exec(cli(["comment", "--adjust", "7", "--pr", "7"], JSON.stringify(failed)).stdout)[1]).mode, "adjust");
-  const badHost = cli(["comment", "--host", "vm"], JSON.stringify(failed));
-  assert.notEqual(badHost.status, 0);
+  const badMode = cli(["comment", "--mode", "rebuild"], JSON.stringify(failed));
+  assert.notEqual(badMode.status, 0);
+});
+
+// --- the Build environment section
+
+const environment = (...lines) => `## Build environment\n\nWhat a build needs.\n\n${lines.map((l) => `- ${l}`).join("\n")}\n\n## Spec labels\n\n- **Setup:** \`not this one\`\n`;
+
+test("environment: a full section, as the template writes it; older Mac lines are ignored", () => {
+  const md = environment(
+    "**Builds:** `mac`",
+    "**Image:** `ghcr.io/acme/build:1`",
+    "**Setup:** `rustup toolchain install stable`, `npm ci`",
+    "**Check:** `cargo --version`, `npx cypress verify`",
+    "**Mac only:** `cargo tauri build`",
+  );
+  assert.deepEqual(parseBuildEnvironment(md), {
+    declared: true,
+    image: "ghcr.io/acme/build:1",
+    setup: ["rustup toolchain install stable", "npm ci"],
+    check: ["cargo --version", "npx cypress verify"],
+    warnings: [],
+  });
+});
+
+test("environment: none values and missing lines take the defaults, without a warning", () => {
+  const out = parseBuildEnvironment(environment("**Image:** none", "**Setup:** none"));
+  assert.deepEqual(out, { ...ENVIRONMENT_DEFAULTS, declared: true, setup: [], check: [], warnings: [] });
+});
+
+test("environment: no section means no environment declared", () => {
+  const out = parseBuildEnvironment("## Checks\n\n- **Setup:** `elsewhere`\n");
+  assert.equal(out.declared, false);
+  assert.deepEqual(out.setup, []);
+  assert.deepEqual(out.warnings, []);
+});
+
+test("environment: a ** glob inside a command is kept whole", () => {
+  const out = parseBuildEnvironment(environment("**Setup:** `ls **/*.rs`"));
+  assert.deepEqual(out.setup, ["ls **/*.rs"]);
+  assert.deepEqual(out.warnings, []);
+});
+
+test("environment: unreadable lines take the defaults, with a warning each", () => {
+  const out = parseBuildEnvironment(environment("**Image:** whatever we have", "**Setup:** install everything"));
+  assert.equal(out.image, null);
+  assert.deepEqual(out.setup, []);
+  assert.equal(out.warnings.length, 2);
+  assert.match(out.warnings[0], /Image/);
+});
+
+test("environment: an Image that isn't an image name is unreadable", () => {
+  for (const image of ["alpine;id", "a b", "-flag", "$(id)"]) {
+    const out = parseBuildEnvironment(environment(`**Image:** \`${image}\``));
+    assert.equal(out.image, null, image);
+    assert.match(out.warnings.join("\n"), /unreadable "Image"/, image);
+  }
+  assert.equal(parseBuildEnvironment(environment("**Image:** `ghcr.io/acme/build@sha256:ab12`")).image, "ghcr.io/acme/build@sha256:ab12");
+});
+
+test("CLI environment: reads shipping.md on stdin", () => {
+  const out = cli(["environment"], environment("**Check:** `node --version`"));
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout).check, ["node --version"]);
+});
+
+test("environment: this repo's shipping.md declares an environment for every tool its checks use", () => {
+  const md = readFileSync(join(dirname(script), "..", "..", "..", "docs", "agents", "shipping.md"), "utf8");
+  const out = parseBuildEnvironment(md);
+  assert.equal(out.declared, true);
+  assert.deepEqual(out.warnings, []);
+  for (const tool of ["node", "python3", "actionlint", "claude"]) {
+    assert.ok(out.check.some((c) => c.startsWith(`${tool} `)), `a Check command for ${tool}`);
+    assert.ok(out.setup.some((c) => c.includes(tool)), `a Setup command for ${tool}`);
+  }
+});
+
+test("CLI labels: prints the relabel for a spec:ready spec", () => {
+  const r = cli(["labels", "spec:ready"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { remove: ["spec:ready"], add: ["spec:stuck"] });
 });

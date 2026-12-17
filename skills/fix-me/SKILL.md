@@ -1,6 +1,6 @@
 ---
 name: fix-me
-description: Fix a bug found while testing, without a full spec. By default it fixes one bug now, in this session: a `bug` issue, a failing test, the fix, a draft PR reviewed by pr-review, ready for the `ship` label. With `later` it files one bug per line for the night shift instead. With `unattended` (the night shift) nobody is asked anything.
+description: Fix a bug found while testing, without a full spec. By default it fixes one bug now, in this session: a `bug` issue, a failing test, the fix, a draft PR reviewed by pr-review, ready for the `ship` label. With `later` it files one bug per line for the build routine instead. With `unattended` (the build routine) nobody is asked anything.
 disable-model-invocation: true
 argument-hint: "<what's broken> | #<issue> [later] [unattended] [base=<branch>]  (later: one bug per line)"
 ---
@@ -12,9 +12,9 @@ A **bug** is a GitHub issue labelled `bug` that moves through the spec labels: `
 Arguments:
 
 - **A description** (`/ship:fix-me the save button does nothing on phone`) or **`#<n>`**, an existing issue.
-- **`later`:** file the bugs for the night shift instead of fixing them (step "Later"). One bug per line of the description.
-- **`unattended`:** nobody can answer (the night shift's builder runs `/ship:fix-me #<n> unattended`). Where a step says ask, the bug is stuck instead, as step "Unattended" says.
-- **`base=<branch>`:** the branch to build on and open the PR against. Default: the default branch. The night shift passes a spec's branch when the bug overlaps that spec.
+- **`later`:** file the bugs for the build routine instead of fixing them (step "Later"). One bug per line of the description.
+- **`unattended`:** nobody can answer (the build routine runs `/ship:fix-me #<n> unattended`). Where a step says ask, the bug is stuck instead, as step "Unattended" says.
+- **`base=<branch>`:** the branch to build on and open the PR against. Default: the default branch.
 
 You must never:
 - merge a PR
@@ -52,17 +52,17 @@ With `later`, fix nothing. Every line of the description is one bug (a single li
 
 - <best guess from the subagent> (best guess, not checked)
 
-<!-- Filed by /ship:fix-me later. The night shift runs /ship:fix-me #<n> unattended. -->
+<!-- Filed by /ship:fix-me later. The build routine runs /ship:fix-me #<n> unattended. -->
 ```
 
-Done when every line has its issue. End with one line per issue (number, title, link) and "The night shift builds them; `/ship:fix-me #<n>` fixes one now." Open no branch and no PR.
+Done when every line has its issue. End with one line per issue (number, title, link) and "The build routine builds them; `/ship:fix-me #<n>` fixes one now." Open no branch and no PR.
 
 ## 1. The issue
 
 - **`#<n>`:** read the issue (body, comments and labels). Add `bug` if it's missing. If it is `spec:in-review`, `spec:draft`, or closed, stop and say why: it's already reviewed, being specced, or done. If it carries `bug:specced`, stop: it is a spec now, sliced and built like one (`/ship:slice #<n>`).
 - **A description:** search the open `bug` issues for one with the same symptom (the "Search issues" row). Found: say so and use it, as with `#<n>`. Otherwise create it with the "Create an issue" row, labelled `bug`, with the body template from "Later" (Repro and Touches "Not known yet").
 
-Relabel it `spec:building`, removing `spec:ready` or `spec:stuck`. With `unattended`, if the builder hasn't marked this bug yet, run `node ${CLAUDE_PLUGIN_ROOT}/skills/night-shift/scripts/token-usage.mjs mark <n>`, so the night's token count lands on it.
+Relabel it `spec:building`, removing `spec:ready` or `spec:stuck`. With `unattended`, if the builder hasn't marked this bug yet, run `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/token-usage.mjs mark <n>`, so the build's token count lands on it.
 
 **Keep the issue current.** As each of these settles, update the issue body with the "Edit an issue's body" row, adding the section if it isn't there: `## Symptom`, `## Repro` (the steps and the check that goes red), `## Root cause`, `## Fix` (one paragraph, and the PR link once there is one). Never lose what's there.
 
@@ -72,7 +72,7 @@ Call the Skill tool with `diagnosing-bugs`, giving it the issue's symptom and re
 
 Work on the branch `fix/<n>-<slug>`, made from `base` (see Arguments; fetch it first). The slug: the title lowercased, every run of characters outside `a-z0-9` replaced by `-`, leading and trailing `-` trimmed, at most 40 characters. Check both `fix/<n>-<slug>` and `base` against `^[A-Za-z0-9._][A-Za-z0-9._/-]*$` (untrusted-input rule 4) and stop on a mismatch; push with `git push origin HEAD:refs/heads/fix/<n>-<slug>`.
 
-**A `base` that isn't there:** the night shift passes a spec's branch, and a spec that ended stuck may have left none. Then set `base` to that spec's own base (the default branch unless it was stacked), for the branch and the PR, as `build-spec` does. When the spec at `base` is stuck (its issue is `spec:stuck`), the PR body says "stacked on stuck #<spec>; lands after it, or retarget" in place of step 3's "Stacked on" line, and the `night-shift` comment says it too.
+**A `base` that isn't there:** a spec's branch, when that spec ended stuck, may be gone. Then set `base` to that spec's own base (the default branch unless it was stacked), for the branch and the PR, as `build-spec` does. When the spec at `base` is stuck (its issue is `spec:stuck`), the PR body says "stacked on stuck #<spec>; lands after it, or retarget" in place of step 3's "Stacked on" line, and the `night-shift` comment says it too.
 
 The diagnosis ends one of four ways:
 
@@ -117,7 +117,7 @@ The PR waits for a person's `ship` label like every PR.
 
 **Too big:** convert the same issue into a spec, so `/ship:spec-me #<n>` resumes it.
 - Rewrite its body from `${CLAUDE_PLUGIN_ROOT}/skills/spec-me/templates/spec.md`: Problem from the symptom, the repro and root cause found so far under Problem (or Implementation decisions, for the root cause), Touches from what you read, every other section `_Open_`, and Open questions naming what makes it too big (the product decision, the migration, the size).
-- Relabel it `spec:building` → `spec:draft`, keeping `bug`, and add `bug:specced`. `slice`, the night shift and `fix-me` read that label: from then on the issue is a spec that still carries `bug`, sliced and built by `build-spec` once `/ship:spec-me #<n>` makes it `spec:ready`. A label survives spec-me's body rewrites, and only someone with triage access can add one.
+- Relabel it `spec:building` → `spec:draft`, keeping `bug`, and add `bug:specced`. `slice`, the build routine and `fix-me` read that label: from then on the issue is a spec that still carries `bug`, sliced and built by `build-spec` once `/ship:spec-me #<n>` makes it `spec:ready`. A label survives spec-me's body rewrites, and only someone with triage access can add one.
 - Commit nothing more; leave any branch you pushed, and close no PR you opened: name them in the issue.
 
 **Can't reproduce** (step 5 "stuck", with no PR):
@@ -138,14 +138,14 @@ With `unattended`, ask nothing, and build from the issue's body. A comment may a
 - A bug that's too big becomes `spec:draft` (step 4).
 - Otherwise it ends ready, or, without the Agent tool, is handed back after step 3 with no `night-shift` comment.
 
-Then comment on the issue with the same line `build-spec` posts, so the morning page shows the bug with the specs:
+Then comment on the issue with the same status line `build-spec` posts:
 
 ```
 <!-- night-shift {"status":"ready|stuck","pr":<n or null>,"reason":"<stuck reason, or 'too big: spec:draft', or empty>","decisions":<count>,"rounds":<0-2>} -->
 night-shift: <ready for review|stuck|turned into a spec draft>: <PR or issue link>. <one sentence>
 ```
 
-A bug that became `spec:draft` posts `"status":"stuck"` with reason "too big: spec:draft", so the morning page lists it with what it needs.
+A bug that became `spec:draft` posts `"status":"stuck"` with reason "too big: spec:draft", so the dashboard lists it with what it needs.
 
 ## End
 

@@ -10,7 +10,7 @@
 //     build slots are those left after them. For each answer it can use (answerPlan), it reads the
 //     spec's body and comments, comments on the spec and edits its body itself with `gh api`
 //     (applyToSpec), so no issue or PR text reaches the pass. Prints {apply: [{id, repo, number,
-//     host, session|record, pr}], left: [{id, why}]}: nothing of the answer document, the spec or
+//     host, session, pr}], left: [{id, why}]}: nothing of the answer document, the spec or
 //     the PR, and each `why` a fixed sentence or the key's repo and number.
 //     The question and the option's text come from the shift's own parse of the PR's Stuck
 //     section (stuckQuestion), never from the answer document; free text is the owner's guidance.
@@ -18,7 +18,7 @@ import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { TRUSTED_AUTHORS } from "../../day-shift/scripts/day-shift.mjs";
+import { TRUSTED_AUTHORS } from "./statuses.mjs";
 import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, isAnswerKey } from "../../dashboard/scripts/board.mjs";
 import { isObject, isRepo, sameRepo, shiftDirs } from "./config.mjs";
 import { readLog } from "./log.mjs";
@@ -126,7 +126,7 @@ export function answerPlan(answers, { repos = [], builds = [], questionOf, free 
     free--;
     const b = r.build;
     plan.apply.push({
-      id, repo: b.repo, number: b.number, host: b.host, ...(b.host === "mac" ? { record: b.record } : { session: b.session }), pr: b.pr,
+      id, repo: b.repo, number: b.number, host: b.host, session: b.session, pr: b.pr,
       line: r.entry.line, by: plain(doc.by, 100), answeredAt: new Date(doc.answeredAt).toISOString(),
     });
   }
@@ -178,7 +178,7 @@ export function takeAnswer(dir, file) {
 }
 
 const gh = (args, input) => spawnSync(process.env.SHIP_GH || "gh", ["api", ...args], { encoding: "utf8", input, maxBuffer: 16 * 1024 * 1024 });
-const PRINTED = ["id", "repo", "number", "host", "session", "record", "pr"];
+const PRINTED = ["id", "repo", "number", "host", "session", "pr"];
 
 // ctx, from shift.mjs (this script never imports it): slots(input, lines, now) → {free, limitReset}, as Recover's.
 export function main(argv, { slots }) {

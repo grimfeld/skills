@@ -17,8 +17,8 @@ const specWith = (uiStates, after = "## Implementation decisions\n\n- Something.
 // --- prepared copies (spec #318): which ready PRs get one, the plan per pass, and `try`
 
 const RUN = "git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && cd ../try-<branch> && npm install && npm run build && npm run dev";
-const shippingWith = ({ atOnce = 1, run = RUN, setup = "`npm --version`" } = {}) =>
-  `# Shipping\n\n## Try it\n\n- **Previews:** none\n- **Run a branch:** ${run === "none" ? "none" : "`" + run + "`"}\n- **Serve:** none\n\n## Build environment\n\n- **Builds:** \`cloud\`\n- **Mac builds at once:** ${atOnce}\n- **Setup:** ${setup}\n`;
+const shippingWith = ({ run = RUN, setup = "`npm --version`" } = {}) =>
+  `# Shipping\n\n## Try it\n\n- **Previews:** none\n- **Run a branch:** ${run === "none" ? "none" : "`" + run + "`"}\n- **Serve:** none\n\n## Build environment\n\n- **Setup:** ${setup}\n`;
 const flagged = specWith("A new screen.\n\nManual testing: needed (new screen)");
 const unflagged = specWith("Manual testing: not needed");
 const prOf = (number, extra = {}) => ({ number, state: "open", draft: false, head: `spec/${number}-thing`, sha: `sha${number}`, headRepo: "acme/app", preview: null, manualTesting: true, ...extra });
@@ -58,40 +58,31 @@ test("copies: the spec is the number in a spec/<n>- head branch", () => {
   assert.equal(specFromBranch(undefined), null);
 });
 
-const planFor = (prs, { copies = [], records = {}, atOnce = 1, alive = () => false, managed = ["acme/app"], shipping } = {}) =>
-  copyPlan({ repos: [{ repo: "acme/app", shipping: shipping ?? shippingWith({ atOnce }), prs }] }, { managed, copies, records, alive, env: { SHIP_HOME: "/h" } });
+const planFor = (prs, { copies = [], alive = () => false, managed = ["acme/app"], shipping } = {}) =>
+  copyPlan({ repos: [{ repo: "acme/app", shipping: shipping ?? shippingWith(), prs }] }, { managed, copies, alive, env: { SHIP_HOME: "/h" } });
 const H = { SHIP_HOME: "/h" };
 const copyOf = (pr, extra = {}) => ({ repo: "acme/app", pr, branch: `spec/${pr}-thing`, headSha: `sha${pr}`, path: copyPath("acme/app", pr, H), state: "ready", pid: null, ...extra });
 const nums = (list) => list.map((c) => c.pr);
 
-test("copy plan: a flagged PR with no copy is prepared in a free Mac slot, in the copies' own worktrees", () => {
+test("copy plan: a flagged PR with no copy is prepared in a free slot, in the copies' own worktrees", () => {
   const plan = planFor([prOf(7), prOf(8, { manualTesting: false })]);
   assert.deepEqual(plan.prepare, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", headSha: "sha7", path: "/h/copies/worktrees/acme-app/try-pr-7" }]);
   assert.deepEqual([plan.refresh, plan.remove, plan.keep, plan.waiting], [[], [], [], []]);
   assert.equal(copyPath("acme/app", 7, { SHIP_HOME: "/h" }), "/h/copies/worktrees/acme-app/try-pr-7");
 });
 
-test("copy plan: builds come first: no prepare while the Mac's slots hold builds, this pass's dispatch included", () => {
-  const busy = { "acme/app": [{ id: "a", state: "held" }] };
-  const plan = planFor([prOf(7)], { records: busy });
-  assert.deepEqual(plan.prepare, []);
-  assert.deepEqual(plan.waiting, [{ repo: "acme/app", pr: 7, why: "mac-full" }]);
-  for (const state of ["queued", "running"]) assert.deepEqual(planFor([prOf(7)], { records: { "acme/app": [{ id: "a", state }] } }).prepare, []);
-  assert.deepEqual(nums(planFor([prOf(7)], { records: { "acme/app": [{ id: "a", state: "ended" }] } }).prepare), [7]);
-  assert.deepEqual(nums(planFor([prOf(7)], { records: busy, atOnce: 2 }).prepare), [7]);
-});
-
-test("copy plan: only as many prepares as free slots, a copy still being prepared holding one", () => {
-  const plan = planFor([prOf(7), prOf(8), prOf(9)], { atOnce: 2 });
-  assert.deepEqual(nums(plan.prepare), [7, 8]);
-  assert.deepEqual(plan.waiting, [{ repo: "acme/app", pr: 9, why: "mac-full" }]);
-  const preparing = planFor([prOf(7), prOf(8)], { atOnce: 2, copies: [copyOf(7, { state: "preparing", pid: 42 })], alive: (pid) => pid === 42 });
-  assert.deepEqual(nums(preparing.prepare), [8]);
+test("copy plan: one preparer at a time per repo, a copy still being prepared holding the slot", () => {
+  const plan = planFor([prOf(7), prOf(8), prOf(9)]);
+  assert.deepEqual(nums(plan.prepare), [7]);
+  assert.deepEqual(plan.waiting, [{ repo: "acme/app", pr: 8, why: "busy" }, { repo: "acme/app", pr: 9, why: "busy" }]);
+  const preparing = planFor([prOf(7), prOf(8)], { copies: [copyOf(7, { state: "preparing", pid: 42 })], alive: (pid) => pid === 42 });
+  assert.deepEqual(preparing.prepare, []);
   assert.deepEqual(nums(preparing.keep), [7]);
+  assert.deepEqual(preparing.waiting, [{ repo: "acme/app", pr: 8, why: "busy" }]);
 });
 
 test("copy plan: a copy whose branch moved is refreshed; one at the PR's head is kept", () => {
-  const plan = planFor([prOf(7, { sha: "new7" }), prOf(8)], { atOnce: 2, copies: [copyOf(7), copyOf(8)] });
+  const plan = planFor([prOf(7, { sha: "new7" }), prOf(8)], { copies: [copyOf(7), copyOf(8)] });
   assert.deepEqual(plan.refresh, [{ repo: "acme/app", pr: 7, branch: "spec/7-thing", headSha: "new7", path: "/h/copies/worktrees/acme-app/try-pr-7" }]);
   assert.deepEqual(nums(plan.keep), [8]);
   assert.deepEqual(plan.prepare, []);
@@ -100,7 +91,7 @@ test("copy plan: a copy whose branch moved is refreshed; one at the PR's head is
 test("copy plan: a refresh waits for a free slot too, ahead of new copies", () => {
   const plan = planFor([prOf(6), prOf(7, { sha: "new7" })], { copies: [copyOf(7)] });
   assert.deepEqual(nums(plan.refresh), [7]);
-  assert.deepEqual(plan.waiting, [{ repo: "acme/app", pr: 6, why: "mac-full" }]);
+  assert.deepEqual(plan.waiting, [{ repo: "acme/app", pr: 6, why: "busy" }]);
 });
 
 test("copy plan: a failed copy isn't retried at the same head, but is when the branch moves; a dead preparer's copy is prepared again", () => {
@@ -111,7 +102,7 @@ test("copy plan: a failed copy isn't retried at the same head, but is when the b
 
 test("copy plan: a copy is removed when its PR merges or closes, or no longer qualifies", () => {
   const copies = [copyOf(5), copyOf(6), copyOf(7), copyOf(8)];
-  const plan = planFor([prOf(6, { manualTesting: false }), prOf(7, { draft: true }), prOf(8, { state: "closed" })], { copies, atOnce: 4 });
+  const plan = planFor([prOf(6, { manualTesting: false }), prOf(7, { draft: true }), prOf(8, { state: "closed" })], { copies });
   assert.deepEqual(plan.remove.map((c) => [c.pr, c.why]), [[5, "closed"], [6, "unflagged"], [7, "not-ready"], [8, "closed"]]);
   assert.equal(plan.remove[0].path, "/h/copies/worktrees/acme-app/try-pr-5");
 });
@@ -131,20 +122,20 @@ test("copy plan: a repo left out of this pass (unreachable) keeps its copies; an
 });
 
 test("copy plan: a repo whose PR list couldn't be gathered keeps its copies and prepares nothing", () => {
-  const plan = copyPlan({ repos: [{ repo: "acme/app", shipping: shippingWith({ atOnce: 2 }), prs: null }] },
+  const plan = copyPlan({ repos: [{ repo: "acme/app", shipping: shippingWith(), prs: null }] },
     { managed: ["acme/app"], copies: [copyOf(5), copyOf(6, { state: "failed" })], alive: () => false, env: { SHIP_HOME: "/h" } });
   assert.deepEqual(nums(plan.keep), [5, 6]);
   assert.deepEqual([plan.prepare, plan.refresh, plan.remove, plan.waiting], [[], [], [], []]);
 });
 
 test("copy plan: a spec that couldn't be read keeps its PR's copy and prepares none for a PR without one", () => {
-  const plan = planFor([prOf(7, { manualTesting: null, sha: "new7" }), prOf(8, { manualTesting: null })], { copies: [copyOf(7)], atOnce: 2 });
+  const plan = planFor([prOf(7, { manualTesting: null, sha: "new7" }), prOf(8, { manualTesting: null })], { copies: [copyOf(7)] });
   assert.deepEqual(nums(plan.keep), [7]);
   assert.deepEqual([plan.prepare, plan.refresh, plan.remove, plan.waiting], [[], [], [], []]);
 });
 
 test("copy plan: a paused repo prepares and refreshes nothing, but still removes and keeps", () => {
-  const shipping = shippingWith({ atOnce: 2 }) + "\n## Shift\n\n- **Shift:** paused\n";
+  const shipping = shippingWith() + "\n## Shift\n\n- **Shift:** paused\n";
   const plan = planFor([prOf(7), prOf(8, { state: "closed" }), prOf(9, { sha: "new9" })], { shipping, copies: [copyOf(8), copyOf(9)] });
   assert.deepEqual(plan.prepare, []);
   assert.deepEqual(plan.refresh, []);
@@ -228,7 +219,7 @@ test("try: with no copy it says so and why: unflagged, previewed, not ready, clo
     [why(prOf(7, { draft: true }), null), "not-ready", /draft/],
     [why(prOf(7, { state: "closed" }), null), "closed", /closed/],
     [why(null, null), "closed", /open PR/],
-    [why(prOf(7), null), "not-prepared", /free Mac slot/],
+    [why(prOf(7), null), "not-prepared", /prepares it soon/],
     [why(prOf(7), copyOf(7, { state: "preparing", pid: 42 }), { alive: () => true }), "preparing", /being prepared/],
     [why(prOf(7), copyOf(7, { state: "failed", error: "npm install exited 1", log: "/h/x.log" })), "failed", /preparing it failed \(output in \/h\/shift\/copies\/acme-app-7\.log\)/],
     [why(prOf(7), null, { managed: false }), "unmanaged", /shift add/],

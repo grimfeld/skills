@@ -1,6 +1,6 @@
 ---
 name: design-me
-description: Turn a settled Claude Design artifact into buildable specs. Fetch its handoff, diff it against the last one built, grill the user only on its open decisions, gaps and unaddressed feedback, then write one spec:ready spec per piece for the night shift. Pass an artifact link, or a design issue number.
+description: Turn a settled Claude Design artifact into buildable specs. Fetch its handoff, diff it against the last one built, grill the user only on its open decisions, gaps and unaddressed feedback, then write one spec:ready spec per piece for the build routine. Pass an artifact link, or a design issue number.
 disable-model-invocation: true
 argument-hint: "<claude.ai artifact link> | #<design issue>"
 ---
@@ -8,7 +8,7 @@ argument-hint: "<claude.ai artifact link> | #<design issue>"
 # Design me
 
 A **design** is a Claude Design artifact the user has marked done: a GitHub issue labelled `design:ready` that
-carries the artifact's link. You turn it into **specs** an agent can build overnight with nobody to ask, the same
+carries the artifact's link. You turn it into **specs** an agent can build unattended with nobody to ask, the same
 specs `/ship:spec-me` writes, each carrying a frozen copy of the **handoff**.
 
 The session ends one of two ways:
@@ -158,7 +158,7 @@ Every spec follows the spec template, with one more section after Solution:
 ```
 
 Its acceptance criteria come from the handoff's "Done when", narrowed to this spec. Its Out of scope holds the
-handoff's "Do not copy" and "Left as it is". Its Depends on line is set by the plan above; `/ship:slice` and the night shift respect it.
+handoff's "Do not copy" and "Left as it is". Its Depends on line is set by the plan above; `/ship:slice` and the build respect it.
 
 ## 7. Write
 
@@ -180,5 +180,5 @@ issues.
 - what changed since the last intake
 - the decisions made, and where their ADRs went
 - what is open or held, and why
-- next: the specs wait for tonight's `/ship:night-shift`, which slices and builds them. The foundation and shell
+- next: the build routine slices and builds each `spec:ready` spec as it is labelled. The foundation and shell
   build first; the places follow once they're merged.

@@ -38,7 +38,7 @@ import { pathToFileURL } from "node:url";
 
 export const MARKER = /<!-- build:adjusted (.*?) -->/;
 // A comment the pipeline posts as the user opens with one of these markers (build-spec, land,
-// night-shift, the morning page). It is never feedback, though its author has write access.
+// status comments, the shift's markers). It is never feedback, though its author has write access.
 const PIPELINE = /^\s*<!-- (build:|land\b|night-shift\b|ship:)/;
 const WRITE = new Set(["admin", "maintain", "write"]);
 

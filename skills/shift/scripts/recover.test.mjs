@@ -17,7 +17,6 @@ const ago = (min) => new Date(NOW.getTime() - min * 60_000).toISOString();
 const marked = (json, created_at, author_association = "OWNER") => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\ntext`, created_at, author_association });
 const note = (fields, created_at, author_association = "OWNER") => ({ body: `${recoveryMarker(fields)}\nshift: text`, created_at, author_association });
 const cloudDispatch = (min, session = "cse_1") => marked({ status: "dispatched", shift: "shift", host: "cloud", session }, ago(min));
-const macDispatch = (min, id = "r1") => marked({ status: "dispatched", shift: "shift", host: "mac", record: { id, log: "~/l" } }, ago(min));
 const stuck = (min, reason, pr = 40) => marked({ status: "stuck", pr, reason }, ago(min));
 const issue = (number, labels, comments) => ({ number, labels: labels.map((name) => ({ name })), created_at: ago(900), comments });
 const build = (over) => ({ repo: "acme/app", number: 7, kind: "spec", host: "cloud", session: "cse_1", since: ago(120), pr: 40, state: "running", why: "", checked: true, ...over });
@@ -144,10 +143,6 @@ test("recover: a limit-stopped build gets Try again into its session after the r
   assert.equal(after.fallback, "resume");
   assert.equal(after.attempt, 0); // two recoveries already: a limit stop is still recovered
   assert.equal(choose(build({ state: "limit", limitFrom: "session", reset: ago(5), pr: null }), i).fallback, "rebuild");
-  // A Mac build's process ended at the limit: no session to message, so a resume through the runner.
-  const mac = choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), issue(7, ["spec:building"], [macDispatch(120)]));
-  assert.equal(mac.action, "resume");
-  assert.equal(mac.attempt, 0);
   // The account still out of quota: wait.
   assert.equal(choose(build({ state: "limit", reset: ago(5) }), i, { limitReset: ago(-20) }).action, "wait");
 });
@@ -169,12 +164,12 @@ test("recover: a cloud limit read from shift.log never starts a second session: 
 
 test("recover: repeated usage-limit recoveries are bounded: after 3, reported", () => {
   const limits = [1, 2, 3].map((n) => note({ recovery: "resume", cause: "limit", attempt: 0 }, ago(100 - n * 10)));
-  const i = issue(7, ["spec:building"], [macDispatch(120), ...limits]);
-  const r = choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), i);
+  const i = issue(7, ["spec:building"], [cloudDispatch(120), ...limits]);
+  const r = choose(build({ state: "limit", reset: ago(5), limitFrom: "session" }), i);
   assert.equal(r.action, "report");
   assert.match(r.why, /3 usage-limit recoveries/);
-  const two = issue(7, ["spec:building"], [macDispatch(120), ...limits.slice(0, 2)]);
-  assert.equal(choose(build({ state: "limit", host: "mac", record: "r1", session: undefined, reset: ago(5), limitFrom: "output" }), two).action, "resume");
+  const two = issue(7, ["spec:building"], [cloudDispatch(120), ...limits.slice(0, 2)]);
+  assert.equal(choose(build({ state: "limit", reset: ago(5), limitFrom: "session" }), two).action, "try-again");
 });
 
 test("recover: a cloud build quiet for hours is nudged once, then reported; never a second session", () => {
@@ -218,8 +213,8 @@ test("recover: a stalled build gets one nudge, then is reported; never a second 
   assert.equal(first.fallback, "report");
   const nudged = issue(7, ["spec:ready"], [cloudDispatch(60), note({ recovery: "nudge", cause: "stalled", attempt: 1 }, ago(20))]);
   assert.equal(choose(build({ state: "stalled" }), nudged).action, "report");
-  // A Mac build can't take a message, and its process lives: reported.
-  assert.equal(choose(build({ state: "stalled", host: "mac", record: "r1", session: undefined }), i).action, "report");
+  // No session to message (an older Mac build): reported.
+  assert.equal(choose(build({ state: "stalled", host: "mac", session: undefined }), i).action, "report");
   for (const s of ["resume", "rebuild"]) assert.notEqual(choose(build({ state: "stalled" }), nudged).action, s);
 });
 
@@ -413,7 +408,7 @@ test("recover: `recovered` logs the recovery and prints its comment; shift.mjs r
 
 test("recover: a rebuild or a give-up of a build that never reported first ends its dispatch with a serialized status", async () => {
   const { recoveryStatus } = await import("./recover.mjs");
-  const { trustedStatuses, SHIFT_ENDING_STATUSES } = await import("../../day-shift/scripts/day-shift.mjs");
+  const { trustedStatuses, SHIFT_ENDING_STATUSES } = await import("./statuses.mjs");
   const e = { repo: "acme/app", number: 7, host: "cloud", pr: null, state: "crashed", why: "ended --> <!-- x" };
   const rebuild = recoveryStatus(e, { did: "rebuild" });
   const s = trustedStatuses({ comments: [{ body: rebuild, created_at: ago(1), author_association: "OWNER" }] })[0];

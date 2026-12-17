@@ -1,7 +1,7 @@
 # Shipping
 
 How work gets from a branch to __DEFAULT_BRANCH__ in this repository. Written by `/ship:setup-ship`; the
-`ship` plugin's skills (`pr-review`, `night-shift`, `land`) read it. Keep it true when the process changes.
+`ship` plugin's skills (`build-spec`, `pr-review`, `land`, `shift`) read it. Keep it true when the process changes.
 
 ## The rule
 
@@ -96,53 +96,33 @@ the app when there is no preview.
 - **Run a branch:** __TRY_RUN__
 - **Serve:** __TRY_SERVE__
 
-## Night builds
-
-`/ship:night-shift` creates its builder routines in this cloud environment. While none is chosen, it asks for one
-each night. Re-run `/ship:setup-ship` to change it.
-
-- **Cloud environment:** __CLOUD_ENVIRONMENT__
-
-## Day builds
-
-`/ship:day-shift` proposes small `spec:ready` specs while you work and builds the ones you approve on the same
-builder routines, never while a night build runs. These lines set what counts as small and how many builders it uses
-at once; without them it uses the values below.
-
-- **Day shift:** ≤200 lines, 1 behaviour
-- **Day shift builders:** 2
-
 ## Build environment
 
-What a build of this project needs, in a cloud session or on a Mac. **Setup** installs the project's toolchains,
-**Check** proves each one works, and **Mac only** names the local checks a cloud session can't run (over 30 GB of disk,
-a single command over 10 minutes, a GUI or hardware, macOS-only tools); each one is also on the local checks line
-above. **Image** is a container image Setup pulls; commands that run in it carry their own `docker run …` prefix.
-**Builds** is where builds run, `cloud` or `mac`, and **Mac builds at once** how many run on a Mac at the same time.
-Commands are in backticks, separated by commas; "none" leaves a line empty. Re-run `/ship:setup-ship` to change them.
+What a build of this project needs in a cloud session. **Setup** installs the project's toolchains, and **Check**
+proves each one works. **Image** is a container image Setup pulls; commands that run in it carry their own
+`docker run …` prefix. Commands are in backticks, separated by commas; "none" leaves a line empty. Re-run
+`/ship:setup-ship` to change them.
 
-- **Builds:** __BUILDS__
-- **Mac builds at once:** __MAC_BUILDS_AT_ONCE__
 - **Image:** __BUILD_IMAGE__
 - **Setup:** __BUILD_SETUP__
 - **Check:** __BUILD_CHECK__
-- **Mac only:** __BUILD_MAC_ONLY__
 
 ## Shift
 
-`/ship:shift` runs on the owner's Mac and builds the `spec:ready` specs of the repositories added to it
-(`/ship:shift add <owner/repo>`). `paused` makes it skip this repository until the line reads `running` again.
-Three labels steer it: `priority:high` builds a spec first, `build:mac` builds it on the Mac and `build:cloud` in the cloud,
-whatever the Build environment says.
+GitHub starts this repository's builds and landings in the cloud environment below: `/ship:shift setup <owner/repo>`
+creates a build routine that fires when a spec gets `spec:ready`, and a land routine that fires when a PR gets `ship`.
+`paused` makes `/ship:shift` skip this repository until the line reads `running` again. Re-run `/ship:setup-ship` to
+change the environment.
 
+- **Cloud environment:** __CLOUD_ENVIRONMENT__
 - **Shift:** running
 
 ## Spec labels
 
 Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:building` → `spec:in-review`, or
 `spec:stuck`, and close with their tickets when their PR ships. To send a PR back instead of approving it, write what to change in its
-comments or a review and label it **`changes-requested`**: the next night shift adjusts it on its own branch
-(`/ship:build-spec #<pr> adjust`, which you can also run yourself). To rebuild it from scratch instead, close the PR
+comments or a review, label it **`changes-requested`** and run `/ship:build-spec #<pr> adjust`: it changes the PR on
+its own branch. To rebuild it from scratch instead, close the PR
 and relabel its spec `spec:ready`.
 
 ## Design labels

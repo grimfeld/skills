@@ -87,13 +87,13 @@ test("token: an unknown check keeps the last state and notifies nothing", () => 
   assert.deepEqual(tokenPlan({}, { state: "unknown", why: "offline" }, NOW).send, []);
 });
 
-test("token: a failing one holds the pass's starts: no dispatch, no relaunch, no copy, no recovery", () => {
+test("token: a failing one holds the pass's starts: no dispatch, no copy, no recovery", () => {
   const failing = { token: { state: "missing", since: ago(5), why: "no token" } };
   assert.equal(tokenFailing(failing), true);
   assert.equal(tokenFailing({ token: { state: "ok" } }), false);
   assert.equal(tokenFailing({}), false);
-  const plan = { cap: 4, inFlight: 1, dispatch: [{ repo: "a/b", number: 1 }], relaunch: [{ repo: "a/b", record: "r" }], uncommented: [], skipped: [] };
-  assert.deepEqual(holdForToken(plan, failing), { ...plan, dispatch: [], relaunch: [], token: "missing" });
+  const plan = { cap: 4, inFlight: 1, dispatch: [{ repo: "a/b", number: 1 }], uncommented: [], skipped: [] };
+  assert.deepEqual(holdForToken(plan, failing), { ...plan, dispatch: [], token: "missing" });
   assert.equal(holdForToken(plan, {}), plan);
   const copies = { prepare: [{ pr: 1 }], refresh: [{ pr: 2 }], remove: [{ pr: 3 }] };
   assert.deepEqual(holdForToken(copies, failing), { ...copies, prepare: [], refresh: [], token: "missing" });
@@ -118,6 +118,12 @@ test("decision: a mechanical stuck reason is not", () => {
 test("decision: the stuck specs waiting on one, keyed by repo, number and the stuck comment's time; untrusted comments don't count", () => {
   const repos = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): drop the column?"), stuckIssue(5, "red check after 2 fix rounds"), stuckIssue(6, "crucial (x): y", ago(10), "NONE")] }];
   assert.deepEqual(decisionWaits(repos), [{ key: "acme/app#4", repo: "acme/app", number: 4, at: ago(30), why: "crucial (data): drop the column?" }]);
+});
+
+test("decision: a later environment status replaces the stuck decision: nothing to notify", () => {
+  const issue = stuckIssue(4, "crucial (data): drop the column?", ago(60));
+  issue.comments.push(marked({ status: "environment", reason: "node: node --version failed" }, ago(30)));
+  assert.deepEqual(decisionWaits([{ repo: "acme/app", stuck: [issue] }]), []);
 });
 
 test("decision: notified once per decision, not every pass; a new stuck on the same spec is a new one", () => {

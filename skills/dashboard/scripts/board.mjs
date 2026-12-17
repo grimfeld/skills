@@ -7,7 +7,6 @@ const HOUR = 3600e3;
 const DAY = 24 * HOUR;
 // How far back Landed looks. The page reads closed issues from a little before this.
 export const LANDED_WINDOW = 7 * DAY;
-const WEEK = LANDED_WINDOW;
 
 export function ago(ms) {
   const h = Math.max(0, ms) / HOUR;
@@ -47,18 +46,6 @@ function specPrs(project, n, prs) {
 function draftPrs(project, n, prs) {
   const { byBranch, byBody } = specPrs(project, n, prs);
   return [...new Set([...byBranch, ...byBody])].filter((p) => p.draft && isOpenPr(p));
-}
-
-// The specs whose comments are read for the latest morning page: spec issues, open or closed,
-// updated in the last 7 days (a morning comment updates its spec), newest first, at most 3. The
-// night shift comments on every spec it collected each morning, so the newest few carry the
-// newest page; reading more only costs connector calls.
-const MORNING_SPECS = 3;
-export function morningSpecs(issues, now) {
-  return (issues ?? [])
-    .filter((i) => isSpec(i.labels) && now - Date.parse(i.updated_at) < WEEK)
-    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-    .slice(0, MORNING_SPECS);
 }
 
 // A stacked PR: its base branch is the head branch of another open PR in this repo (a fork's
@@ -175,7 +162,7 @@ export function needsCheckRead(prevRead, check, pr, refresh) {
     check.mergeable_state === "unknown";
 }
 
-// Whether a recent spec's comments are read now, for its morning-page link. prevRead is
+// Whether a spec's comments are read now (commentSpecs' list). prevRead is
 // { updatedAt, pending, failed } from the last read (undefined if none). A read in flight is never
 // doubled. Otherwise the spec is read when never read, when it changed since (a new comment moves
 // updated_at) or when the last read failed.
@@ -187,7 +174,7 @@ export function needsCommentRead(prevRead, issue) {
 // ---- Row and item details, parsed from text other skills write. Each parser follows a format another
 // skill owns (named above it): when that format changes, change the parser.
 // Bodies and comments are anyone's text: a link is kept only when it is https, and the links that
-// are always claude.ai artifacts (full report, design, morning page) only when they are on claude.ai.
+// are always claude.ai artifacts (full report, design) only when they are on claude.ai.
 const CLAUDE = ["claude.ai"];
 
 // hosts, when given, is the list of hostnames the link may point at (exactly, no subdomains).
@@ -283,29 +270,12 @@ export function dependsOn(body) {
   return value.split(",").map((n) => Number(n.trim().slice(1)));
 }
 
-// night-shift's morning comment on each spec it collected (skills/night-shift/SKILL.md, morning step 5):
-// "<!-- ship:morning-page -->" then "Reviewed on this morning's page: <url>". A new one is posted
-// every morning, so the newest is current. comments: issue_read get_comments items
-// { body, created_at, author_association }, any order, from any number of specs. Anyone can comment
-// on a public repo, so only a comment from someone with write access counts (the night shift posts
-// as the user). → { url, at } of the newest with a claude.ai link, or null.
-const MORNING_MARK = "<!-- ship:morning-page -->";
 const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-export function morningPage(comments) {
-  let best = null;
-  for (const c of comments ?? []) {
-    const body = String(c?.body ?? "");
-    if (!body.includes(MORNING_MARK) || !TRUSTED_AUTHORS.has(c?.author_association)) continue;
-    const url = safeUrl(body.slice(body.indexOf(MORNING_MARK)).match(/page:\s*<?(\S+?)>?(\s|$)/)?.[1], CLAUDE);
-    if (url && (!best || Date.parse(c.created_at) > Date.parse(best.at))) best = { url, at: c.created_at };
-  }
-  return best;
-}
 
-// night-shift's status comment on a spec (skills/build-spec/SKILL.md, step 6):
+// A build's status comment on a spec (skills/build-spec/SKILL.md, step 6; the marker keeps its old name):
 // "<!-- night-shift {"status":…,"pr":…,"reason":…,"decisions":…,"rounds":…} -->", then a line of text.
 // Each run posts a new one, so the newest is current. comments: issue_read get_comments items, any
-// order. Only a comment from someone with write access counts (as for morningPage), and one whose
+// order. Anyone can comment on a public repo, so only a comment from someone with write access counts, and one whose
 // JSON doesn't parse is skipped. Each field is type-checked: anyone with write access can write
 // it, and the reason is shown as text, never HTML.
 // → { status (string or null), pr, reason (string, "" when none), decisions (non-negative
@@ -405,7 +375,7 @@ export function reviewEvidence(project, pr, status, snapshot) {
 export const YOUR_MOVE = [
   { id: "decide", title: "Decide", tone: "stuck", hint: "builds wait on these" },
   { id: "review", title: "Review", tone: "review", hint: "then approve; /ship:land lands it" },
-  { id: "finish", title: "Finish a spec", tone: "draft", hint: "the night shift builds only ready specs" },
+  { id: "finish", title: "Finish a spec", tone: "draft", hint: "only ready specs are built" },
   { id: "unblock", title: "Unblock", tone: "warn", hint: "builds can't land until fixed" },
   { id: "turn", title: "Turn into specs", tone: "needs", hint: "designs waiting for specs" },
 ];
@@ -580,15 +550,14 @@ export function settleApprove(selected, picks, outcome) {
 export const buildingCount = (issues) =>
   (issues ?? []).filter((i) => String(i.state).toUpperCase() === "OPEN" && names(i.labels).includes("spec:building")).length;
 
-// The specs whose comments the page reads: morningSpecs' (the morning-page link), every open
-// spec:stuck spec (Decide's reason) and the spec of every Review PR (its decision count), each once.
+// The specs whose comments the page reads: every open spec:stuck spec (Decide's reason) and the
+// spec of every Review PR (its decision count), each once.
 // → [{ number, updated_at }], updated_at being what needsCommentRead compares: the issue's, or, for a
 // Review PR's spec missing from the issue lists, the PR's.
-export function commentSpecs(project, issues, prs, now) {
+export function commentSpecs(project, issues, prs) {
   const list = issues ?? [];
   const out = new Map();
   const add = (number, updatedAt) => { if (!out.has(number)) out.set(number, { number, updated_at: updatedAt }); };
-  for (const i of morningSpecs(list, now)) add(i.number, i.updated_at);
   for (const i of list) if (String(i.state).toUpperCase() === "OPEN" && names(i.labels).includes("spec:stuck")) add(i.number, i.updated_at);
   for (const p of prs ?? []) {
     const n = isReviewPr(p) ? prSpec(project, p) : null;

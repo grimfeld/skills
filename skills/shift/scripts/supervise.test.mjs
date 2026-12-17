@@ -2,35 +2,34 @@
 process.env.TZ = "UTC"; // status prints local times: pin them
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
-import { queueBuilds } from "../../day-shift/scripts/mac-runner.mjs";
-import { isClaudeUsageLimit } from "./log.mjs";
-import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, gatherMac, macRecordIds, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS } from "./supervise.mjs";
+import { trustedStatuses } from "./statuses.mjs";
+import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 const NOW = new Date("2026-12-08T12:00:00Z");
 const ago = (min) => new Date(NOW.getTime() - min * 60_000).toISOString();
 const marked = (json, created_at, author_association = "OWNER") => ({ body: `<!-- night-shift ${JSON.stringify(json)} -->\ntext`, created_at, author_association });
 const cloudDispatch = (min, shift = "shift", session = "cse_1") => marked({ status: "dispatched", shift, host: "cloud", session }, ago(min));
+// An older build's dispatch, from before Mac builds were dropped.
 const macDispatch = (min, id = "r1", shift = "shift") => marked({ status: "dispatched", shift, host: "mac", record: { id, log: "~/l" } }, ago(min));
 const issue = (number, labels, comments) => ({ number, title: `Spec ${number}`, labels: labels.map((name) => ({ name })), created_at: ago(600), comments });
 const classify = (i, ctx = {}) => classifyBuild({ repo: "acme/app", issue: i, now: NOW, ...ctx });
 
-// --- which builds: dispatched by the shift, night-shift or day-shift
+// --- which builds: any trusted dispatch comment
 
 test("supervise: an issue no build was dispatched for is not a build", () => {
   assert.equal(classify(issue(1, ["spec:ready"], [])), null);
 });
 
-test("supervise: night-shift and day-shift builds are picked up from their dispatched comments, any shift", () => {
+test("supervise: builds are picked up from their dispatched comments, older ones' `shift` field ignored", () => {
   for (const shift of ["night", "day", "shift"]) {
     const b = classify(issue(2, ["spec:building"], [cloudDispatch(20, shift)]));
-    assert.equal(b.shift, shift);
+    assert.equal(b.shift, undefined);
     assert.equal(b.host, "cloud");
     assert.equal(b.session, "cse_1");
     assert.equal(b.since, ago(20));
@@ -63,7 +62,7 @@ test("supervise: a later ready, stuck or environment status is the build's repor
   assert.equal(stuck.why, "needs an answer - -&gt; x");
   // An adjust that found no feedback reports its PR ready.
   assert.equal(classify(issue(4, ["spec:in-review"], [cloudDispatch(90), marked({ status: "no-feedback" }, ago(10))])).state, "ready");
-  // not-started: night-shift's session ended before building; the spec is back in the queue, no build.
+  // not-started: the session ended before building; the spec is back in the queue, no build.
   assert.equal(classify(issue(4, ["spec:ready"], [cloudDispatch(90), marked({ status: "not-started" }, ago(80))])), null);
   // A status before the dispatch is an earlier build's.
   assert.equal(classify(issue(4, ["spec:building"], [marked({ status: "stuck" }, ago(200)), cloudDispatch(90)])).state, "running");
@@ -74,61 +73,26 @@ test("supervise: a label set by hand reports it too: spec:stuck is stuck, spec:i
   assert.equal(classify(issue(5, ["spec:in-review"], [cloudDispatch(90)])).state, "ready");
 });
 
-// --- Mac builds
+// --- an older Mac build
 
-const mac = (extra) => ({ state: "running", activityAt: ago(5), limit: null, error: null, ...extra });
-
-test("supervise: a Mac build whose process runs and whose output grew in the last 45 minutes is running", () => {
-  const b = classify(issue(6, ["spec:building"], [macDispatch(120)]), { mac: mac() });
+test("supervise: an older Mac dispatch still in flight reads as a build the pass can't check, never crashing", () => {
+  const b = classify(issue(10, ["spec:building"], [macDispatch(120, "elsewhere")]));
+  assert.equal(b.host, "mac");
   assert.equal(b.state, "running");
-  assert.equal(b.record, "r1");
-  assert.equal(b.checked, true);
+  assert.equal(b.checked, false);
+  assert.equal(b.record, undefined);
 });
 
-test("supervise: a Mac build queued or held on the runner is running, queued", () => {
-  const b = classify(issue(6, ["spec:ready"], [macDispatch(120)]), { mac: mac({ state: "queued", activityAt: null }) });
-  assert.equal(b.state, "running");
-  assert.equal(b.phase, "queued");
-});
-
-test("supervise: no output for 45 minutes is stalled, unless the build's PR is waiting on CI", () => {
-  const quiet = mac({ activityAt: ago(46) });
-  const b = classify(issue(7, ["spec:building"], [macDispatch(120)]), { mac: quiet });
+test("supervise: no session activity for 45 minutes is stalled, unless the build's PR is waiting on CI", () => {
+  const quiet = { state: "running", updatedAt: ago(46) };
+  const b = classify(issue(7, ["spec:building"], [cloudDispatch(120)]), { session: quiet });
   assert.equal(b.state, "stalled");
-  assert.match(b.why, /no output for 46 min/);
-  assert.equal(classify(issue(7, ["spec:building"], [macDispatch(120)]), { mac: mac({ activityAt: ago(44) }) }).state, "running");
   const pr = { number: 70, head: "spec/7-thing", draft: true, checks: [{ name: "check", status: "in_progress", conclusion: null }] };
-  const waiting = classify(issue(7, ["spec:building"], [macDispatch(120)]), { mac: quiet, pr });
+  const waiting = classify(issue(7, ["spec:building"], [cloudDispatch(120)]), { session: quiet, pr });
   assert.equal(waiting.state, "running");
   assert.equal(waiting.phase, "ci");
   assert.equal(waiting.pr, 70);
   assert.equal(STALL_MS, 45 * 60_000);
-});
-
-test("supervise: a Mac process gone without a status comment is crashed, with the record's error", () => {
-  const b = classify(issue(8, ["spec:building"], [macDispatch(120)]), { mac: mac({ state: "crashed", error: "stopped at the time limit (5 h)" }) });
-  assert.equal(b.state, "crashed");
-  assert.match(b.why, /time limit/);
-  assert.equal(classify(issue(8, ["spec:building"], [macDispatch(120)]), { mac: mac({ state: "crashed" }) }).why, "its process ended without a report");
-});
-
-test("supervise: a Mac build whose output ends on the usage limit is limit, with its reset", () => {
-  const b = classify(issue(9, ["spec:building"], [macDispatch(120)]), { mac: mac({ state: "crashed", limit: { reset: "2026-12-08T15:00:00.000Z" } }) });
-  assert.equal(b.state, "limit");
-  assert.equal(b.reset, "2026-12-08T15:00:00.000Z");
-  assert.equal(b.limitFrom, "output");
-});
-
-test("supervise: only claude's own usage-limit message, as its output's last line, is a usage limit", () => {
-  for (const l of ["Claude AI usage limit reached|1796745600", "You've hit your limit · resets 3pm (Europe/Paris)", "5-hour limit reached ∙ resets 1:30am", "Claude usage limit reached. Your limit will reset at 3pm."]) assert.equal(isClaudeUsageLimit(l), true, l);
-  for (const l of ['  expect(out).toContain("limit reached")', "rate limit reached on the test API", "error: usage limit reached for npm", ""]) assert.equal(isClaudeUsageLimit(l), false, l);
-});
-
-test("supervise: a Mac build with no record on this Mac is unchecked, running", () => {
-  const b = classify(issue(10, ["spec:building"], [macDispatch(120, "elsewhere")]), { mac: null });
-  assert.equal(b.state, "running");
-  assert.equal(b.checked, false);
-  assert.match(b.why, /no record elsewhere on this Mac/);
 });
 
 // --- cloud builds
@@ -201,14 +165,14 @@ test("supervise: waiting on CI is a check not completed on the PR's head, the sh
 
 // --- a pass's classification, every repo
 
-test("supervise: classifyBuilds classifies every dispatched build of every repo, from issues, stuck issues, PRs, the log and the Mac", () => {
+test("supervise: classifyBuilds classifies every dispatched build of every repo, from issues, stuck issues, PRs, the log and sessions", () => {
   const input = { repos: [{
     repo: "acme/app",
-    issues: [issue(1, ["spec:ready"], []), issue(2, ["spec:building"], [macDispatch(60, "r2")]), issue(3, ["bug", "spec:building"], [cloudDispatch(10)])],
+    issues: [issue(1, ["spec:ready"], []), issue(2, ["spec:building"], [cloudDispatch(60, "shift", "cse_2")]), issue(3, ["bug", "spec:building"], [cloudDispatch(10)])],
     stuck: [issue(4, ["spec:stuck"], [cloudDispatch(300, "night"), marked({ status: "stuck", reason: "decision" }, ago(100))]), issue(5, ["spec:stuck"], [])],
     prs: [{ number: 30, head: "fix/3-x", draft: true, checks: [] }],
   }] };
-  const out = classifyBuilds(input, { now: NOW, lines: [], mac: { "acme/app": { r2: mac({ activityAt: ago(50) }) } } });
+  const out = classifyBuilds(input, { now: NOW, lines: [], sessions: { cse_2: { state: "running", updatedAt: ago(50) } } });
   assert.deepEqual(out.map((b) => [b.number, b.kind, b.state]), [[2, "spec", "stalled"], [3, "bug", "running"], [4, "spec", "stuck"]]);
   assert.equal(out[1].pr, 30);
 });
@@ -235,9 +199,9 @@ test("status: with no pass yet it says to start the `/loop /ship:shift` session 
 
 test("status: per repo, the builds (host, since when, state) and what waits for the owner, then the next pass", () => {
   const builds = [
-    { number: 2, kind: "spec", host: "mac", since: ago(65), state: "stalled", why: "no output for 50 min", checked: true },
+    { number: 2, kind: "spec", host: "cloud", since: ago(65), state: "stalled", why: "no session activity for 50 min", checked: true },
     { number: 3, kind: "bug", host: "cloud", since: ago(10), state: "running", why: "session not checked", checked: false },
-    { number: 6, kind: "spec", host: "mac", since: ago(5), state: "running", phase: "queued", checked: true },
+    { number: 6, kind: "spec", host: "cloud", since: ago(5), state: "running", phase: "ci", checked: true },
     { number: 4, kind: "spec", host: "cloud", since: ago(300), state: "stuck", why: "decision" },
   ];
   const waits = [{ number: 4, what: "stuck", why: "decision" }, { number: 40, pr: true, spec: 7, what: "review" }];
@@ -247,9 +211,9 @@ test("status: per repo, the builds (host, since when, state) and what waits for 
     "",
     "acme/app",
     "  Building (3):",
-    "    #2 on the Mac since 10:55 (1h 5m): stalled (no output for 50 min)",
+    "    #2 in the cloud since 10:55 (1h 5m): stalled (no session activity for 50 min)",
     "    #3 (bug) in the cloud since 11:50 (10m): running (session not checked)",
-    "    #6 on the Mac since 11:55 (5m): queued",
+    "    #6 in the cloud since 11:55 (5m): running (waiting on CI)",
     "  Waits for you (2):",
     "    #4: stuck (decision)",
     "    PR #40 (#7): ready for your review",
@@ -285,46 +249,13 @@ test("status: the stuck reason is one line, scrubbed, and can't open a comment o
   assert.equal(ownerWaits({ stuck, prs: [] })[0].why, "line one line &lt;!- - two - -&gt;");
 });
 
-// --- the Mac's side, gathered by the script
-
-test("supervise: gatherMac reads each record's process, its output's age (log or session transcript) and a usage-limit end", () => {
-  const home = mkdtempSync(join(tmpdir(), "shift-supervise-"));
-  const env = { SHIP_HOME: home, CLAUDE_CONFIG_DIR: join(home, "claude") };
-  const [file] = queueBuilds("acme/app", "shift", [{ specs: [6] }, { specs: [7] }], { env, now: new Date(ago(60)) });
-  const id = file.split("/").at(-1).replace(/\.json$/, "");
-  const recDir = dirname(file);
-  const files = spawnSync("ls", [recDir]).stdout.toString().trim().split("\n").filter((f) => f.endsWith(".json"));
-  const other = files.map((f) => f.replace(/\.json$/, "")).find((x) => x !== id);
-  // The first ran and ended on the usage limit; the second runs now (this test's pid), its transcript fresh.
-  const set = (rid, patch) => {
-    const p = join(recDir, `${rid}.json`);
-    const r = JSON.parse(spawnSync("cat", [p]).stdout.toString());
-    writeFileSync(p, JSON.stringify({ ...r, ...patch }));
-  };
-  set(id, { state: "ended", started_at: ago(55), ended_at: ago(20), exit_code: 1, session: "s-a" });
-  writeFileSync(join(recDir, `${id}.log`), "working\nClaude AI usage limit reached|1796745600\n");
-  set(other, { state: "running", started_at: ago(50), pid: process.pid, session: "s-b" });
-  writeFileSync(join(recDir, `${other}.log`), "");
-  const old = new Date(ago(50));
-  utimesSync(join(recDir, `${other}.log`), old, old);
-  mkdirSync(join(home, "claude", "projects", "-x-wt"), { recursive: true });
-  writeFileSync(join(home, "claude", "projects", "-x-wt", "s-b.jsonl"), "{}\n");
-  const fresh = new Date(ago(2));
-  utimesSync(join(home, "claude", "projects", "-x-wt", "s-b.jsonl"), fresh, fresh);
-
-  const got = gatherMac("acme/app", [id, other, "missing"], { env, now: NOW, issues: [] });
-  assert.equal(got[id].state, "crashed");
-  assert.equal(got[id].limit.reset, new Date(1796745600 * 1000).toISOString());
-  assert.equal(got[other].state, "running");
-  assert.equal(got[other].activityAt, ago(2));
-  assert.equal(got.missing, undefined);
-});
-
-test("supervise: the pass reads only the Mac records of builds in flight, from their dispatches", () => {
-  const input = { repos: [{ repo: "acme/app", issues: [issue(1, ["spec:building"], [macDispatch(30, "r1")]), issue(2, ["spec:building"], [cloudDispatch(30)])], stuck: [issue(3, ["spec:stuck"], [macDispatch(90, "r3")])] }, { repo: "acme/web", issues: [issue(9, ["spec:ready"], [])] }] };
-  const lines = [JSON.stringify({ at: ago(5), event: "dispatched", repo: "acme/web", number: 9, host: "mac", record: { id: "r9", log: "~/l" } })];
-  assert.deepEqual(macRecordIds(input, lines), { "acme/app": ["r1", "r3"], "acme/web": ["r9"] });
-  assert.deepEqual(gatherMac("acme/app", [], { env: { HOME: mkdtempSync(join(tmpdir(), "shift-sup-")), SHIP_HOME: mkdtempSync(join(tmpdir(), "shift-sup-")) }, now: NOW }), {});
+test("status: a stuck status followed by an environment status shows the environment failure", () => {
+  const env = { status: "environment", mode: "build", reason: "node: node --version failed", tool: "node", command: "node --version", output: "node: command not found" };
+  const stuck = [
+    issue(4, ["spec:stuck"], [marked({ status: "stuck", reason: "pick a name" }, ago(200)), marked(env, ago(100))]),
+    issue(5, ["spec:stuck"], [marked(env, ago(100))]),
+  ];
+  assert.deepEqual(ownerWaits({ stuck, prs: [] }).map((w) => w.why), ["environment failure: node: node - -version failed", "environment failure: node: node - -version failed"]);
 });
 
 // --- the command line

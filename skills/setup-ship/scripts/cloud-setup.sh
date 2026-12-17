@@ -11,7 +11,7 @@
 # even when a command fails: it prints the failing ones, and the builder's own Check decides.
 #
 # It needs nothing from the ship plugin, and reads the section as the plugin's parser does
-# (parseBuildEnvironment in skills/day-shift/scripts/day-shift.mjs): only lines after the
+# (parseBuildEnvironment in skills/build-spec/scripts/environment-check.mjs): only lines after the
 # first "## Build environment" heading (any case) and before the next "## " heading count. A
 # line is an optional "-" or "*" bullet, then the label (any case) with optional ** around it
 # or its colon, then its value. The Setup commands are the backticked spans of the last Setup

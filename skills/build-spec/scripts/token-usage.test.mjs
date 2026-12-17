@@ -1,4 +1,4 @@
-// node --test skills/night-shift/scripts/token-usage.test.mjs
+// node --test skills/build-spec/scripts/token-usage.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -107,7 +107,7 @@ test("mark validates and echoes the spec number on one line", () => {
 });
 
 const bash = (command, id = `tu-${command.length}-${Math.random()}`) => [{ type: "tool_use", id, name: "Bash", input: { command } }];
-const tu = "node /tmp/ship/skills/night-shift/scripts/token-usage.mjs";
+const tu = "node /tmp/ship/skills/build-spec/scripts/token-usage.mjs";
 
 function markedFixture() {
   const projects = mkdtempSync(join(tmpdir(), "token-usage-marks-"));
@@ -252,7 +252,7 @@ test("rows takes a Mac dispatch's session from its record, so a Mac chain prices
   ]);
 });
 
-test("rows reads an adjust that found no feedback as a report, as day-shift does", () => {
+test("rows reads an adjust that found no feedback as a report", () => {
   const dir = mkdtempSync(join(tmpdir(), "token-usage-rows-"));
   writeFileSync(join(dir, "680.json"), JSON.stringify([
     c(70, "24T20:00:00", ns({ status: "dispatched", shift: "day", host: "mac", record: { id: "20261208T230102Z-0-680", log: "~/x.log" } })),

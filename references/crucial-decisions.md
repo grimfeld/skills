@@ -28,7 +28,7 @@ Each area listed is crucial like the five, for example `pricing, the public API,
 
 Anything else, including what a user sees or does when nothing is taken away, is decided by the builder and listed as a numbered decision, so the owner can pick another alternative at review.
 
-When in doubt whether a choice falls in a category, treat it as crucial: a night stuck costs less than a wrong call in one of them.
+When in doubt whether a choice falls in a category, treat it as crucial: a stuck build costs less than a wrong call in one of them.
 
 ## Asking before the build
 

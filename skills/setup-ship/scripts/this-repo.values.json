@@ -6,7 +6,6 @@
   ],
   "LOCAL_CHECKS": [
     "node --test skills/*/scripts/*.test.mjs",
-    "node --test skills/day-shift/scripts/day-shift.test.mjs",
     "find skills -path '*/scripts/test_*.py' -execdir python3 -m unittest {} +",
     "printf '%s\\0' skills/*/scripts/*.mjs | xargs -0 -n1 node --check",
     "python3 -m py_compile skills/*/scripts/*.py",
@@ -23,8 +22,6 @@
   "TRY_PREVIEWS": "none",
   "TRY_RUN": "`git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>`",
   "TRY_SERVE": "none",
-  "BUILDS": "`cloud`",
-  "MAC_BUILDS_AT_ONCE": "1",
   "BUILD_IMAGE": "none",
   "BUILD_SETUP": [
     "command -v node >/dev/null || (apt-get update && apt-get install -y nodejs npm)",
@@ -37,6 +34,5 @@
     "python3 --version",
     "actionlint --version",
     "claude --version"
-  ],
-  "BUILD_MAC_ONLY": []
+  ]
 }

@@ -11,19 +11,16 @@
 //   copies [--plan-only] [--remote <url>] < pass.json
 //     After the pass's dispatch, by copyPlan below. pass.json is queue's: copies reads each
 //     repo's `repo` and `shipping` and gathers its open PRs itself (gatherPrs). A PR gets a copy
-//     when it is open, not a draft, from the repo itself, its branch shell-safe (mac-runner.mjs's
-//     SAFE_BRANCH), its spec flagged Manual testing: needed (read from the spec, written by the
+//     when it is open, not a draft, from the repo itself, its branch shell-safe (SAFE_BRANCH), its spec flagged Manual testing: needed (read from the spec, written by the
 //     owner, a member or a collaborator, never from the PR body) and its Try it section shows no
 //     preview. A repo whose PR list can't be read keeps its copies and prepares none; a spec that
-//     can't be read keeps its PR's copy. Reads the config, the Mac runner's records and the
-//     copies. Prints {prepare, refresh, remove, keep, waiting}, then removes what `remove` names
+//     can't be read keeps its PR's copy. Reads the config and the copies. Prints {prepare, refresh, remove, keep, waiting}, then removes what `remove` names
 //     and starts a detached, low-priority preparer (prepare-copy) for each prepare and refresh.
 //     --plan-only prints the plan and changes nothing; --remote is the preparers' clone source.
 //
 //   prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]
 //     The preparer `copies` starts. It records its own pid, then fetches the PR's branch and the
-//     default branch into the copies' own clone (~/.ship/copies/clones/<owner>-<repo>, apart from
-//     the Mac runner's; cloned from --remote or GitHub, with no checkout and no hooks, when missing)
+//     default branch into the copies' own clone (~/.ship/copies/clones/<owner>-<repo>; cloned from --remote or GitHub, with no checkout and no hooks, when missing)
 //     under refs/ship/, those refs alone and no FETCH_HEAD, retrying once on a lock. Before that
 //     fetch, the only git call but the clone with credentials, it checks the clone holds nothing a
 //     copy's build could have planted (cloneTampered: config keys ship didn't write, hooks), and
@@ -34,7 +31,7 @@
 //     Run a branch command's build steps in it. Every other git call runs with copyEnv's variables,
 //     from the clone (or ~/.ship), never inside the copy, with hooks and fsmonitor off
 //     (COPY_GIT_CONFIG). Setup and the build steps are the PR's own code, run unsandboxed as the
-//     owner (as a Mac build is), with copyEnv's variables: no GitHub token, SSH agent or Claude
+//     owner, with copyEnv's variables: no GitHub token, SSH agent or Claude
 //     login in their environment. Records the copy `ready`, or `failed` with why; its output goes
 //     to ~/.ship/shift/copies/<owner>-<repo>-<n>.log.
 //
@@ -51,11 +48,39 @@ import { setPriority } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
-import { parseBuildEnvironment, section } from "../../day-shift/scripts/day-shift.mjs";
-import { builderEnv, makeGit, pidAlive, readRecords, SAFE_BRANCH, shipDirs } from "../../day-shift/scripts/mac-runner.mjs";
-import { scrub } from "../../build-spec/scripts/environment-check.mjs";
+import { parseBuildEnvironment, scrub, section } from "../../build-spec/scripts/environment-check.mjs";
 import { manualTesting } from "../../build-spec/scripts/spec-flags.mjs";
-import { checkRepo, COPY_GIT_CONFIG, isManaged, isObject, isRepo, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused, shippingArgs } from "./config.mjs";
+import { checkRepo, COPY_GIT_CONFIG, isManaged, isObject, isRepo, pidAlive, PRIVATE_DIR, PRIVATE_FILE, privateDirs, readConfig, sameRepo, shiftDirs, shiftPaused, shippingArgs } from "./config.mjs";
+
+// A branch name a shell may see: untrusted-input.md rule 4.
+export const SAFE_BRANCH = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
+// The variables a preparer may see, never the rest of the owner's environment. Exact names, then
+// prefixes; copyEnv drops the credentials among them.
+const BUILDER_ENV = Object.freeze([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ",
+  "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+  "SHIP_BUILDER_MARKERS",
+]);
+const BUILDER_ENV_PREFIXES = Object.freeze(["LC_", "ANTHROPIC_"]);
+export function builderEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([k, v]) =>
+    v !== undefined && (BUILDER_ENV.includes(k) || BUILDER_ENV_PREFIXES.some((p) => k.startsWith(p)))));
+}
+
+// git, run with `pre` before its arguments (config such as -c core.hooksPath=…), only `env`'s
+// variables, and from `cwd` unless the call names its own folder. A failure throws its last
+// stderr line, passed through `clean` (the shift scrubs tokens from it).
+export function makeGit({ env, bin = "git", pre = [], cwd: home, clean = (s) => s }) {
+  return (args, cwd = home) => {
+    const r = spawnSync(bin, [...pre, ...args], { cwd, encoding: "utf8", env });
+    if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${clean((r.stderr || r.error?.message || "").trim().split("\n").at(-1) ?? "")}`);
+    return r.stdout;
+  };
+}
+
+// How many preparers may run at once per repo.
+export const PREPARERS_AT_ONCE = 1;
 
 const PR_NUMBER = /^[1-9]\d{0,8}$/;
 const lastLine = (text) => String(text ?? "").trim().split("\n").at(-1) ?? "";
@@ -163,13 +188,11 @@ export function gatherShipping(repo, { gh = runGh } = {}) {
 
 // --- the plan
 
-// A side clone of a repo and its worktrees, under ~/.ship/<area>: the prepared copies' ("copies"),
-// apart from the Mac runner's clone and build worktrees (shipDirs), so nothing a PR's code writes
-// there reaches a Mac build's git.
+// A side clone of a repo and its worktrees, under ~/.ship/<area>: the prepared copies' ("copies").
 export const SIDE_AREAS = Object.freeze(["copies"]);
 export function sideDirs(repo, area, env = process.env) {
   if (!SIDE_AREAS.includes(area)) throw new Error(`not a side clone's area: ${area}`);
-  const { home } = shipDirs(repo, env);
+  const { home } = shiftDirs(env);
   const slug = checkRepo(repo).replace("/", "-");
   return { home, root: join(home, area), clone: join(home, area, "clones", slug), worktrees: join(home, area, "worktrees", slug) };
 }
@@ -178,19 +201,14 @@ export const copyDirs = (repo, env = process.env) => sideDirs(repo, "copies", en
 // Where a PR's copy lives: a worktree of the copies' clone.
 export const copyPath = (repo, pr, env = process.env) => join(copyDirs(repo, env).worktrees, `try-pr-${Number(pr)}`);
 
-// The Mac runner's records that hold a Mac slot: held (this pass's dispatch, about to launch),
-// queued and running.
-const SLOT_STATES = new Set(["held", "queued", "running"]);
-
 // One pass's copy plan, after its dispatch. input: {repos: [{repo, shipping, prs}]}, prs as
 // gatherPrs returns them (null: the list couldn't be read); managed: the config's repos; copies:
 // the copy records ({repo, pr, branch, headSha, path, state: preparing|ready|failed, pid});
-// records: the Mac runner's records by repo; alive(pid): whether a preparer still runs. Builds
-// come first: a prepare or refresh takes a Mac slot (its repo's Mac builds at once) only when no
-// build record and no live preparer holds it; the rest wait.
+// alive(pid): whether a preparer still runs. A prepare or refresh starts only while fewer than
+// PREPARERS_AT_ONCE preparers of its repo run; the rest wait.
 // → {prepare, refresh: [{repo, pr, branch, headSha, path}], remove: [{repo, pr, path, why}],
-//    keep: [<copy>], waiting: [{repo, pr, why: "mac-full"}]}
-export function copyPlan(input, { managed = [], copies = [], records = {}, alive = pidAlive, env = process.env } = {}) {
+//    keep: [<copy>], waiting: [{repo, pr, why: "busy"}]}
+export function copyPlan(input, { managed = [], copies = [], alive = pidAlive, env = process.env } = {}) {
   const out = { prepare: [], refresh: [], remove: [], keep: [], waiting: [] };
   const repos = (input?.repos ?? []).filter((r) => isRepo(r?.repo));
   const live = (c) => c.state === "preparing" && alive(c.pid);
@@ -208,9 +226,7 @@ export function copyPlan(input, { managed = [], copies = [], records = {}, alive
       out.keep.push(...mine);
       continue;
     }
-    const environment = parseBuildEnvironment(r.shipping ?? "");
-    const own = Object.entries(records ?? {}).find(([k]) => sameRepo(k, r.repo))?.[1] ?? [];
-    let free = environment.macBuildsAtOnce - own.filter((x) => SLOT_STATES.has(x?.state)).length - mine.filter(live).length;
+    let free = PREPARERS_AT_ONCE - mine.filter(live).length;
     const prs = new Map(r.prs.map((pr) => [Number(pr.number), pr]));
     const due = { refresh: [], prepare: [] };
     // A paused repo starts no preparer: no new copy and no refresh, so no PR code runs for it.
@@ -229,7 +245,7 @@ export function copyPlan(input, { managed = [], copies = [], records = {}, alive
     for (const kind of ["refresh", "prepare"]) {
       for (const pr of due[kind]) {
         const n = Number(pr.number);
-        if (free <= 0) { out.waiting.push({ repo: r.repo, pr: n, why: "mac-full" }); continue; }
+        if (free <= 0) { out.waiting.push({ repo: r.repo, pr: n, why: "busy" }); continue; }
         free--;
         out[kind].push({ repo: r.repo, pr: n, branch: pr.head, headSha: pr.sha, path: copyPath(r.repo, n, env) });
       }
@@ -331,7 +347,7 @@ export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, 
   }
   const path = copyPath(repo, pr, env);
   const log = `${copyStem(repo, pr, env)}.log`;
-  if (!copy || copy.path !== path) return no("not-prepared", "not prepared yet: a pass prepares it in a free Mac slot, after the builds. Try again in a few minutes.");
+  if (!copy || copy.path !== path) return no("not-prepared", "not prepared yet: a pass prepares it soon. Try again in a few minutes.");
   if (copy.state === "preparing") {
     if (alive(copy.pid)) return no("preparing", `it is being prepared (output in ${log}).`);
     return no("not-prepared", "its preparer stopped before finishing: the next pass prepares it again.");
@@ -553,8 +569,7 @@ function startPreparer(item, env, remote) {
 export function applyCopies(input, { env = process.env, planOnly = false, gh = runGh, remote } = {}) {
   const config = readConfig(env);
   const repos = (input?.repos ?? []).filter((r) => isRepo(r?.repo)).map((r) => ({ repo: r.repo, shipping: r.shipping ?? null, prs: gatherPrs(r.repo, { gh }) }));
-  const records = Object.fromEntries(repos.map((r) => [r.repo, readRecords(r.repo, env)]));
-  const plan = copyPlan({ repos }, { managed: config.repos, copies: readCopies(env), records, env });
+  const plan = copyPlan({ repos }, { managed: config.repos, copies: readCopies(env), env });
   if (planOnly) return plan;
   for (const c of plan.remove) removeCopy(c, env);
   for (const c of [...plan.refresh, ...plan.prepare]) startPreparer(c, env, remote);

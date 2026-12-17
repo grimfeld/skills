@@ -107,10 +107,10 @@ const repos = [{ repo: "acme/app", stuck: [
 ] }];
 const builds = [
   { repo: "acme/app", number: 4, host: "cloud", session: "s1", pr: 9, state: "stuck" },
-  { repo: "acme/app", number: 5, host: "mac", record: { id: "r", log: "l" }, pr: 10, state: "stuck" },
+  { repo: "acme/app", number: 5, host: "cloud", session: "s5", pr: 10, state: "stuck" },
   { repo: "acme/app", number: 6, host: "cloud", session: "s6", pr: 11, state: "running" },
   { repo: "acme/app", number: 7, host: "cloud", session: "s7", pr: null, state: "stuck" },
-  { repo: "acme/app", number: 8, host: "mac", record: { id: "r8", log: "l8" }, pr: 12, state: "stuck" },
+  { repo: "acme/app", number: 8, host: "cloud", session: "s8", pr: 12, state: "stuck" },
 ];
 const doc = { option: "a", answeredAt: AT, by: "u_1" };
 const plan = (answers, over = {}) => answerPlan(answers, { repos, builds, questionOf: () => Q, free: 1, ...over });
@@ -139,11 +139,6 @@ test("answerPlan: a decision-stuck spec whose build is running, or whose stuck b
   assert.deepEqual(out.apply, []);
   assert.deepEqual(out.left.map((l) => l.id), ["acme~app~6", "acme~app~7"]);
   assert.ok(out.left.every((l) => /no stuck build with a PR/.test(l.why)));
-});
-
-test("answerPlan: a Mac build is applied with its record, not a session", () => {
-  const [a] = plan([{ id: "acme~app~8", doc }]).apply;
-  assert.deepEqual([a.host, a.record, a.session, a.pr], ["mac", { id: "r8", log: "l8" }, undefined, 12]);
 });
 
 test("answerPlan: an answer given before the current stuck status answered an earlier question → left", () => {

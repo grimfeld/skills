@@ -104,10 +104,6 @@ header.top .status { color: var(--muted); font-size: 13px; flex: 1 1 auto; min-w
 .projects > h2 + .project { border-top: 0; }
 .project .name { font-family: var(--font-mono); font-size: 14px; font-weight: 500; overflow-wrap: anywhere; min-width: 0; }
 .project .name a { text-decoration: none; }
-.project .name a.morning {
-  display: inline-flex; align-items: center; min-height: 44px; vertical-align: middle;
-  margin-left: 12px; font-family: var(--font-body); font-size: 13px; font-weight: 400; color: var(--accent); white-space: nowrap;
-}
 .project .name a:hover { text-decoration: underline; }
 .project .updated { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .empty { padding: 20px 16px; color: var(--muted); margin: 0; }
@@ -528,7 +524,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---- One-shot reads: one shared pool of six, so a page of projects never floods the connector.
-  // Low-priority jobs (comment reads, for the morning-page link and the status comments) start only when no other job is
+  // Low-priority jobs (comment reads, for the status comments) start only when no other job is
   // waiting, and hold at most lowMax of the slots, so they never hold up the lists and check reads
   // the rows and stages depend on.
 
@@ -1246,16 +1242,15 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     }
   }
 
-  // Comments on the specs board.mjs's commentSpecs picks: the morning specs (updated in the last 7
-  // days, at most 3) for the morning-page link, every open stuck spec for Decide's reason, and every
-  // Review PR's spec for its decision count. One-shot through the pool's low-priority lane (behind
+  // Comments on the specs board.mjs's commentSpecs picks: every open stuck spec for Decide's reason,
+  // and every Review PR's spec for its decision count. One-shot through the pool's low-priority lane (behind
   // every list and check read, at most 2 at a time), after an issue or open-PR list arrives, never
   // per render. board.mjs's needsCommentRead decides which specs are read again.
   function readComments(load) {
     const { issuesOpen, issuesClosed, prsOpen } = load.parts;
     if (!state.tools.github.has("issue_read") || !issuesOpen || !issuesClosed) return;
     const { owner, repo } = splitRepo(load.full);
-    const specs = commentSpecs(load.full, [...issuesOpen, ...issuesClosed], prsOpen ?? [], Date.now());
+    const specs = commentSpecs(load.full, [...issuesOpen, ...issuesClosed], prsOpen ?? []);
     const keep = new Set(specs.map((i) => String(i.number)));
     for (const n of Object.keys(load.commentReads)) if (!keep.has(n)) { delete load.commentReads[n]; delete load.comments[n]; }
     for (const i of specs) {
@@ -1514,12 +1509,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   // pipe: the project's pipeline (pipelineOf), for Land.
   function projectRow(full, pipe) {
     const load = loads.get(full);
-    // The newest morning page on the project's recent specs (no link without one).
-    const morning = morningPage(Object.values(load?.comments ?? {}).flat());
-    const morningLink = morning ? outLink(morning.url, "Morning page", `morning:${full}`, CLAUDE_ONLY) : null;
-    morningLink?.classList.add("morning");
-    if (morningLink) morningLink.title = `Posted ${new Date(morning.at).toLocaleString()}`;
-    const name = el("div", { class: "name" }, el("a", { href: `https://github.com/${full}`, target: "_blank", rel: "noopener", text: full, "data-key": `project:${full}` }), morningLink);
+    const name = el("div", { class: "name" }, el("a", { href: `https://github.com/${full}`, target: "_blank", rel: "noopener", text: full, "data-key": `project:${full}` }));
     const errors = errorsOf(load);
     const phase = phaseOf(load);
     if (phase === "failed") {

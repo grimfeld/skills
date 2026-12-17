@@ -5,12 +5,12 @@
 //
 //   recover < pass.json
 //     The pass's recoveries (recoveryPlan below), from what Supervise gathered (classify's
-//     pass.json), shift.log, the Mac runner's records and the config (the free build slots). It
+//     pass.json), shift.log and the config (the free build slots). It
 //     reads the state of each dependency a stuck build waits on itself (`gh api`, projected).
 //     Prints {now, free, limitReset, recover: [...], waiting: [...], owner: [...], report: [...]}.
 //
 //   recovered < done.json
-//     done.json: a `recover` entry plus {did, session?, record?}. Appends the recovery to shift.log
+//     done.json: a `recover` entry plus {did, session?}. Appends the recovery to shift.log
 //     and prints the marked comment to post on the spec.
 //
 //   recovery-status < done.json
@@ -30,11 +30,11 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
+import { trustedStatuses } from "./statuses.mjs";
 import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
 import { appendLog, readLog } from "./log.mjs";
 import { stuckCause } from "./notify.mjs";
-import { RECOVERY_VERBS, classifyBuilds, gatherPassMac, oneLine } from "./supervise.mjs";
+import { RECOVERY_VERBS, classifyBuilds, oneLine } from "./supervise.mjs";
 
 export const MAX_RECOVERIES = 2;
 // Usage-limit recoveries don't count toward MAX_RECOVERIES, but a build stopped at the limit this
@@ -82,7 +82,7 @@ const ownersCause = (c) => c.cause === "decision" || c.cause === "owner";
 
 // <!-- ship:shift {"recovery":…} -->, from checked fields only: recovery (RECOVERY_ACTIONS), cause
 // (RECOVERY_CAUSES), attempt (the count this recovery made, 1..MAX_RECOVERIES; 0 when it doesn't
-// count), pr, host, session / record (where it went), saw (one line).
+// count), pr, host, session (where it went), saw (one line).
 export function recoveryMarker(fields) {
   const f = isObject(fields) ? fields : {};
   if (!RECOVERY_ACTIONS.includes(f.recovery)) throw new Error(`recovery must be one of ${RECOVERY_ACTIONS.join(", ")}: ${JSON.stringify(f.recovery)}`);
@@ -93,7 +93,6 @@ export function recoveryMarker(fields) {
   if (Number.isInteger(f.pr) && f.pr > 0) out.pr = f.pr;
   if (f.host === "cloud" || f.host === "mac") out.host = f.host;
   if (typeof f.session === "string" && SESSION.test(f.session)) out.session = f.session;
-  if (typeof f.record === "string" && SESSION.test(f.record)) out.record = f.record;
   if (Number.isInteger(f.on) && f.on > 0) out.on = f.on;
   if (f.saw !== undefined) out.saw = oneLine(f.saw);
   return `<!-- ship:shift ${JSON.stringify(out).replace(/--/g, "-\\u002d")} -->`;
@@ -171,9 +170,9 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
     if (outOfQuota) return out("wait", "limit", { why: `the account is out of quota until ${limitReset}` });
     const limitCount = state.attempts.filter((a) => a.cause === "limit").length;
     if (limitCount >= MAX_LIMIT_RECOVERIES) return out("report", "limit", { why: `${limitCount} usage-limit recoveries already: left for the owner` });
-    // A cloud stop read from shift.log is a guess: its session may still run and push, so never a
+    // A stop read from shift.log is a guess: its session may still run and push, so never a
     // second session on its branch, only Try again into it.
-    const guessed = b.host === "cloud" && b.limitFrom !== "session";
+    const guessed = b.limitFrom !== "session";
     const redo = guessed ? null : canResume ? "resume" : b.kind === "bug" && b.pr ? null : "rebuild";
     if (b.host === "cloud" && SESSION.test(b.session ?? "")) return out("try-again", "limit", { fallback: redo ?? "report", why: "stopped at the usage limit, which has reset" });
     if (guessed) return out("report", "limit", { why: "no session to send Try again to, and it may still push: left for the owner" });
@@ -231,12 +230,12 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
 
 // Every repo's recoveries, from Supervise's pass.json: classifies (supervise.mjs), then chooses per
 // build. A resume of a stuck build takes one of `free` slots, in issue order. ctx: now, lines
-// (shift.log), mac, sessions (as classifyBuilds), deps ({"<owner/repo>": {<n>: {state, …}}}),
+// (shift.log), sessions (as classifyBuilds), deps ({"<owner/repo>": {<n>: {state, …}}}),
 // readDep (repo, n) → a dependency's state, called once per dependency a build waits on that deps
 // doesn't hold, free, limitReset. → {recover: [entries to carry out], waiting, owner, report}, each entry the
-// build's {repo, number, kind, host, session|record, pr, state} with chooseRecovery's fields.
-export function recoveryPlan(input, { now = new Date(), lines = [], mac = {}, sessions = {}, deps = {}, readDep = null, free = 0, limitReset = null } = {}) {
-  const builds = classifyBuilds(input, { now, lines, mac, sessions });
+// build's {repo, number, kind, host, session, pr, state} with chooseRecovery's fields.
+export function recoveryPlan(input, { now = new Date(), lines = [], sessions = {}, deps = {}, readDep = null, free = 0, limitReset = null } = {}) {
+  const builds = classifyBuilds(input, { now, lines, sessions });
   const issues = new Map();
   for (const r of input?.repos ?? []) {
     if (!isRepo(r?.repo)) continue;
@@ -258,7 +257,7 @@ export function recoveryPlan(input, { now = new Date(), lines = [], mac = {}, se
     }
     if (!c) continue;
     const { attempts, ...choice } = c;
-    const entry = { repo: b.repo, number: b.number, kind: b.kind, host: b.host, ...(b.host === "mac" ? { record: b.record } : { session: b.session }), pr: b.pr, state: b.state, ...choice };
+    const entry = { repo: b.repo, number: b.number, kind: b.kind, host: b.host, session: b.session, pr: b.pr, state: b.state, ...choice };
     if (c.action === "gave-up") entry.attempts = attempts;
     if (c.action === "wait") plan.waiting.push(entry);
     else if (c.action === "owner") plan.owner.push(entry);
@@ -277,22 +276,22 @@ const DID = { resume: "resumed it on its PR", rebuild: "put it back to spec:read
 
 // The comment on the spec: its marker (the action it did, the fallback when the first didn't
 // reach the session) and what it saw and did. entry: a `recover` entry; did: what was done.
-export function recoveryComment(entry, { did = entry?.action, session, record } = {}) {
+export function recoveryComment(entry, { did = entry?.action, session } = {}) {
   if (!RECOVERY_ACTIONS.includes(did)) throw new Error(`did must be one of ${RECOVERY_ACTIONS.join(", ")}: ${JSON.stringify(did)}`);
   const counts = countsToward({ cause: entry.cause, recovery: did });
   const attempt = counts ? entry.attempt : 0;
   const saw = `${entry.state}${entry.why ? `: ${entry.why}` : ""}`;
-  const marker = recoveryMarker({ recovery: did, cause: entry.cause, attempt, pr: entry.pr, host: entry.host, session: session ?? entry.session, record: record ?? entry.record, on: entry.on, saw });
+  const marker = recoveryMarker({ recovery: did, cause: entry.cause, attempt, pr: entry.pr, host: entry.host, session: session ?? entry.session, on: entry.on, saw });
   const count = did === "gave-up" ? `It made ${entry.attempts?.filter(countsToward).length ?? MAX_RECOVERIES} recoveries; the Stuck section lists them.`
     : counts ? `Recovery ${attempt} of ${MAX_RECOVERIES} for this build.`
     : did === "report" ? "Its message didn't reach the session: it doesn't count, and the next pass reports it rather than sending it again."
     : "A usage-limit stop: it doesn't count toward the build's recoveries.";
-  return `${marker}\nshift: recovered #${entry.number} (${entry.cause}).\n- Saw: ${oneLine(saw)}\n- Did: ${DID[did]}${session ? `, session ${session}` : record ? `, Mac record ${record}` : ""}.\n- ${count}\n`;
+  return `${marker}\nshift: recovered #${entry.number} (${entry.cause}).\n- Saw: ${oneLine(saw)}\n- Did: ${DID[did]}${session ? `, session ${session}` : ""}.\n- ${count}\n`;
 }
 
 // The night-shift status a recovery posts before it acts, so the old dispatch stops counting as
 // in flight: a rebuild of a build that never reported (crashed, or stopped at the limit) ends it
-// `not-started`, as night-shift does for a dead session, and the queue builds it afresh; giving up
+// `not-started`, and the build routine builds it afresh; giving up
 // on one ends it `stuck`, with its cause. Anything else: "" (a status already ended it, or the
 // action keeps the dispatch). Serialized: the reason can't close the comment.
 export function recoveryStatus(entry, { did = entry?.action } = {}) {
@@ -300,8 +299,8 @@ export function recoveryStatus(entry, { did = entry?.action } = {}) {
   if (reported || !["rebuild", "gave-up"].includes(did)) return "";
   const why = oneLine(`${entry.state}: ${entry.why || "no report"}`);
   const json = did === "rebuild"
-    ? { status: "not-started", shift: "shift", host: entry.host === "mac" ? "mac" : "cloud", reason: why }
-    : { status: "stuck", shift: "shift", host: entry.host === "mac" ? "mac" : "cloud", pr: Number.isInteger(entry.pr) ? entry.pr : null, reason: `${why}; the shift gave up after ${MAX_RECOVERIES} recoveries` };
+    ? { status: "not-started", shift: "shift", host: "cloud", reason: why }
+    : { status: "stuck", shift: "shift", host: "cloud", pr: Number.isInteger(entry.pr) ? entry.pr : null, reason: `${why}; the shift gave up after ${MAX_RECOVERIES} recoveries` };
   const text = did === "rebuild" ? "shift: this build ended without a report; it goes back to `spec:ready` for a fresh build." : "shift: this build failed again after its recoveries and is now stuck.";
   return `<!-- night-shift ${JSON.stringify(json).replace(/--/g, "-\\u002d")} -->\n${text}\n`;
 }
@@ -372,14 +371,13 @@ export function main(argv, { slots = () => ({ free: 0, limitReset: null }), hold
       const lines = readLog(shiftDirs());
       const repos = (input?.repos ?? []).filter((r) => isRepo(r?.repo));
       const { free, limitReset } = slots({ repos }, lines, now);
-      const mac = gatherPassMac(input, lines, now);
-      const opts = { now, lines, mac, sessions: isObject(input?.sessions) ? input.sessions : {}, free, limitReset };
+      const opts = { now, lines, sessions: isObject(input?.sessions) ? input.sessions : {}, free, limitReset };
       return print(hold({ now: now.toISOString(), free, limitReset, ...recoveryPlan(input, { ...opts, readDep: readDependency }) }));
     }
     case "recovered": {
       const done = stdinJson();
       if (!isObject(done) || !isRepo(done.repo) || !Number.isInteger(done.number)) throw new Error("recovered takes a recover entry with its `did`");
-      const comment = recoveryComment(done, { did: done.did, session: done.newSession, record: done.newRecord });
+      const comment = recoveryComment(done, { did: done.did, session: done.newSession });
       appendLog(shiftDirs(), recoveryEvent(done, { did: done.did }), now);
       return process.stdout.write(comment);
     }
