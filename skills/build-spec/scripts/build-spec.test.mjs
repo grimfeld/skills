@@ -259,13 +259,15 @@ test("cli start: attended, a spec with no Slicing section is stuck and nothing i
   assert.deepEqual(gh.writes(), []);
 });
 
-test("cli start: an unattended environment failure posts the environment status and builds nothing", () => {
+test("cli start: an unattended environment failure posts the environment status, moves every spec to spec:stuck and builds nothing", () => {
   const cwd = clone("## Build environment\n\n- **Setup:** `true`\n- **Check:** `false`\n");
   const gh = fakeGh({
     [`GET ${R}/issues/7`]: { number: 7, labels: ["spec:ready"] },
     [`GET ${R}/issues/8`]: { number: 8, labels: ["spec:building"] },
     [`POST ${R}/issues/7/comments`]: { id: 1 },
     [`POST ${R}/issues/8/comments`]: { id: 2 },
+    [`DELETE ${R}/issues/7/labels/spec:ready`]: "1",
+    [`POST ${R}/issues/7/labels`]: "1",
     [`DELETE ${R}/issues/8/labels/spec:building`]: "1",
     [`POST ${R}/issues/8/labels`]: "1",
   });
@@ -274,8 +276,12 @@ test("cli start: an unattended environment failure posts the environment status 
   assert.equal(r.json.next, "environment-failure");
   assert.equal(r.json.failed.command, "false");
   const writes = gh.writes();
-  assert.deepEqual(writes.map((c) => c.key), [`POST ${R}/issues/7/comments`, `DELETE ${R}/issues/8/labels/spec:building`, `POST ${R}/issues/8/labels`, `POST ${R}/issues/8/comments`]);
-  assert.equal(statusJson(writes[0].file).status, "environment");
+  assert.deepEqual(writes.map((c) => c.key), [
+    `DELETE ${R}/issues/7/labels/spec:ready`, `POST ${R}/issues/7/labels`, `POST ${R}/issues/7/comments`,
+    `DELETE ${R}/issues/8/labels/spec:building`, `POST ${R}/issues/8/labels`, `POST ${R}/issues/8/comments`,
+  ]);
+  assert.ok(writes[1].args.includes("labels[]=spec:stuck") && writes[4].args.includes("labels[]=spec:stuck"));
+  assert.equal(statusJson(writes[2].file).status, "environment");
 });
 
 test("cli start: a spec whose dependency isn't ready waits", () => {

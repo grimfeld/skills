@@ -120,6 +120,12 @@ test("decision: the stuck specs waiting on one, keyed by repo, number and the st
   assert.deepEqual(decisionWaits(repos), [{ key: "acme/app#4", repo: "acme/app", number: 4, at: ago(30), why: "crucial (data): drop the column?" }]);
 });
 
+test("decision: a later environment status replaces the stuck decision: nothing to notify", () => {
+  const issue = stuckIssue(4, "crucial (data): drop the column?", ago(60));
+  issue.comments.push(marked({ status: "environment", reason: "node: node --version failed" }, ago(30)));
+  assert.deepEqual(decisionWaits([{ repo: "acme/app", stuck: [issue] }]), []);
+});
+
 test("decision: notified once per decision, not every pass; a new stuck on the same spec is a new one", () => {
   const repos = [{ repo: "acme/app", stuck: [stuckIssue(4, "crucial (data): drop the column?")] }];
   const first = notifyPlan({}, repos);

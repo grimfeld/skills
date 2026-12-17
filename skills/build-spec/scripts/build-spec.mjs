@@ -16,7 +16,7 @@
 //       - runs the environment check (environment-check.mjs run) on the default branch's shipping.md, writes
 //         /tmp/build-spec-<n>/environment.json and adds its Environment notes line(s). A failed check:
 //         unattended, it posts the `environment` status comment on each spec and, in a build, moves each spec
-//         that is spec:building to spec:stuck: next "environment-failure". Attended: next "ask-environment",
+//         to spec:stuck whatever its label (environment-check.mjs environmentLabels): next "environment-failure". Attended: next "ask-environment",
 //         with "failed" (tool, command, last), and nothing posted;
 //       - in a build, cleans up ship-media (folders of PRs closed over 30 days ago), adding a note when it
 //         removed any or failed.
@@ -86,7 +86,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { section, environmentComment } from "./environment-check.mjs";
+import { section, environmentComment, environmentLabels } from "./environment-check.mjs";
 import { manualTesting } from "./spec-flags.mjs";
 import { parseDecisions } from "./select-feedback.mjs";
 import { check as waitingCheck, promote as waitingPromote } from "./waiting.mjs";
@@ -475,8 +475,10 @@ function start(o) {
       const pr = o.pr ? specNumber(o.pr) : null;
       for (const spec of specs) {
         if (mode === "build") {
-          const labels = readIssue(repo, spec).labels;
-          if (labels.includes("spec:building")) relabel(repo, spec, labels, "spec:stuck");
+          // Whatever its label: the check runs before spec:ready → spec:building, and spec:ready would rebuild.
+          const { remove, add } = environmentLabels(readIssue(repo, spec).labels);
+          for (const l of remove) removeLabel(repo, spec, l);
+          for (const l of add) addLabel(repo, spec, l);
         }
         postComment(repo, spec, environmentComment(result, { mode, pr, adjust: mode === "adjust" ? pr : undefined }), work);
       }
