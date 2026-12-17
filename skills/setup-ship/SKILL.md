@@ -124,6 +124,7 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
     - `spec:draft`
     - `spec:ready`
     - `spec:waiting`: "Waits for a spec it depends on: its build starts on its own" (color `c5def5`)
+    - `spec:queued`: "Over the build cap: its build starts when another one ends" (color `c5def5`)
     - `spec:building`
     - `spec:in-review`
     - `spec:stuck`
@@ -272,3 +273,6 @@ Each entry also gives what rendering that version needs beyond the current rules
   - Rendering: version 9's base renders with the current rules (`scripts/render.mjs`), plus its `BUILDS`, `MAC_BUILDS_AT_ONCE` and `BUILD_MAC_ONLY` values read back from the installed file.
   - Ask for nothing. A project's edits to the dropped sections or lines are listed as dropped (step 4.0). No new labels or ruleset changes.
   - User to-do: delete the `build:mac` and `build:cloud` labels if the repository has them (`gh label delete build:mac --yes`, `gh label delete build:cloud --yes`); nothing reads them any more.
+- **11:** the `ship` label approves a PR as it was when it was added: `/ship:land` refuses a PR with commits pushed after it (other than its own merges and fixes), removing `ship` with a comment. `shipping.md`'s rule text and Landing section say so; its Shift section gains the line `- **Build cap:** 3`, written as is (no placeholder), with a paragraph on it, and its Spec labels section names `spec:waiting` and `spec:queued`. A build over the cap relabels its spec `spec:queued`, and a build that ends starts the next. `ship.yml` changes only its version line.
+  - Rendering: version 10's base renders with the current rules (`scripts/render.mjs`); it has no Build cap line.
+  - New label `spec:queued`. Ask for nothing: the owner edits the Build cap line by hand (a whole number, or `none`), and an upgrade keeps that edit like any other. No ruleset changes, upgrade steps or user to-dos.

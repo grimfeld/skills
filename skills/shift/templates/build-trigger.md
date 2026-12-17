@@ -41,7 +41,17 @@ ship: building now in the cloud.
 
 Post it with `gh` as this session's own login: while the build runs, its heartbeat script refreshes a `heartbeat` time in this comment's JSON (an edit, found by that login), so the shift can tell a crashed session from a busy one. Never edit the comment yourself.
 
-## 4. Build
+## 4. Is there room?
+
+The repository builds at most a few specs at once (`shipping.md`'s Build cap). A resume (step 5 says when it is one) skips this step. Otherwise, after posting step 3's comment, which is this session's place in line:
+
+```
+node <root>/skills/build-spec/scripts/queue.mjs admit --repo $R $N
+```
+
+It prints `admitted`. `true`: build. `false`: it has posted the spec's `not-started` status and relabelled it `spec:ready` → `spec:queued`; a build that ends starts it again. Build nothing: say so in one line, count this session's cost (step 6) and stop. With an `error` in its output, the spec may have lost `spec:ready`: say so in one line and stop. If the command itself fails, build: a cap that can't be read doesn't stop a build.
+
+## 5. Build
 
 Ship skills can't be called with the Skill tool: read the skill's `SKILL.md` under `<root>/skills/` and follow it, with `<root>` as the plugin root, as `<root>/references/running-skills.md` says.
 
@@ -55,7 +65,7 @@ Ship skills can't be called with the Skill tool: read the skill's `SKILL.md` und
 
 Follow the skill to its end. Then, under the PR's **Environment notes** section, say where ship came from: "installed copy at <commit>" or "ran from a clone of main at <main> (installed: <commit or none>)".
 
-## 5. Count what it cost
+## 6. Count what it cost
 
 Only this session can count its tokens: its transcript leaves with it. `build-spec` and `fix-me` count them at their End step with `build-spec.mjs cost`, which adds them to the issue's latest `night-shift` status comment by this session's own GitHub login (never another author's) and writes the session's cost into the PR's **Build cost** section. If the skill stopped before its End step, run it yourself: `node <root>/skills/build-spec/scripts/build-spec.mjs cost --specs "<n>" --mode <build|resume|fix>`. Never add up or estimate tokens yourself.
 

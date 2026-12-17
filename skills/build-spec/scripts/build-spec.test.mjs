@@ -690,3 +690,30 @@ test("cli open-pr: no earlier sessions, no Build cost; comments it can't read, a
   assert.equal(runCli(unread, tmpdir(), ["open-pr", "5", "--branch", "spec/5-spec", "--base", "main", "--summary", summary, "--repo", "acme/app"]).status, 0);
   assert.match(opened(unread), /- build: cost not reported \(earlier sessions' cost unread: gh api repos\/acme\/app\/issues\/5\/comments\?per_page=100: HTTP 404/);
 });
+
+test("cli finish stuck: the freed slot starts the next queued spec (queue.mjs promote)", () => {
+  const cwd = clone();
+  const dir = mkdtempSync(join(tmpdir(), "build-spec-in-"));
+  writeFileSync(join(dir, "stuck.md"), "Question: which store?\n");
+  writeFileSync(join(dir, "shipping.md"), SHIPPING);
+  const gh = fakeGh({
+    [`GET ${R}/issues/5`]: { number: 5, body: SPEC_BODY, labels: ["spec:building"] },
+    [`GET ${R}/pulls/20`]: { number: 20, draft: true, body: PR_BODY(SHA), url: "u", head: "spec/5-t", sha: SHA, base: "main" },
+    [`GET ${R}/issues/5/sub_issues`]: [],
+    [`GET ${R}/compare/main...${SHA}`]: "0",
+    [`PATCH ${R}/pulls/20`]: { id: 20 },
+    [`DELETE ${R}/issues/5/labels/spec:building`]: "1",
+    [`POST ${R}/issues/5/labels`]: "1",
+    [`GET ${R}/issues?state=open&labels=spec:queued&per_page=100`]: [{ number: 9, labels: ["spec:queued"] }],
+    [`GET ${R}/issues?state=open&labels=spec:building&per_page=100`]: [],
+    [`GET ${R}/issues?state=open&labels=spec:ready&per_page=100`]: [],
+    [`DELETE ${R}/issues/9/labels/spec:queued`]: "0",
+    [`POST ${R}/issues/9/labels`]: "1",
+    [`POST ${R}/issues/5/comments`]: { id: 45 },
+  });
+  const r = runCli(gh, cwd, ["finish", "5", "--status", "stuck", "--pr", "20", "--reason", "which store", "--stuck", join(dir, "stuck.md"), "--shipping", join(dir, "shipping.md"), "--repo", "acme/app"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.json.queue, { promoted: 9, errors: [] });
+  const keys = gh.writes().map((c) => c.key);
+  assert.ok(keys.indexOf(`DELETE ${R}/issues/9/labels/spec:queued`) > keys.indexOf(`DELETE ${R}/issues/5/labels/spec:building`), "promoted after its own slot is freed");
+});

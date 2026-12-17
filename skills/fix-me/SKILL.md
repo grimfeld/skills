@@ -147,6 +147,8 @@ night-shift: <ready for review|stuck|turned into a spec draft>: <PR or issue lin
 
 A bug that became `spec:draft` posts `"status":"stuck"` with reason "too big: spec:draft", so the dashboard lists it with what it needs.
 
+A bug that ended ready, stuck or as a spec draft has left `spec:building`, freeing its place under the build cap: start the next queued spec with `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/queue.mjs promote --repo <owner>/<repo>`, and name its `promoted` spec, or its error, in your last message. A failure there changes nothing about this bug: the next shift pass catches it.
+
 ## End
 
 Clean up any worktree you made. Then record what the session cost, attended or not: `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/build-spec.mjs cost --specs "<n>" --mode fix` (add `--pr <pr>` when the PR's branch isn't `fix/<n>-…`). Never add up or estimate tokens yourself. It adds the tokens to the issue's latest status comment by this session's own GitHub login and writes the session into the PR's **Build cost** section (each session's line and the running total), or "cost not reported (<why>)" when it can't count them. End with the issue link, its label, the PR link (if any), and the decision count; when handed back without the Agent tool, the PR number and the line "review pending: run fix-me steps 3.4–4 from a session with the Agent tool".

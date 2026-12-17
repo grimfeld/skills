@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "./statuses.mjs";
-import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, renderStatus, nextPass, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS, HEARTBEAT_DEAD_MS, readerLogin } from "./supervise.mjs";
+import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, queuedLines, renderStatus, nextPass, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS, HEARTBEAT_DEAD_MS, readerLogin } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 const NOW = new Date("2026-12-08T12:00:00Z");
@@ -372,4 +372,13 @@ test("supervise: the reader's login is pass.json's, else the shift's own gh api 
   assert.equal(readFileSync(count, "utf8").trim().split("\n").length, 1);
   writeFileSync(bin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   assert.equal(readerLogin({}, { ...process.env, SHIP_GH: bin })(), null);
+});
+
+test("status: the specs the Build cap holds back, priority:high first, then the oldest", () => {
+  assert.deepEqual(queuedLines([]), []);
+  assert.deepEqual(queuedLines([{ number: 9, labels: [] }, { number: 4, labels: [{ name: "spec:queued" }] }, { number: 12, labels: ["priority:high"] }]),
+    ["  Queued (3), over the build cap: #12, #4, #9"]);
+  const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [], queued: [{ number: 4, labels: [] }] }], now: NOW });
+  assert.match(text, /^acme\/app\n  Queued \(1\), over the build cap: #4$/m);
+  assert.doesNotMatch(text, /nothing building/);
 });

@@ -288,8 +288,18 @@ function passLine({ lastPass, now, interval }) {
   return [`${last}; next pass about ${clock(next.at, now)}.`];
 }
 
+// The specs a repo's Build cap holds back (its open spec:queued issues, as the pass gathers them), in the order
+// queue.mjs promotes them: priority:high first, then the oldest. → "  Queued (n): #a, #b" or none.
+export function queuedLines(queued) {
+  const list = (queued ?? []).filter((i) => Number.isInteger(i?.number));
+  if (!list.length) return [];
+  const high = (i) => Number(!labelNames(i).includes("priority:high"));
+  const order = [...list].sort((a, b) => high(a) - high(b) || a.number - b.number);
+  return [`  Queued (${list.length}), over the build cap: ${order.map((i) => `#${i.number}`).join(", ")}`];
+}
+
 // The text of /ship:shift status. repos: one per managed repo, in the config's order:
-// {repo, reachable?, read?, builds (classifyBuilds'), waits (ownerWaits')}. With no repos: the
+// {repo, reachable?, read?, builds (classifyBuilds'), waits (ownerWaits'), queued (the pass's spec:queued issues)}. With no repos: the
 // line saying to add one, alone. Then the last and next pass,
 // and per repo the builds in flight (host, since when, state), what waits for the owner and its
 // recoveries in the last 24 hours (recoveries: shift.log's events; recoveryLines above).
@@ -303,10 +313,12 @@ export function renderStatus({ repos = [], lastPass = null, now = new Date(), in
     const building = (r.builds ?? []).filter((b) => IN_FLIGHT.includes(b.state));
     const waits = r.waits ?? [];
     const recovered = recoveryLines(r.repo, recoveries, now);
-    if (!building.length && !waits.length && !recovered.length) return [`${r.repo}: nothing building, nothing waits for you.`];
+    const queued = queuedLines(r.queued);
+    if (!building.length && !waits.length && !recovered.length && !queued.length) return [`${r.repo}: nothing building, nothing waits for you.`];
     return [
       r.repo,
       ...(building.length ? [`  Building (${building.length}):`, ...building.map((b) => buildLine(b, now))] : []),
+      ...queued,
       ...(waits.length ? [`  Waits for you (${waits.length}):`, ...waits.map(waitLine)] : []),
       ...recovered,
     ];
@@ -366,7 +378,7 @@ export function main(argv) {
       const repos = config.repos.map((repo) => {
         const g = (input?.repos ?? []).find((r) => typeof r?.repo === "string" && sameRepo(r.repo, repo));
         if (!g) return { repo, read: false };
-        return { repo, reachable: g.reachable, builds: builds.filter((b) => sameRepo(b.repo, repo)), waits: ownerWaits(g) };
+        return { repo, reachable: g.reachable, builds: builds.filter((b) => sameRepo(b.repo, repo)), waits: ownerWaits(g), queued: g.queued ?? [] };
       });
       return process.stdout.write(renderStatus({ repos, lastPass: readLastPass(dirs.lastPass), now, token: readNotified().token ?? null, recoveries: logEvents(lines) }));
     }

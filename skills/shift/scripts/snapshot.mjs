@@ -62,7 +62,7 @@ export function stuckQuestion(body) {
 
 // The snapshot document from the pass's state: now, lastPass ({at}), config, notified (the token's
 // last check), repos (pass.json's: titles, and which repos this pass reached), builds (classify's),
-// events (shift.log's), capNow (the cap in force now: shift.mjs's capFor, handed over, since this
+// events (shift.log's), queued (each repo's spec:queued issues, from pass.json: [{repo, spec, title}]), capNow (the cap in force now: shift.mjs's capFor, handed over, since this
 // module never imports shift.mjs), decisions ([{repo, number, at, why, pr, body}]: decisionWaits' with the PR
 // and its body, null when unread), copies (the copies' records).
 export function snapshotDoc({ now, capNow, lastPass, config, notified, repos = [], builds = [], events = [], decisions = [], copies = [] }) {
@@ -86,6 +86,8 @@ export function snapshotDoc({ now, capNow, lastPass, config, notified, repos = [
       return { repo: d.repo, spec: d.number, pr: d.pr ?? null, question: q?.question || clip(d.why), category: q?.category || clip(categoryIn(d.why), 100), options: q?.options ?? [], since: d.at };
     }),
     tryCopies: copies.filter((c) => c.state === "ready").map((c) => ({ repo: c.repo, pr: c.pr, command: `/ship:shift try ${c.repo}#${c.pr}` })),
+    // Beyond the dashboard's validSnapshot shape, which allows extra fields: the specs the Build cap holds back.
+    queued: repos.flatMap((r) => (r.queued ?? []).filter((i) => Number.isInteger(i?.number)).map((i) => ({ repo: r.repo, spec: i.number, title: clip(i.title, 200) }))),
   };
 }
 
