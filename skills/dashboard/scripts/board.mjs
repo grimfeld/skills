@@ -605,6 +605,7 @@ export const PIPELINE = {
     { id: "draft", title: "Draft", tone: "draft" },
     { id: "stuck", title: "Stuck", tone: "stuck" },
     { id: "ready", title: "Ready", tone: "ready" },
+    { id: "queued", title: "Queued", tone: "draft" },
     { id: "waiting", title: "Waiting", tone: "draft" },
     { id: "building", title: "Building", tone: "flight" },
     { id: "inReview", title: "In review", tone: "review" },
@@ -620,7 +621,7 @@ export const PIPELINE = {
 
 // An open spec's stage, by its label; a spec carrying two is in the one that needs the owner first
 // (stuck, then draft), else the earlier in the pipeline.
-const SPEC_STAGE = [["spec:stuck", "stuck"], ["spec:draft", "draft"], ["spec:ready", "ready"], ["spec:waiting", "waiting"], ["spec:building", "building"], ["spec:in-review", "inReview"]];
+const SPEC_STAGE = [["spec:stuck", "stuck"], ["spec:draft", "draft"], ["spec:ready", "ready"], ["spec:queued", "queued"], ["spec:waiting", "waiting"], ["spec:building", "building"], ["spec:in-review", "inReview"]];
 // An own-repo ready PR's stage: the first that matches, so a PR is in one at most. Blocked first (an
 // approved PR that fails or conflicts can't land), then Approved, Being adjusted, To review (Review's rule).
 const PR_STAGE = [
@@ -671,7 +672,7 @@ function blockedNote(pr, check) {
 }
 
 // pipeline(project, issues, prs, checks, now, snapshot) → one project's stage lists:
-//   { designs: [item], specs: { draft, stuck, ready, waiting, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
+//   { designs: [item], specs: { draft, stuck, ready, queued, waiting, building, inReview, landed }, prs: { toReview, approved, adjusting, blocked } }
 //   issues, prs, checks, now: as yourMove takes them; snapshot: the shift's (validated here), or null
 // Each item: { project, number, title, url, since (its updated_at), notes: [{ text, url (a GitHub link, or null) }] },
 // PR items also prFacts' review, action ("unapprove" on an approved PR) and landsAfter.

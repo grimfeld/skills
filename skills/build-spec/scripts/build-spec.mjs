@@ -16,7 +16,8 @@
 //       - runs the environment check (environment-check.mjs run) on the default branch's shipping.md, writes
 //         /tmp/build-spec-<n>/environment.json and adds its Environment notes line(s). A failed check:
 //         unattended, it posts the `environment` status comment on each spec and, in a build, moves each spec
-//         to spec:stuck whatever its label (environment-check.mjs environmentLabels): next "environment-failure". Attended: next "ask-environment",
+//         to spec:stuck whatever its label (environment-check.mjs environmentLabels) and starts the next queued spec
+//         (queue.mjs promote, "queue": {promoted, errors}): next "environment-failure". Attended: next "ask-environment",
 //         with "failed" (tool, command, last), and nothing posted;
 //       - in a build, cleans up ship-media (folders of PRs closed over 30 days ago), adding a note when it
 //         removed any or failed.
@@ -26,7 +27,7 @@
 //         (attended) no Slicing section. Nothing relabelled: finish posts the stuck status.
 //       - next "slice" (unattended, no Slicing section): run slice, then `start <n> … --again`.
 //       - next "waiting": a dependency isn't ready (waiting.mjs check). Relabelled spec:building →
-//         spec:waiting, with its `not-started` status posted.
+//         spec:waiting, with its `not-started` status posted, and the next queued spec started ("queue").
 //       - next "build": relabelled spec:ready → spec:building; "base" is --on (a spec of this chain it
 //         depends on) or waiting.mjs's base, else the default branch; "branch" is spec/<n>-<slug>, created
 //         locally from origin/<base> when missing (never checked out or pushed). A stacked base adds the
@@ -58,7 +59,8 @@
 //       and spliced above build:decisions (ready, or stuck with commits ahead of base); the Stuck section from
 //       --stuck written (stuck) or removed (ready).
 //     - Labels: build or resume ready: the PR marked ready, the spec spec:building → spec:in-review, and
-//       waiting.mjs promote ("promoted", "errors"); stuck: the spec → spec:stuck. Adjust ready: changes-requested
+//       waiting.mjs promote ("promoted", "errors"); stuck: the spec → spec:stuck. A build or resume, ready or stuck,
+//       then starts the next queued spec (queue.mjs promote: "queue", {promoted, errors}). Adjust ready: changes-requested
 //       removed from the PR, the spec → spec:in-review, and the `build:adjusted` marker comment posted on the PR
 //       (head, and --feedback's feedback_until and ignored); adjust stuck: spec:stuck, changes-requested kept;
 //       no-feedback: no label changes.
@@ -98,6 +100,7 @@ import { section, environmentComment, environmentLabels } from "./environment-ch
 import { manualTesting } from "./spec-flags.mjs";
 import { parseDecisions } from "./select-feedback.mjs";
 import { check as waitingCheck, promote as waitingPromote } from "./waiting.mjs";
+import { promote as queuePromote } from "./queue.mjs";
 import { clearWait, originHead, parseSpecs, privateDirProblem } from "./builder-marker.mjs";
 import { listFolders, prune as prunePrs } from "./ship-media.mjs";
 import { count as countTokens, columns, loadPrices } from "./token-usage.mjs";
@@ -499,6 +502,17 @@ function workDir(n) {
 
 const node = (script, args, input) => spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", input, maxBuffer: 64 * 1024 * 1024 });
 
+// A build that frees its slot starts the next queued spec (queue.mjs promote, cap-aware): out.queue is
+// {promoted, errors}. Its failure changes nothing about this spec: the shift's pass catches it.
+function startQueued(repo, out) {
+  try {
+    const q = queuePromote(repo);
+    out.queue = { promoted: q.promoted, errors: q.errors };
+  } catch (e) {
+    out.queue = { promoted: null, errors: [{ error: e.message }] };
+  }
+}
+
 // ---- start
 
 function start(o) {
@@ -543,6 +557,7 @@ function start(o) {
         postComment(repo, spec, environmentComment(result, { mode, pr, adjust: mode === "adjust" ? pr : undefined }), work);
       }
       out.next = "environment-failure";
+      if (mode === "build") startQueued(repo, out);
       return out;
     }
     if (mode === "build") out.notes.push(...pruneShipMedia(repo, work));
@@ -565,6 +580,7 @@ function start(o) {
       relabel(repo, n, labels, "spec:waiting");
       const reason = waitReason(w.on);
       postComment(repo, n, statusComment({ status: "not-started", reason }, `ship: not started: ${reason}. It starts once what it depends on is ready for review.`), work);
+      startQueued(repo, out);
       return { ...out, next: "waiting", reason };
     }
     base = w.base ?? defaultBranch;
@@ -703,6 +719,7 @@ function finish(o) {
     relabel(repo, n, issue.labels, "spec:stuck");
     out.labels.push("spec:stuck");
   }
+  if (status !== "no-feedback" && mode !== "adjust") startQueued(repo, out);
 
   if (mode === "adjust" && status === "ready") {
     const fb = o.feedback ? JSON.parse(readFileSync(o.feedback, "utf8")) : {};

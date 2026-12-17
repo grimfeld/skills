@@ -47,7 +47,7 @@ Creates the repo's build and land routines, so GitHub starts its builds and land
    3. `shift.mjs webhook-body --repo <owner/repo> --kind <kind> --routine <id>` prints the GitHub trigger. `RemoteTrigger` `create_webhook_trigger` with it, as is, and check that the answer shows the filter.
    4. `shift.mjs routines <owner/repo> --add <id>`.
 3. **Retiring an older pair:** for each id `routines <owner/repo>` listed before this run, `RemoteTrigger` `update` it with `{"enabled": false, "name": "retired-<its name>"}`, then `routines --remove <id>`. A disabled routine doesn't fire. The API can't delete one: say the owner can delete it on its page.
-4. Report the two routines' links, and that labelling a spec `spec:ready` now starts its build within seconds. Each `spec:ready` label starts one build: labelling ten specs at once starts ten. **To pause a repo,** disable its build routine on claude.ai.
+4. Report the two routines' links, and that labelling a spec `spec:ready` now starts its build within seconds. Each `spec:ready` label starts one build session, and `shipping.md`'s Build cap (default 3) bounds how many build at once: a session over it relabels its spec `spec:queued`, and each build that ends starts the next one. **To pause a repo,** disable its build routine on claude.ai.
 
 ## add <owner/repo>
 
@@ -66,7 +66,7 @@ Creates the repo's build and land routines, so GitHub starts its builds and land
 
 ## status
 
-What's building, what waits for the owner and the last day's recoveries, per repo. For each repo in `config`, gather `reachable`, `issues`, `stuck` and `prs` as a pass does (Gather, below). Write `{"repos": [{"repo", "reachable", "issues", "stuck", "prs"}, …]}` to a file in a new `mktemp -d` folder and print `shift.mjs status --status <file>` as is.
+What's building, what's queued, what waits for the owner and the last day's recoveries, per repo. For each repo in `config`, gather `reachable`, `issues`, `stuck`, `queued` and `prs` as a pass does (Gather, below). Write `{"repos": [{"repo", "reachable", "issues", "stuck", "queued", "prs"}, …]}` to a file in a new `mktemp -d` folder and print `shift.mjs status --status <file>` as is.
 
 ## try <owner/repo>#<pr>
 
@@ -84,9 +84,10 @@ A pass runs unattended. Work in the folder `lock` prints (`<tmp>`, emptied for e
    - `shipping`: `shift.mjs shipping <repo>`.
    - `issues`: its open `spec:ready` and `spec:building` issues (`number`, `title`, `labels`, `created_at`), each with its `comments`: the trusted `night-shift` comments (by `OWNER`, `MEMBER` or `COLLABORATOR`, keeping `body`, `created_at`, `author_association`) and the first line of each trusted `ship:shift` recovery marker.
    - `stuck`: its open `spec:stuck` issues, gathered the same way.
+   - `queued`: its open `spec:queued` issues (`number`, `title`, `labels`, `created_at`), with no comments.
    - `prs`: its open PRs from the repo itself (`number`, `draft`, `head`, `sha`, `updated_at`, `labels`). For a draft on a `spec/<n>-…` or `fix/<n>-…` branch, add `checks`: each check's latest run on `sha`, projected to `{id, name, status, conclusion, completed_at, app}` (never its output text), so a build waiting on CI doesn't read as stalled.
 
-   Write `{"repos": [{"repo", "shipping", "issues", "stuck", "prs"}, …]}` to `<tmp>/pass.json`.
+   Write `{"repos": [{"repo", "shipping", "issues", "stuck", "queued", "prs"}, …]}` to `<tmp>/pass.json`.
 4. **Supervise:** `shift.mjs classify < <tmp>/pass.json` classifies every build in flight from its comments, labels and PR: `running`, `stalled` (quiet for hours, its PR not waiting on CI), `crashed`, `limit` (stopped at the usage limit), or reported (`ready`, `stuck`, `environment`). Then `shift.mjs notify < <tmp>/pass.json` raises one desktop notification per new decision waiting for the owner; send each message in its `push` to the phone (Phone messages, below).
 5. **Recover:** `shift.mjs recover < <tmp>/pass.json` decides each recovery, at most two per build, and prints them with their `action`, `cause` and `why`. Carry out each one:
    - **Labels and status first:** for a rebuild or a give-up, `shift.mjs recovery-status < <tmp>/done.json` (the entry with `did` set) prints a status to post first, when it prints anything. Then put the spec on the label its action needs: `spec:ready` for `rebuild`, `redispatch` and `resume`, `spec:stuck` for `gave-up`.
@@ -95,19 +96,19 @@ A pass runs unattended. Work in the folder `lock` prints (`<tmp>`, emptied for e
    - **`nudge` and `try-again`:** no message can reach a cloud session, so do their `fallback`.
    - **`gave-up`:** with a PR, `shift.mjs recovery-section < <tmp>/done.json` writes every attempt into the PR's Stuck section.
    - `waiting`, `owner` and `report` entries: report them with their `why`.
-6. **Waiting specs:** per repo, `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/waiting.mjs promote --repo <repo>`. A build or a landing normally starts the `spec:waiting` specs that became due; this catches one whose session ended before it could. Report its `promoted` specs, and each `waiting` spec whose dependency is `spec:stuck` ("#<n> waits on stuck #<dep>").
+6. **Waiting and queued specs:** per repo, `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/waiting.mjs promote --repo <repo>`. A build or a landing normally starts the `spec:waiting` specs that became due; this catches one whose session ended before it could. Report its `promoted` specs, and each `waiting` spec whose dependency is `spec:stuck` ("#<n> waits on stuck #<dep>"). Then `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/queue.mjs promote --repo <repo>`: a build that ends normally starts the next `spec:queued` spec; this starts one a build missed, when the repo builds fewer specs than its Build cap. It promotes at most one per pass, and only relabels `spec:queued` → `spec:ready`: the build routine does the building. Report its `promoted` spec and any `errors`.
 7. **Answers:** the owner's answers on the Ship dashboard (Answers, below).
 8. **Prepared copies:** `shift.mjs copies < <tmp>/pass.json`. It decides which ready PRs flagged **Manual testing: needed** without a preview get a testable copy on the Mac, prepares, refreshes and removes them itself, and prints what it did. Report each one.
 9. **Snapshot** (below).
 10. **Unlock:** `shift.mjs unlock --pid $PPID`, whatever happened before.
-11. **Report** in a few lines: what was recovered, what waiting specs started, what waits for the owner, and anything that failed. Under `/loop`, schedule the next pass about 30 minutes ahead (`ScheduleWakeup`, prompt `/ship:shift`).
+11. **Report** in a few lines: what was recovered, what waiting and queued specs started, what waits for the owner, and anything that failed. Under `/loop`, schedule the next pass about 30 minutes ahead (`ScheduleWakeup`, prompt `/ship:shift`).
 
 ### Answers
 
 The dashboard saves each answer as the document `answers/<owner>~<repo>~<spec>` in its database. Only the dashboard's owner and editors can write there, so an answer counts as the owner's.
 1. `shift.mjs config` for `dashboard`. `null`: skip this step.
 2. List the `answers` collection into `<tmp>/db` (the dashboard's database, below), keeping each document's id and `version`. Don't read the files.
-3. `shift.mjs answers --dir <tmp>/db < <tmp>/pass.json` applies each usable answer, reading and writing GitHub itself. A decision's answer, or guidance on a spec the shift gave up on, goes into the spec's `## Owner decisions` with a comment. **Retry** on a spec the shift gave up on posts the owner's recovery marker (it doesn't count toward the build's 2 recoveries). **Close** closes the spec as not planned and its draft PR, keeping the branch; then it marks each spec that waits on it (by its Depends on) `spec:stuck` when it was `spec:waiting` or `spec:ready`, with a stuck status naming the closed dependency, and comments on one already `spec:stuck`, keeping its own stuck reason. It prints `apply` (the specs to resume; `retry` set for a Retry), `closed` and `left` (with `why`).
+3. `shift.mjs answers --dir <tmp>/db < <tmp>/pass.json` applies each usable answer, reading and writing GitHub itself. A decision's answer, or guidance on a spec the shift gave up on, goes into the spec's `## Owner decisions` with a comment. **Retry** on a spec the shift gave up on posts the owner's recovery marker (it doesn't count toward the build's 2 recoveries). **Close** closes the spec as not planned and its draft PR, keeping the branch; then it marks each spec that waits on it (by its Depends on) `spec:stuck` when it was `spec:waiting`, `spec:ready` or `spec:queued`, with a stuck status naming the closed dependency, and comments on one already `spec:stuck`, keeping its own stuck reason. It prints `apply` (the specs to resume; `retry` set for a Retry), `closed` and `left` (with `why`).
 4. Resume each `apply` entry by relabelling it `spec:stuck` → `spec:ready`, and post no recovery marker of your own: `answers` posted a Retry's, and an answer isn't a recovery. The build routine resumes it on its open PR, or builds it afresh when a Retry had none (`retry: rebuild`). Then delete its document, with `if_version` its version. A refused delete means the owner answered again: leave it. Delete each `closed` entry's document the same way: `answers` already closed it.
 5. Report each answer applied, retried or closed (with a closed entry's `marked` and `noted` specs and its `notes`: each note is something it couldn't do after closing, for the owner to do by hand), and each one left with its `why`. A left answer stays in the database for the next pass.
 

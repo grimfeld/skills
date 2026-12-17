@@ -245,19 +245,40 @@ test("version 6 renders from history as released: version 7 without its Build en
 });
 
 test("shipping.md version 10 has the Shift section: the cloud environment, then the line reading running", () => {
-  const out = render(join(templates, "shipping.md"), thisRepo);
+  const out = render(join(templates, "history", "shipping.v10.md"), thisRepo);
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stdout, /\n## Shift\n[\s\S]*`paused` makes `\/ship:shift` skip this repository[\s\S]*\n- \*\*Cloud environment:\*\* `env_[^\n]*\n- \*\*Shift:\*\* running\n\n## Spec labels\n/);
   assert.doesNotMatch(out.stdout, /night-shift|day-shift|Night builds|Day builds|build:mac|build:cloud/);
 });
 
-test("ship.yml version 10 changes only its version line from version 9, and version 9 from version 8", () => {
+test("ship.yml versions 9, 10 and 11 each change only the version line", () => {
   const read = (f) => readFileSync(join(templates, f), "utf8");
-  const [yml8, yml9, yml10] = [read("history/ship.v8.yml"), read("history/ship.v9.yml"), read("ship.yml")];
-  assert.deepEqual([yml8, yml9, yml10].map((y) => y.split("\n")[0]), ["# ship.yml version: 8", "# ship.yml version: 9", "# ship.yml version: 10"]);
+  const [yml8, yml9, yml10, yml11] = [read("history/ship.v8.yml"), read("history/ship.v9.yml"), read("history/ship.v10.yml"), read("ship.yml")];
+  assert.deepEqual([yml8, yml9, yml10, yml11].map((y) => y.split("\n")[0]), ["# ship.yml version: 8", "# ship.yml version: 9", "# ship.yml version: 10", "# ship.yml version: 11"]);
   const body = (y) => y.split("\n").slice(1).join("\n");
   assert.equal(body(yml8), body(yml9));
   assert.equal(body(yml9), body(yml10));
+  assert.equal(body(yml10), body(yml11));
+});
+
+test("shipping.md version 11: the Build cap line under Shift, approval pinned to a commit, the queued label", () => {
+  const v11 = render(join(templates, "shipping.md"), thisRepo);
+  assert.equal(v11.status, 0, v11.stderr);
+  assert.match(v11.stdout, /\n- \*\*Shift:\*\* running\n- \*\*Build cap:\*\* 3\n\n\*\*Build cap\*\* is how many specs build at once/);
+  assert.match(v11.stdout, /The label approves the PR as it was when you added it\./);
+  assert.doesNotMatch(v11.stdout, /not a commit/);
+  assert.match(v11.stdout, /`spec:queued`/);
+  // Version 10 is version 11 without these, as released.
+  const v10 = render(join(templates, "history", "shipping.v10.md"), thisRepo);
+  assert.equal(v10.status, 0, v10.stderr);
+  assert.doesNotMatch(v10.stdout, /Build cap|spec:queued/);
+  assert.match(v10.stdout, /The label approves the PR, not a commit/);
+});
+
+test("this repo's own shipping.md and ship.yml are the current templates rendered with its values", () => {
+  const root = join(templates, "..", "..", "..");
+  assert.equal(render(join(templates, "shipping.md"), thisRepo).stdout, readFileSync(join(root, "docs", "agents", "shipping.md"), "utf8"));
+  assert.equal(readFileSync(join(root, ".github", "workflows", "ship.yml"), "utf8").split("\n")[0], "# ship.yml version: 11");
 });
 
 test("version 8 renders from history as released: version 9 without its Shift section", () => {
