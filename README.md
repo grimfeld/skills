@@ -2,7 +2,7 @@
 
 `ship`, a [Claude Code](https://claude.com/claude-code) plugin whose skills orchestrate other installed skills to take an idea to production: grill it (or a Claude Design design) into a spec, slice it, build it, review it, ship it. This repo is also its own marketplace, `grimfeld`.
 
-Commands are namespaced by the plugin: `/ship:pr-review`, and the agent is `ship:pr-lens-reviewer`.
+Commands are namespaced by the plugin: `/ship:pr-review`, and the agents are `ship:pr-lens-<lens>` (one per review lens) and `ship:pr-lens-reviewer`.
 
 ## Skills
 
@@ -27,7 +27,7 @@ The flow:
 2. **Prepare**: resolves the diff (in a temporary worktree for PRs that aren't checked out), the spec, CI status and any previous report.
 3. **Route**: skips lenses with nothing to review, first by file type (no front-end files: no web audit; docs-only: standards and spec only, plus security when a ship skill under `skills/` changes; a GitHub Actions workflow or workflow template gets quality and security with an Actions checklist), then by size (under 200 changed code lines: only the standards, quality and security lenses, plus the web audit and design fidelity when they apply), then by reading the hunks of smaller diffs (no data or loop changes: no performance review).
 4. **Find a preview URL** for the web audit: GitHub deployments, the Vercel bot comment, the Vercel MCP, then a local dev server already running. Never starts or deploys anything.
-5. **Review** in parallel, one lightweight `pr-lens-reviewer` agent per lens. Each prompt carries the lens's brief, the finding format and the whole spec, so a reviewer fetches none of them; it reads the saved diff once, in ranges of at most 400 lines. The orchestrator reads nothing while the lenses run, and verification reads only the lines a finding cites. Reviewers write probe files only under `/tmp`; the orchestrator compares `git status` before and after the review, removes anything a reviewer left in the repo (keeping a copy in a private folder under `/tmp`) and lists it as a lens failure. Every reviewer is report-only and returns findings in one shared format. In a session without the Agent tool (a subagent), it reviews nothing and says "not run: no Agent tool in this session": the context that wrote the code doesn't review it.
+5. **Review** in parallel, one lightweight agent per lens, `ship:pr-lens-<lens>` (four tools: Read, Grep, Glob, Bash). Each lens agent's system prompt holds its brief and the finding format, so the orchestrator doesn't write them into every prompt; the prompt carries only the review's paths, and the spec is saved once to a file each lens reads. A reviewer fetches no issue or PR, and reads the saved diff once, in ranges of at most 400 lines. The lens agents are generated from `skills/pr-review/lenses/*.md`, `references/finding-format.md` and the routing table by `skills/pr-review/scripts/lens-agents.mjs`, and each one's description carries a hash of what it was built from: when the session's copy of an agent is missing or has another hash (an older install, or a build running ship from a clone of `main`), that lens runs on the generic `ship:pr-lens-reviewer` with its brief and the format in the prompt, as before, and the summary names it. The orchestrator reads nothing while the lenses run, and verification reads only the lines a finding cites. Reviewers write probe files only under `/tmp`; the orchestrator compares `git status` before and after the review, removes anything a reviewer left in the repo (keeping a copy in a private folder under `/tmp`) and lists it as a lens failure. Every reviewer is report-only and returns findings in one shared format. In a session without the Agent tool (a subagent), it reviews nothing and says "not run: no Agent tool in this session": the context that wrote the code doesn't review it.
 6. **Dedupe** across lenses. A finding several lenses agree on ranks higher.
 7. **Verify** every blocker and major against the code; false positives are dropped.
 8. **Report**: findings are rewritten in plain language and kept in `.scratch/pr-review/<id>.json`; a script renders them into a readable report (`<id>.md`) that opens with the verdict and groups smaller findings by theme, plus a private Artifact page with the same content. Re-runs mark findings fixed, still open or new, and never resurface rejected ones. With `fix-round`, only the lenses that raised open approved findings, plus `quality`, re-check those findings and the fix diff, and a finding is marked fixed only when a lens confirms it.
@@ -379,6 +379,8 @@ actionlint .github/workflows/*.yml                                        # work
 ! grep -rn '__[A-Z_]*__' .github/workflows docs/agents                    # no placeholder left
 node --test scripts/*.test.mjs && node scripts/check-paths.mjs            # every path a skill cites resolves where it runs
 ```
+
+After changing a lens, `skills/pr-review/references/finding-format.md` or pr-review's routing table, regenerate the lens agents with `node skills/pr-review/scripts/lens-agents.mjs write` and commit them: the Node tests fail while an agent file differs from its sources.
 
 Editing a skill: check the new instructions against its "You must never" list and other skills' contracts, as `docs/agents/editing-skills.md` says.
 

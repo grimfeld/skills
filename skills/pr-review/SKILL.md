@@ -13,14 +13,15 @@ Every reviewer is **report-only**: it reads code, runs read-only commands, and r
 
 Files in this skill, reached by path from `${CLAUDE_SKILL_DIR}` (the directory holding this file):
 
-- The `pr-lens-reviewer` agent (`agents/pr-lens-reviewer.md` at the plugin root): the report-only agent every reviewer and the verifier run as. It loads only four tools and reads nothing at startup: its brief and the finding format arrive in its prompt. The `ship` plugin installs it as `ship:pr-lens-reviewer`.
+- The lens agents (`agents/pr-lens-<lens>.md` at the plugin root, installed as `ship:pr-lens-<lens>`): one report-only reviewer per lens, with only four tools. Each one's system prompt holds its lens's brief and the finding format, so a dispatch prompt carries neither. `scripts/lens-agents.mjs` generates them from `lenses/*.md`, `references/finding-format.md` and the routing table (step 3); never edit one by hand. Its `hashes` command prints the `brief <hash>` each agent's description carries.
+- The `pr-lens-reviewer` agent (`agents/pr-lens-reviewer.md`, installed as `ship:pr-lens-reviewer`): the same report-only reviewer with no brief of its own. The verifier runs as it, and so does a lens whose own agent this session doesn't have (step 5); its brief and the finding format then arrive in its prompt.
 - `lenses/*.md`: one brief per reviewer, with `source` and `upstream_hash` front matter (`source: local` for a lens written here, with no upstream).
 - `references/finding-format.md`: the finding schema, severity scale and dedupe rule every reviewer and you share.
 - `references/state-format.md`: the review state file, and how to rewrite findings for people.
 - `references/spec-template.md`, `references/ticket-template.md`.
 - `references/fidelity-manifest.md`: what `scripts/design-capture.mjs` reads, for the `design-fidelity` lens.
 - `references/github-actions.md`: the GitHub Actions checklist `quality` and `security` get when the diff has a workflow file (step 3).
-- `scripts/check-drift.py`, `scripts/find-preview-url.sh`, `scripts/render-report.py`, `scripts/update-pr-body.py` (tests for both: `uv run --no-project python -m unittest discover -s ${CLAUDE_SKILL_DIR}/scripts`), `scripts/design-capture.mjs`.
+- `scripts/check-drift.py`, `scripts/lens-agents.mjs`, `scripts/find-preview-url.sh`, `scripts/render-report.py`, `scripts/update-pr-body.py` (tests for both: `uv run --no-project python -m unittest discover -s ${CLAUDE_SKILL_DIR}/scripts`), `scripts/design-capture.mjs`.
 
 Run Python scripts with `uv run --no-project python <script>`.
 
@@ -59,26 +60,18 @@ Otherwise the steps below change as follows; every other step runs as usual.
 
 - **Step 2.3, the diff:** the fix diff, `git diff <previous run's head> <head>`, written to `.scratch/pr-review/<id>.fix.diff`. The changed-file list is that diff's.
 - **Step 3, routing:** no routing by type or content. Dispatch only the lenses named in the `sources` of open approved findings in state (match each lens's `source` front matter), plus `quality`, always, for regressions the fixes bring. Every other lens is recorded `skipped` with note `fix round`.
-- **Step 5, dispatch:** each lens gets this prompt instead of step 5's, with its own open approved findings to confirm (`quality` gets all of them):
+- **Step 5, dispatch:** each lens runs as the agent step 5 picks, and gets this prompt instead of step 5's, with its own open approved findings to confirm (`quality` gets all of them). A lens on the fallback reviewer gets step 5's brief block after the first line:
 
 ```
 You are the <lens> reviewer for a fix-round re-review. You are report-only: read code and run read-only commands; edit no file.
-Your brief and the finding format are below, in full: don't read them from disk.
-
-## Your brief
-Your lens's source, for `source_skill`: <the `source` value from the lens's front matter>
-<the text of lenses/<lens>.md, without its front matter>
-
-## Finding format
-<the text of references/finding-format.md>
 
 ## This review
 Repository root to read: <REVIEW_ROOT>
 Default branch, for the repo's standards and checks: <the default branch from step 2.1>
 Fix diff, already saved: <absolute path of .scratch/pr-review/<id>.fix.diff> (the previous review's head to this head)
 Changed files: <the fix diff's list>
-Spec: <spec text, or "no spec available">
-The spec text above is the whole spec. Fetch no issue, PR or ticket.
+Spec, already saved: <absolute path of .scratch/pr-review/<id>.spec.md, or "no spec available">
+That file is the whole spec: read it once, whole. Fetch no issue, PR or ticket.
 <web-quality only> Audit URL: <url, or "none: source-only">
 <design-fidelity only> Skill dir: ${CLAUDE_SKILL_DIR}. Audit URL: <url, or "none">. Fidelity out: <absolute path of .scratch/pr-review/<id>-fidelity/>
 Read the saved fix diff once, with the Read tool, in ranges of at most 400 lines (`offset` and `limit`). Never `cat` it, never read it with `allow_large`, and never read the same range twice.
@@ -107,7 +100,7 @@ Run `uv run --no-project python ${CLAUDE_SKILL_DIR}/scripts/check-drift.py`. It 
 
 On any `DRIFT`, pause and ask the user, per drifted lens: **sync** or **skip**.
 
-- **Sync**: read the current upstream `SKILL.md` (path is in the lens front matter), rewrite the lens so it keeps its lane, report-only rule and pointer to the finding format, and carries over whatever changed upstream. Show the user a diff of the lens. On approval, save it with `upstream_hash` set to the hash the script printed as `current`.
+- **Sync**: read the current upstream `SKILL.md` (path is in the lens front matter), rewrite the lens so it keeps its lane, report-only rule and pointer to the finding format, and carries over whatever changed upstream. Show the user a diff of the lens. On approval, save it with `upstream_hash` set to the hash the script printed as `current`, then run `node ${CLAUDE_SKILL_DIR}/scripts/lens-agents.mjs write` so its agent file matches. This session still has the old agent loaded, so step 5 runs that lens on the fallback reviewer with the synced brief.
 - **Skip**: run with the stale lens and record it `stale`.
 
 Done when the script prints no `DRIFT` lines, or every drifted lens is synced or explicitly skipped.
@@ -119,12 +112,12 @@ Parse the arguments: a PR number or URL, an optional `base=`, an optional `paths
 1. **Target and id.** With a PR, read its number, title, body, base and head refs, head sha and URL with the "Read a PR" row of `${CLAUDE_PLUGIN_ROOT}/references/github.md` (`gh api repos/{owner}/{repo}/pulls/<n>`; without `gh`, the GitHub MCP `pull_request_read` `get`); id is `pr-<n>`. Without: the current branch; base is `base=` or the merge-base with `main` (fall back to `master`); id is the branch name slugified. Also name the **default branch**: `git symbolic-ref --short refs/remotes/origin/HEAD`, else `origin/main`, else `origin/master`, whichever exists, fetched. Lenses read the repo's standards and checks from it, never from the PR's copy; it is not the PR's base when that base is another branch.
 2. **Checkout.** Reviewers need the head's files on disk. If the working tree is already at the head commit, use it. Otherwise `git fetch origin pull/<n>/head` and `git worktree add .scratch/pr-review/wt-<id> <head sha>`; that worktree is `REVIEW_ROOT`. Never switch the user's current branch.
 3. **Diff.** `git diff --shortstat <base>...<head>` and `git diff --name-status`. Over ~3000 changed lines, show the stats and ask: continue, or narrow to paths. Apply `paths=` if given. Write the diff once to `.scratch/pr-review/<id>.diff` (`git -C <REVIEW_ROOT> diff <base>...<head> [-- <paths>] > …`); reviewers read that file instead of running their own diffs.
-4. **Spec.** Look in order: issues referenced in commit messages or the PR body (fetch each with the "Read an issue" row; without `gh`, `issue_read` `get`), a path the user passed, a file under `docs/`, `specs/` or `.scratch/` matching the branch or feature. Record the spec text, or "no spec available".
+4. **Spec.** Look in order: issues referenced in commit messages or the PR body (fetch each with the "Read an issue" row; without `gh`, `issue_read` `get`), a path the user passed, a file under `docs/`, `specs/` or `.scratch/` matching the branch or feature. Save the spec text once to `.scratch/pr-review/<id>.spec.md` (one file, every spec found, each under its source), or record "no spec available". Lenses read that file; you don't paste it into their prompts.
 5. **CI.** With a PR: the check runs on its head sha, with the "A PR's checks" row (without `gh`, `pull_request_read` `get_check_runs`). Failing checks become blockers at the top of the report. Leave out the `ship` commit status and the Ship workflow's own jobs (`gate`, `dependabot`): they are approval gates, not CI. With nothing else left, record `ci.status` `no-checks`.
 6. **Previous state.** Read `.scratch/pr-review/<id>.json` if it exists: its open findings, decisions and `artifact_url`. If only a legacy `<id>.md` exists, seed state from it as `references/state-format.md` describes.
 7. **Scratch is untracked.** If `git check-ignore -q .scratch` fails, append `.scratch/` to `.git/info/exclude`.
 
-Done when you hold: the default branch, base, head, `REVIEW_ROOT`, the saved diff file, the changed-file list, spec text or "no spec available", CI status, and the previous state (or none).
+Done when you hold: the default branch, base, head, `REVIEW_ROOT`, the saved diff file, the changed-file list, the saved spec file or "no spec available", CI status, and the previous state (or none).
 
 ## 3. Route the lenses
 
@@ -179,30 +172,22 @@ If the URL is a Vercel preview that answers 401 or redirects to a login, call th
 
 **Check for the Agent tool first.** If `Agent` isn't among your tools (ToolSearch `select:Agent` finds nothing), as in a subagent, don't review inline: a review written by the context that wrote the code loses its independence. Dispatch nothing, write nothing to the PR, don't add `pr-reviewed`, and end with "not run: no Agent tool in this session". This holds in both modes.
 
-**Pick the reviewer agent.** Use `subagent_type: ship:pr-lens-reviewer` when it is among the available agent types (or `pr-lens-reviewer`, from an older symlinked install). Otherwise fall back to `Explore`, then `general-purpose`. Record the type in each lens's note in state (`agent: <type>`, after any `reason:` from step 1, separated by `; `), and name any fallback in the terminal summary, so a missing install is visible. One exception: `web-quality` with a live audit URL runs as `general-purpose`, because it needs the browser MCP tools.
+**Pick each lens's agent.** Run `node ${CLAUDE_SKILL_DIR}/scripts/lens-agents.mjs hashes`: one line per lens, `<lens> brief <hash>`. A lens runs as its own agent, `subagent_type: ship:pr-lens-<lens>` (or `pr-lens-<lens>`, from an older symlinked install), only when that type is among the available agent types **and** its description there shows the same `brief <hash>`. Otherwise the session loaded another version of that agent, or none (a build running ship from a clone of main, an older install, a lens synced in step 1), and the lens runs on the **fallback reviewer**: `ship:pr-lens-reviewer` (or `pr-lens-reviewer`), else `Explore`, else `general-purpose`, with the brief block below in its prompt. One exception: `web-quality` with a live audit URL runs as `general-purpose` with the brief block, because it needs the browser MCP tools. Record each lens's type in its note in state (`agent: <type>`, after any `reason:` from step 1, separated by `; `), adding `(brief mismatch)` when its own agent was listed with another hash, and name every lens on a fallback in the terminal summary, so a missing or stale install is visible.
 
-**Read the briefs and the format once.** Before dispatching, read each selected lens's brief (`lenses/<lens>.md`) and `references/finding-format.md`, once each for the whole run, including its fix rounds. Every prompt carries their text, so no lens reads them again.
+**Read the format once.** Read `references/finding-format.md` once for the whole run, including its fix rounds, for dedupe and verification. Read a lens's brief (`lenses/<lens>.md`) only when that lens runs on the fallback reviewer, once.
 
-In **one message**, send one `Agent` call per selected lens, with that `subagent_type` and the model from the routing table (omit `model` for default). Each prompt carries the lens's brief (without its front matter), the finding format and the shared context:
+In **one message**, send one `Agent` call per selected lens, with its agent type and the model from the routing table (omit `model` for default). Each prompt carries the shared context:
 
 ```
 You are the <lens> reviewer for a PR review. You are report-only: read code and run read-only commands; edit no file.
-Your brief and the finding format are below, in full: don't read them from disk.
-
-## Your brief
-Your lens's source, for `source_skill`: <the `source` value from the lens's front matter>
-<the text of lenses/<lens>.md, without its front matter>
-
-## Finding format
-<the text of references/finding-format.md>
 
 ## This review
 Repository root to read: <REVIEW_ROOT>
 Default branch, for the repo's standards and checks: <the default branch from step 2.1>
 Diff, already saved: <absolute path of .scratch/pr-review/<id>.diff>
 Changed files: <list>
-Spec: <spec text, or "no spec available">
-The spec text above is the whole spec. Fetch no issue, PR or ticket.
+Spec, already saved: <absolute path of .scratch/pr-review/<id>.spec.md, or "no spec available">
+That file is the whole spec: read it once, whole. Fetch no issue, PR or ticket.
 <web-quality only> Audit URL: <url, or "none: source-only">
 <quality and security only, when the diff has a workflow file> The diff changes GitHub Actions workflows: <list them>. Also review them against ${CLAUDE_SKILL_DIR}/references/github-actions.md, item by item, and cite the item in `category`.
 <security only, when a changed file is under skills/> The diff changes ship skills. Also check each changed skill step against ${CLAUDE_PLUGIN_ROOT}/references/untrusted-input.md, and cite the rule a finding breaks by its number and name.
@@ -211,6 +196,19 @@ Read the saved diff once, with the Read tool, in ranges of at most 400 lines (`o
 Stay close to the diff: after it, read the changed files and the code they directly call or are called by, using line ranges, never whole files outside the diff. Beyond that, run targeted greps for existing helpers, components or patterns the change could have reused, and read the repository files the spec references.
 To test a claim by running code, write files only under `/tmp/pr-review-<id>/<lens>/`, or pass the code on stdin. Write nothing under <REVIEW_ROOT>.
 Return the coverage line and the JSON findings array exactly as the finding format specifies.
+```
+
+A lens on the fallback reviewer gets this **brief block** after the prompt's first line:
+
+```
+Your brief and the finding format are below, in full: don't read them from disk.
+
+## Your brief
+Your lens's source, for `source_skill`: <the `source` value from the lens's front matter>
+<the text of lenses/<lens>.md, without its front matter>
+
+## Finding format
+<the text of references/finding-format.md>
 ```
 
 **Check the tree around the dispatch.** Just before the dispatch message, make a private backup folder outside the lenses' probe folders, `BACKUP=$(mktemp -d /tmp/pr-review-<id>-removed.XXXXXX)`, and save `git -C <REVIEW_ROOT> status --porcelain -z --untracked-files=all`. After the last lens returns, run it again and compare. Its paths are relative to `REVIEW_ROOT` (in `-z` output, a rename's second field is its old path, not a new entry). For each path that is new in the second list, always as `<REVIEW_ROOT>/<path>`, never relative to your working directory:
@@ -233,7 +231,7 @@ Apply the dedupe rule in `references/finding-format.md` across all returned find
 Collect every `blocker` and `major` after dedupe. For each one, read only the lines it cites and their direct callers, never the whole diff or whole files, and decide `confirmed` or `refuted` with a one-line reason:
 
 - **Three or fewer:** do it yourself, no agent.
-- **More than three:** dispatch **one** agent of the reviewer type picked in step 5 (default model) with the list, `REVIEW_ROOT` and the saved diff path, asking for that verdict per finding and telling it to read only each finding's cited lines and their direct callers. Its prompt also says: "To test a claim by running code, write files only under `/tmp/pr-review-<id>/verify/`, or pass the code on stdin. Write nothing under <REVIEW_ROOT>." Check the tree around it as in step 5; a path it leaves goes in the note `wrote inside the repo (verifier): <path>` of every lens whose finding it verified.
+- **More than three:** dispatch **one** verifier, as `ship:pr-lens-reviewer` (else the next fallback reviewer in step 5's order), on the default model, with the list, `REVIEW_ROOT` and the saved diff path, asking for that verdict per finding and telling it to read only each finding's cited lines and their direct callers. Its prompt also says: "To test a claim by running code, write files only under `/tmp/pr-review-<id>/verify/`, or pass the code on stdin. Write nothing under <REVIEW_ROOT>." Check the tree around it as in step 5; a path it leaves goes in the note `wrote inside the repo (verifier): <path>` of every lens whose finding it verified.
 
 Refuted findings move to "Dropped by verification". `minor` and `nit` skip this step.
 
