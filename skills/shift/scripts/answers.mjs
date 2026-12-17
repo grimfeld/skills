@@ -24,7 +24,9 @@ import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, blockedSpecs, isAnswerKey } from "../../dashboard/scripts/board.mjs";
+import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, isAnswerKey } from "../../dashboard/scripts/board.mjs";
+import { statusComment } from "../../build-spec/scripts/build-spec.mjs";
+import { dependsOn } from "../../build-spec/scripts/waiting.mjs";
 import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
 import { appendLog, readLog } from "./log.mjs";
 import { decisionWaits } from "./notify.mjs";
@@ -276,7 +278,7 @@ function markDependent(a, dep, gh) {
   }
   const status = { status: "stuck", shift: "shift", host: "cloud", pr: null, reason };
   if (!trustedComment(comments.stdout, (b) => b.startsWith("<!-- night-shift ") && b.includes(reason))
-    && !post(`<!-- night-shift ${JSON.stringify(status)} -->\nshift: #${a.number}, which this spec depends on, was closed by the owner from the Ship dashboard, so this spec can't be built as it is. Change its Depends on, or close it too.\n`)) return `couldn't comment on #${dep.number}`;
+    && !post(statusComment(status, `shift: #${a.number}, which this spec depends on, was closed by the owner from the Ship dashboard, so this spec can't be built as it is. Change its Depends on, or close it too.`))) return `couldn't comment on #${dep.number}`;
   if (gh([`${issue}/labels`, "--input", "-", "--jq", "length"], JSON.stringify({ labels: ["spec:stuck"] })).status !== 0) return `couldn't label #${dep.number} spec:stuck`;
   for (const l of MARKED) {
     if (dep.labels.includes(l) && gh(["-X", "DELETE", `${issue}/labels/${encodeURIComponent(l)}`, "--silent"]).status !== 0) return `couldn't remove ${l} from #${dep.number}`;
@@ -289,7 +291,8 @@ function markDependent(a, dep, gh) {
 // so the work can be picked up again), and the spec closed as not planned. A failed call up to there
 // stops, and the next pass tries again (each step skips what is already done). Once the spec is
 // closed the answer is done, since a closed spec is no longer one the pass gathers: then the specs
-// that wait on it (the dashboard's blockedSpecs, over the repo's open issues read here) are told
+// that wait on it (every open spec one of whose Depends on lines names it, wherever it is, as
+// waiting.mjs reads them; the repo's open issues read here) are told
 // (markDependent), and its spec:stuck label removed (so the dashboard reads it as neither stuck nor
 // landed). Each of those that fails is a note for the pass's report; the spec stays closed.
 // → {why}, or {marked (dependents marked stuck), noted (dependents already stuck, commented on),
@@ -307,8 +310,9 @@ export function applyClose(a, gh) {
   const open = gh(["--paginate", `repos/${a.repo}/issues?state=open&per_page=100`, "--jq", ".[] | select(.pull_request == null) | {number, labels: [.labels[].name], body}"]);
   if (open.status !== 0) out.notes.push(`couldn't read the repo's open specs: the specs waiting on #${a.number} weren't told`);
   const issues = open.status !== 0 ? [] : String(open.stdout).split("\n").flatMap((raw) => { try { const i = JSON.parse(raw); return Number.isInteger(i?.number) && Array.isArray(i.labels) ? [{ ...i, state: "OPEN" }] : []; } catch { return []; } });
-  for (const { number } of blockedSpecs(a.repo, a.number, issues)) {
-    const dep = issues.find((i) => i.number === number);
+  const deps = issues.filter((i) => i.number !== a.number && i.labels.some((l) => l.startsWith("spec:")) && dependsOn(i.body).includes(a.number)).sort((x, y) => x.number - y.number);
+  for (const dep of deps) {
+    const { number } = dep;
     const stuck = dep.labels.includes("spec:stuck");
     if (!stuck && !dep.labels.some((l) => MARKED.includes(l))) {
       out.left.push(number);

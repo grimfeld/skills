@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseAnswerKey, decisionEntry, withDecision, ownerDecisionLines, answerPlan, applyToSpec, applyRetry, applyClose, takeAnswer, triedTwiceOf } from "./answers.mjs";
 import { countsToward, parseRecovery, recoveryState, stuckCause } from "./recover.mjs";
+import { statusComment } from "../../build-spec/scripts/build-spec.mjs";
 import { answerKey } from "../../dashboard/scripts/board.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -337,6 +338,29 @@ test("applyClose: a queued dependent is marked stuck like a ready one, so it's n
   ]);
   assert.match(JSON.parse(w.find((c) => c.path === "repos/acme/app/issues/26/comments").input).body, /"reason":"its dependency #20 was closed by the owner"/);
   assert.ok(!w.some((c) => /\/(27|28)\//.test(c.path)), "a draft and a PR in review are left as they are");
+});
+
+test("applyClose: a dependent's Depends on line counts wherever it is, as the build reads it: under ## Design too", () => {
+  const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const open = [
+    { number: 29, labels: ["spec:queued"], body: "## Design\n\n- **Depends on:** #20\n\n## Problem\nx\n" },
+    { number: 30, labels: ["spec:ready"], body: "## Design\n\n- **Depends on:** #200\n" },
+    { number: 31, labels: ["design:ready"], body: "- **Depends on:** #20\n" },
+  ];
+  const { gh, calls } = stubGh({ open });
+  assert.deepEqual(applyClose(a, gh), { marked: [29], noted: [], left: [], notes: [] });
+  assert.deepEqual(writesOf(calls).filter((c) => c.path.includes("/29/")).map((c) => c.method), ["POST", "POST", "DELETE"]);
+  assert.ok(!writesOf(calls).some((c) => /\/(30|31)\//.test(c.path)), "#200 isn't #20, and a design isn't a spec");
+});
+
+test("applyClose: the dependent's stuck status is written by build-spec's statusComment, so its marker can't be closed early", () => {
+  const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const { gh, calls } = stubGh({ open: [{ number: 21, labels: ["spec:waiting"], body: "- **Depends on:** #20" }] });
+  applyClose(a, gh);
+  const body = JSON.parse(writesOf(calls).find((c) => c.path === "repos/acme/app/issues/21/comments").input).body;
+  assert.equal(body, statusComment({ status: "stuck", shift: "shift", host: "cloud", pr: null, reason: "its dependency #20 was closed by the owner" },
+    "shift: #20, which this spec depends on, was closed by the owner from the Ship dashboard, so this spec can't be built as it is. Change its Depends on, or close it too."));
+  assert.equal(statusComment({ reason: "a -- b" }, "x"), '<!-- night-shift {"reason":"a -\\u002d b"} -->\nx\n', "the shared writer escapes --");
 });
 
 test("applyClose: a failed close tells no dependent; a dependent it can't tell is a note, the spec stays closed and the answer done", () => {
