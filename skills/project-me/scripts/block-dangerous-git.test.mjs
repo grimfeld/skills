@@ -280,14 +280,21 @@ test("the first-push check never lets the checked command's configuration run a 
     assert.equal(run(dir, `GIT_DIR=${join(hostile, ".git")} git push origin main`).status, 2);
     assert.equal(run(dir, `git --git-dir=${join(hostile, ".git")} push origin main`).status, 2);
     assert.equal(existsSync(ran), false, "sshCommand ran inside the hook");
-    // The repository's own configuration: probed with sshCommand, ext:: and credential helpers switched off.
+    // The repository's own configuration: probed with sshCommand, uploadpack and the ext:: protocol switched off.
+    // (credential.helper is switched off too, but only an https address that asks for credentials would reach it.)
     git(dir, "config", "core.sshCommand", `touch ${ran}`);
-    git(dir, "config", "credential.helper", `!touch ${ran}`);
     git(dir, "remote", "set-url", "--push", "origin", "ssh://127.0.0.1:9/x.git");
     assert.equal(run(dir, "git push origin main").status, 2, "an address that can't be asked keeps the push blocked");
+    assert.equal(existsSync(ran), false, "core.sshCommand ran");
+    const origin = git(dir, "remote", "get-url", "origin");
+    git(dir, "remote", "set-url", "--push", "origin", `file://${origin}`);
+    git(dir, "config", `remote.file://${origin}.uploadpack`, `touch ${ran}; git-upload-pack`);
+    run(dir, "git push origin main");
+    assert.equal(existsSync(ran), false, "remote.<url>.uploadpack ran");
+    git(dir, "config", "protocol.ext.allow", "always");
     git(dir, "remote", "set-url", "--push", "origin", `ext::sh -c touch% ${ran}`);
     assert.equal(run(dir, "git push origin main").status, 2);
-    assert.equal(existsSync(ran), false, "the remote probe ran a program the configuration named");
+    assert.equal(existsSync(ran), false, "an ext:: address ran");
   } finally {
     rm(dir);
   }

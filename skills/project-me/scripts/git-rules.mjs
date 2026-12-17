@@ -381,7 +381,9 @@ export function gitEnv(env = new Map()) {
 // resolved) to its values; current is the checked-out branch or null. overridden: the call's options or variables
 // change which configuration git reads (any global option, or a CONFIG_SOURCES variable it sets). probe(args, ms)
 // runs another git command (get-url, ls-remote) the same way, hardened so the configuration can't make it run a
-// program: no sshCommand, credential helper or askpass, and only the https, ssh and file protocols. Reading config and
+// program: no sshCommand, credential helper or askpass, and only the https, ssh and file protocols (GIT_ALLOW_PROTOCOL,
+// which overrides any protocol.<name>.allow in the configuration). It can't override
+// remote.<url>.uploadpack: a caller running ls-remote passes --upload-pack=git-upload-pack itself. Reading config and
 // HEAD runs nothing the configuration names. An error or a lookup past LOOKUP_TIMEOUT_MS is an {error}: the caller
 // refuses the push.
 export function readPushConfig(dir, globals = [], env = new Map(), timeout = LOOKUP_TIMEOUT_MS) {
@@ -407,7 +409,7 @@ export function readPushConfig(dir, globals = [], env = new Map(), timeout = LOO
   const probe = (args, ms) =>
     spawnSync("git", ["-C", dir, ...globals, ...PROBE_CONFIG, ...args], {
       cwd: dir, encoding: "utf8", timeout: Math.max(1, ms),
-      env: { ...e.env, GIT_SSH_COMMAND: "ssh", GIT_SSH: "", GIT_ASKPASS: "true", SSH_ASKPASS: "true", GIT_PROTOCOL_FROM_USER: "0" },
+      env: { ...e.env, GIT_SSH_COMMAND: "ssh", GIT_SSH: "", GIT_ASKPASS: "true", SSH_ASKPASS: "true", GIT_ALLOW_PROTOCOL: "https:ssh:file" },
     });
   return { config, current: h.status === 0 ? h.stdout.trim() || null : null, overridden, probe };
 }

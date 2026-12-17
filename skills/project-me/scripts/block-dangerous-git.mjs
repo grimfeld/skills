@@ -10,7 +10,7 @@
 //   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it, or a push
 //     git's own configuration sends there (below). The one exception is the very first push of a new repository: to a
 //     configured remote that doesn't have the default branch yet at any address the push uses (`git remote get-url
-//     --push --all`, then `git ls-remote --heads`, finds nothing, asked with sshCommand, credential helpers, askpass and
+//     --push --all`, then `git ls-remote --heads`, finds nothing, asked with sshCommand, uploadpack, credential helpers, askpass and
 //     protocols other than https, ssh and file switched off). Pushing it to a URL or an unknown remote, or with -c,
 //     --config-env, --git-dir or a HOME, XDG_CONFIG_HOME, GIT_DIR or GIT_CONFIG_* variable of its own, is blocked.
 //   - setting git's push configuration (remote.<name>.push, .pushurl and .mirror, push.*, url.<base>.insteadOf and
@@ -78,7 +78,8 @@ export const realGit = {
     const urls = answer.probe(["remote", "get-url", "--push", "--all", remote], deadline - Date.now());
     const addresses = urls.status === 0 ? urls.stdout.split("\n").filter(Boolean) : [];
     return addresses.length > 0 && addresses.every((address) => {
-      const r = answer.probe(["ls-remote", "--heads", "--", address, `refs/heads/${branch}`], deadline - Date.now());
+      // --upload-pack: remote.<url>.uploadpack would otherwise run through the shell for a local or ssh address.
+      const r = answer.probe(["ls-remote", "--upload-pack=git-upload-pack", "--heads", "--", address, `refs/heads/${branch}`], deadline - Date.now());
       return r.status === 0 && r.stdout.trim() === "";
     });
   },
