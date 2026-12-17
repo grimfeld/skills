@@ -20,7 +20,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readMarker, markerDir, originHead } from "./builder-marker.mjs";
-import { parsePush, program, pushTargets, segments } from "./git-rules.mjs";
+import { gitCall, parsePush, pushTargets, segments, walkCommand } from "./git-rules.mjs";
 
 export { segments };
 
@@ -49,40 +49,11 @@ function protectedBranches(ctx, dir) {
   return set;
 }
 
-// git [global options] push …
+// git [global options] push …, or a call setting git's push configuration.
 function checkGit(args, dir, ctx) {
-  let i = 0;
-  while (i < args.length && args[i].startsWith("-")) {
-    const a = args[i];
-    if (a === "-C") { dir = resolveDir(dir, args[i + 1]); i += 2; }
-    else if (a === "-c") {
-      if (PUSH_CONFIG.test(String(args[i + 1] ?? "").split("=")[0])) return deny(REASONS.config);
-      i += 2;
-    }
-    else if (a === "--git-dir" || a === "--work-tree" || a === "--namespace") i += 2;
-    else i++;
-  }
-  if (args[i] === "config") return checkGitConfig(args.slice(i + 1));
-  if (args[i] !== "push") return null;
-  return checkPush(args.slice(i + 1), dir, ctx);
-}
-
-const PUSH_CONFIG = /^(remote\..+\.push|push\..+)$/i;
-const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--unset", "--unset-all", "--remove-section", "--rename-section", "-e", "--edit"]);
-const CONFIG_VALUE_OPTIONS = new Set(["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value"]);
-
-// git config: denies setting remote.<name>.push or push.*; reading or unsetting them is fine.
-function checkGitConfig(args) {
-  if (args.some((a) => CONFIG_READS.has(a))) return null;
-  const positional = [];
-  for (let i = 0; i < args.length; i++) {
-    if (CONFIG_VALUE_OPTIONS.has(args[i])) i++;
-    else if (!args[i].startsWith("-")) positional.push(args[i]);
-  }
-  let [key, value] = positional;
-  if (["get", "list", "unset", "remove-section", "rename-section", "edit"].includes(key)) return null;
-  if (key === "set") [, key, value] = positional;
-  return value !== undefined && PUSH_CONFIG.test(key) ? deny(REASONS.config) : null;
+  const git = gitCall(args, dir);
+  if (git.pushConfig) return deny(REASONS.config);
+  return git.sub === "push" ? checkPush(git.rest, git.dir, ctx) : null;
 }
 
 function checkPush(args, dir, ctx) {
@@ -191,41 +162,14 @@ function inputHasShip(input, dir, whole) {
   }
 }
 
-function resolveDir(dir, target) {
-  if (!target) return dir;
-  if (target === "~" || target.startsWith("~/")) return join(homedir(), target.slice(1));
-  return resolve(dir, target);
-}
-
-const SHELLS = new Set(["bash", "sh", "zsh"]);
-const RUNNABLE = new Set([...SHELLS, "git", "gh", "eval", "env"]);
-
-function checkCommand(command, dir, ctx, depth = 0) {
-  for (const seg of segments(command)) {
-    const words = program(seg);
-    if (!words.length) continue;
-    if (basename(words[0]) === "cd") { dir = resolveDir(dir, words[1] ?? homedir()); continue; }
-    const result = checkWords(words, dir, ctx, depth, command) ?? checkMarkerTamper(seg, words, dir);
-    if (result) return result;
-  }
-  return null;
-}
-
-// One simple command, its wrappers already dropped.
-function checkWords(words, dir, ctx, depth, whole) {
-  const name = basename(words[0]);
-  if (depth < 3 && SHELLS.has(name)) {
-    const c = words.indexOf("-c");
-    return c >= 0 && words[c + 1] ? checkCommand(words[c + 1], dir, ctx, depth + 1) : null;
-  }
-  if (depth < 3 && name === "eval") return checkCommand(words.slice(1).join(" "), dir, ctx, depth + 1);
-  if (depth < 3 && name === "xargs") {
-    const k = words.findIndex((w, i) => i > 0 && RUNNABLE.has(basename(w)));
-    return k > 0 ? checkWords(program(words.slice(k)), dir, ctx, depth + 1, whole) : null;
-  }
-  if (name === "git") return checkGit(words.slice(1), dir, ctx);
-  if (name === "gh") return checkGh(words.slice(1), dir, ctx, whole);
-  return null;
+function checkCommand(command, dir, ctx) {
+  const check = (words, d, whole) => {
+    const name = basename(words[0]);
+    if (name === "git") return checkGit(words.slice(1), d, ctx);
+    if (name === "gh") return checkGh(words.slice(1), d, ctx, whole);
+    return null;
+  };
+  return walkCommand(command, dir, check, checkMarkerTamper);
 }
 
 const MARKER_DIR = /(^|\/)ship-builder(-\d+)?(\/|$)/;

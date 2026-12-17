@@ -79,7 +79,7 @@ The repository, the files written, each MVP issue with its `/ship:spec-me #<n>` 
 
 - write a file in the project outside `.scratch/`, create a repository, or change a GitHub setting before the owner's yes on the plan
 - overwrite a file that was there before the session: merge into it, keeping what's there
-- create a ruleset or branch protection, or turn on auto-merge: setup-ship owns them
+- create a ruleset or branch protection, or turn on auto-merge, in this skill's own steps: setup-ship owns them. During the handover, setup-ship's own steps do what its `SKILL.md` says, the ruleset included, on its own yes
 - ask for, print or store a secret's value
 - label an issue `spec:ready`: the MVP's features leave as `spec:draft`, for `/ship:spec-me`
 - get a check green by weakening it: a lowered threshold, a skipped test, a suppression comment, `--no-verify`

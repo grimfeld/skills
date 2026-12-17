@@ -4,6 +4,11 @@
 // .claude/hooks/, so it must stay self-contained: Node built-ins only, no imports from the plugin.
 // skills/project-me/scripts/git-rules.mjs is a byte-for-byte copy of skills/build-spec/scripts/git-rules.mjs; a test fails
 // when they differ. Edit this one, then copy it there.
+// It is part of the builder guard's security boundary: a change here changes what autonomous builders may run, so review
+// it as a change to builder-guard.mjs.
+
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
 
 // A heredoc operator at s[i] ("<<" or "<<-", not "<<<"): {delim, dash, quoted, next} with next just past its word.
 function heredocAt(s, i) {
@@ -179,9 +184,12 @@ export function program(words) {
 
 const PUSH_VALUE_OPTIONS = new Set(["--repo", "-o", "--push-option", "--receive-pack", "--exec"]);
 
+// Is a a short-flag word (-f, -uf, -df …) holding letter?
+export const shortGroup = (a, letter) => /^-[A-Za-z]+$/.test(a) && a.includes(letter);
+
 // The arguments after `git push`, read: {refspecs, force, everything, remove}. force: --force, --force-with-lease, a
-// short-flag group holding f, or a +refspec. everything: --all, --mirror or --branches. remove: --delete, -d or a
-// :<ref> refspec. refspecs are the positional words after the remote.
+// short-flag group holding f, or a +refspec. everything: --all, --mirror or --branches. remove: --delete, a short-flag
+// group holding d, or a :<ref> refspec. refspecs are the positional words after the remote.
 export function parsePush(args) {
   const positional = [];
   let force = false;
@@ -193,8 +201,11 @@ export function parsePush(args) {
     if (PUSH_VALUE_OPTIONS.has(a)) { i++; continue; }
     if (a === "--force" || a.startsWith("--force-with-lease")) force = true;
     else if (a === "--all" || a === "--mirror" || a === "--branches") everything = true;
-    else if (a === "--delete" || a === "-d") remove = true;
-    else if (/^-[A-Za-z]+$/.test(a) && a.includes("f")) force = true;
+    else if (a === "--delete") remove = true;
+    else if (/^-[A-Za-z]+$/.test(a)) {
+      if (shortGroup(a, "f")) force = true;
+      if (shortGroup(a, "d")) remove = true;
+    }
     else if (!a.startsWith("-")) positional.push(a);
   }
   const refspecs = positional.slice(1);
@@ -211,4 +222,83 @@ export function pushTargets(refspecs, current) {
     const dest = r.includes(":") ? r.slice(r.lastIndexOf(":") + 1) : r;
     return dest === "HEAD" ? current() : String(dest).replace(/^refs\/heads\//, "");
   });
+}
+
+// A directory a `cd` or `git -C` moves to, from dir.
+export function resolveDir(dir, target) {
+  if (!target) return dir;
+  if (target === "~" || target.startsWith("~/")) return join(homedir(), target.slice(1));
+  return resolve(dir, target);
+}
+
+export const PUSH_CONFIG = /^(remote\..+\.push|push\..+)$/i;
+const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--unset", "--unset-all", "--remove-section", "--rename-section", "-e", "--edit"]);
+const CONFIG_VALUE_OPTIONS = new Set(["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value"]);
+
+// Do the arguments after `git config` set remote.<name>.push or push.*? Reading or unsetting them is fine.
+function setsPushConfig(args) {
+  if (args.some((a) => CONFIG_READS.has(a))) return false;
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    if (CONFIG_VALUE_OPTIONS.has(args[i])) i++;
+    else if (!args[i].startsWith("-")) positional.push(args[i]);
+  }
+  let [key, value] = positional;
+  if (["get", "list", "unset", "remove-section", "rename-section", "edit"].includes(key)) return false;
+  if (key === "set") [, key, value] = positional;
+  return value !== undefined && PUSH_CONFIG.test(key);
+}
+
+// The words after `git`, read: {dir, sub, rest, pushConfig}. dir follows -C; sub is the subcommand and rest its
+// arguments. pushConfig: the call sets git's push configuration (remote.<name>.push, push.*), with `-c` or
+// `git config`, which can send a later push somewhere its words don't name.
+export function gitCall(args, dir) {
+  let i = 0;
+  let pushConfig = false;
+  while (i < args.length && args[i].startsWith("-")) {
+    const a = args[i];
+    if (a === "-C") { dir = resolveDir(dir, args[i + 1]); i += 2; }
+    else if (a === "-c") {
+      if (PUSH_CONFIG.test(String(args[i + 1] ?? "").split("=")[0])) pushConfig = true;
+      i += 2;
+    }
+    else if (a === "--git-dir" || a === "--work-tree" || a === "--namespace") i += 2;
+    else i++;
+  }
+  const sub = args[i] ?? null;
+  const rest = args.slice(i + 1);
+  if (sub === "config" && setsPushConfig(rest)) pushConfig = true;
+  return { dir, sub, rest, pushConfig };
+}
+
+const SHELLS = new Set(["bash", "sh", "zsh"]);
+const RUNNABLE = new Set([...SHELLS, "git", "gh", "eval", "env"]);
+
+// Walks a Bash command line to the simple commands it runs, following cd (and the directory it moves to), wrappers,
+// bash/sh/zsh -c, eval and xargs, three levels deep. check(words, dir, whole) judges one simple command (wrappers
+// dropped; whole is the command line it came from) and returns a verdict or null; onSegment(seg, words, dir), when
+// given, then judges each segment check passed, at every level but xargs'. Returns the first verdict, or null.
+export function walkCommand(command, dir, check, onSegment = null, depth = 0) {
+  for (const seg of segments(command)) {
+    const words = program(seg);
+    if (!words.length) continue;
+    if (basename(words[0]) === "cd") { dir = resolveDir(dir, words[1] ?? homedir()); continue; }
+    const result = walkWords(words, dir, check, onSegment, depth, command) ?? onSegment?.(seg, words, dir) ?? null;
+    if (result) return result;
+  }
+  return null;
+}
+
+function walkWords(words, dir, check, onSegment, depth, whole) {
+  const name = basename(words[0]);
+  if (depth < 3 && SHELLS.has(name)) {
+    const c = words.indexOf("-c");
+    return c >= 0 && words[c + 1] ? walkCommand(words[c + 1], dir, check, onSegment, depth + 1) : null;
+  }
+  if (depth < 3 && name === "eval") return walkCommand(words.slice(1).join(" "), dir, check, onSegment, depth + 1);
+  if (depth < 3 && name === "xargs") {
+    const k = words.findIndex((w, i) => i > 0 && RUNNABLE.has(basename(w)));
+    return k > 0 ? walkWords(program(words.slice(k)), dir, check, onSegment, depth + 1, whole) : null;
+  }
+  return check(words, dir, whole);
 }

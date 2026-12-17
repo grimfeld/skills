@@ -6,24 +6,27 @@
 //
 // Blocked:
 //   - force-pushing: --force, -f (alone or in a short-flag group), --force-with-lease, +refspec
-//   - --all, --mirror, --branches and delete pushes (--delete, -d, :<ref>)
-//   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it. The very first
-//     push of a default branch the remote doesn't have yet (no refs/remotes/<remote>/<default>) is allowed, so a new
-//     repository can get its first commit.
-//   - git reset --hard, git clean -f, git branch -D (or --delete --force), git checkout ., git restore .
+//   - --all, --mirror, --branches and delete pushes (--delete, -d alone or in a short-flag group, :<ref>)
+//   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it. The one
+//     exception is the very first push of a new repository: to a configured remote that doesn't have the default branch
+//     yet (`git ls-remote --heads` finds nothing). Pushing it to a URL or an unknown remote is blocked.
+//   - setting git's push configuration (remote.<name>.push, push.*, with `git config` or `git -c`): it can send a later
+//     push to the default branch
+//   - git reset --hard, git clean -f, git branch -D (or a delete with force: --delete --force, -df), git checkout .,
+//     git restore .
 //   - git commit --no-verify (or -n): it skips the commit hooks that enforce CONSTRAINTS.md
 //
 //   block-dangerous-git.mjs < hook-input.json
 //       Exit 0: allowed. Exit 2 with a reason on stderr: blocked; Claude sees the reason. The default branch is
-//       origin/HEAD's, else main. Matching is best-effort (git-rules.mjs splits the command line, heredoc bodies
-//       left out); unreadable input is allowed.
+//       origin/HEAD's, else main. Matching is best-effort: git-rules.mjs, shared with the ship plugin's builder guard,
+//       splits the command line (heredoc bodies left out) and follows cd, git -C, bash -c, eval and xargs. Unreadable
+//       input is allowed.
 
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parsePush, program, pushTargets, segments } from "./git-rules.mjs";
+import { basename } from "node:path";
+import { gitCall, parsePush, pushTargets, shortGroup, walkCommand } from "./git-rules.mjs";
 
 const PREFIX = "BLOCKED by .claude/hooks/block-dangerous-git.mjs: ";
 const SUFFIX = ". The owner has ruled this out for agents in this repository; ask them to run it if it is really needed.";
@@ -36,6 +39,7 @@ const REASONS = {
   branch: "git branch -D deletes a branch with unmerged work",
   discard: "checking out or restoring . discards every uncommitted change",
   noVerify: "git commit --no-verify skips the hooks that enforce CONSTRAINTS.md; fix what they report instead",
+  config: "setting git's push configuration (remote.<name>.push, push.*) can send a later push to the default branch; push with an explicit branch instead",
 };
 const block = (reason) => ({ reason: PREFIX + reason + SUFFIX });
 
@@ -47,40 +51,53 @@ function gitLine(dir, args) {
 export const realGit = {
   currentBranch: (dir) => gitLine(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
   defaultBranch: (dir) => gitLine(dir, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.replace(/^origin\//, "") ?? null,
-  hasRemoteBranch: (dir, remote, branch) => gitLine(dir, ["rev-parse", "--verify", "-q", `refs/remotes/${remote}/${branch}`]) !== null,
+  // The remote a bare `git push` goes to: the branch's pushRemote, remote.pushDefault, the branch's remote, else origin.
+  pushRemote: (dir, branch) =>
+    (branch && gitLine(dir, ["config", "--get", `branch.${branch}.pushRemote`])) ||
+    gitLine(dir, ["config", "--get", "remote.pushDefault"]) ||
+    (branch && gitLine(dir, ["config", "--get", `branch.${branch}.remote`])) ||
+    "origin",
+  remotes: (dir) => (gitLine(dir, ["remote"]) ?? "").split("\n").filter(Boolean),
+  // Does the remote lack the branch? Asks the remote itself (local tracking refs can be deleted); an error or a
+  // timeout counts as "it has it", so the push stays blocked.
+  remoteLacks: (dir, remote, branch) => {
+    const r = spawnSync("git", ["-C", dir, "ls-remote", "--heads", remote, `refs/heads/${branch}`], {
+      encoding: "utf8",
+      timeout: 8000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return r.status === 0 && r.stdout.trim() === "";
+  },
 };
 
-const resolveDir = (dir, target) =>
-  !target ? dir : target === "~" || target.startsWith("~/") ? join(homedir(), target.slice(1)) : resolve(dir, target);
-
-const shortGroup = (a, letter) => /^-[A-Za-z]+$/.test(a) && a.includes(letter);
+const isDelete = (a) => a === "--delete" || shortGroup(a, "d");
+const isForce = (a) => a === "--force" || shortGroup(a, "f");
 
 function checkPush(args, dir, git) {
   const push = parsePush(args);
   if (push.force) return block(REASONS.force);
   if (push.everything || push.remove) return block(REASONS.everything);
   const main = git.defaultBranch(dir) || "main";
-  const hit = pushTargets(push.refspecs, () => git.currentBranch(dir)).includes(main);
-  if (!hit || !git.hasRemoteBranch(dir, push.remote || "origin", main)) return null;
+  const current = () => git.currentBranch(dir);
+  if (!pushTargets(push.refspecs, current).includes(main)) return null;
+  // The first push of a new repository's default branch: only to a configured remote that doesn't have it yet.
+  const remote = push.remote ?? git.pushRemote(dir, current());
+  if (git.remotes(dir).includes(remote) && git.remoteLacks(dir, remote, main)) return null;
   return block(REASONS.default(main));
 }
 
 // git [global options] <subcommand> …
 function checkGit(args, dir, git) {
-  let i = 0;
-  while (i < args.length && args[i].startsWith("-")) {
-    if (args[i] === "-C") { dir = resolveDir(dir, args[i + 1]); i += 2; }
-    else if (["-c", "--git-dir", "--work-tree", "--namespace"].includes(args[i])) i += 2;
-    else i++;
-  }
-  const [sub, ...rest] = args.slice(i);
+  const call = gitCall(args, dir);
+  if (call.pushConfig) return block(REASONS.config);
+  const { rest } = call;
   const has = (...flags) => rest.some((a) => flags.includes(a));
-  switch (sub) {
-    case "push": return checkPush(rest, dir, git);
+  switch (call.sub) {
+    case "push": return checkPush(rest, call.dir, git);
     case "reset": return has("--hard") ? block(REASONS.reset) : null;
     case "clean": return has("--force") || rest.some((a) => shortGroup(a, "f")) ? block(REASONS.clean) : null;
     case "branch":
-      return rest.some((a) => shortGroup(a, "D")) || (has("--delete", "-d") && has("--force", "-f")) ? block(REASONS.branch) : null;
+      return rest.some((a) => shortGroup(a, "D")) || (rest.some(isDelete) && rest.some(isForce)) ? block(REASONS.branch) : null;
     case "checkout":
     case "restore": return rest.includes(".") ? block(REASONS.discard) : null;
     case "commit": return has("--no-verify") || rest.some((a) => shortGroup(a, "n")) ? block(REASONS.noVerify) : null;
@@ -88,24 +105,8 @@ function checkGit(args, dir, git) {
   }
 }
 
-const SHELLS = new Set(["bash", "sh", "zsh"]);
-
-function checkCommand(command, dir, git, depth = 0) {
-  for (const seg of segments(command)) {
-    const words = program(seg);
-    if (!words.length) continue;
-    const name = basename(words[0]);
-    let result = null;
-    if (name === "cd") { dir = resolveDir(dir, words[1] ?? homedir()); continue; }
-    if (depth < 3 && SHELLS.has(name)) {
-      const c = words.indexOf("-c");
-      if (c >= 0 && words[c + 1]) result = checkCommand(words[c + 1], dir, git, depth + 1);
-    } else if (depth < 3 && name === "eval") result = checkCommand(words.slice(1).join(" "), dir, git, depth + 1);
-    else if (name === "git") result = checkGit(words.slice(1), dir, git);
-    if (result) return result;
-  }
-  return null;
-}
+const checkCommand = (command, dir, git) =>
+  walkCommand(command, dir, (words, d) => (basename(words[0]) === "git" ? checkGit(words.slice(1), d, git) : null));
 
 // The guard's decision for one hook input: {reason} to block, null to allow. git is injectable for tests.
 export function decide(input, { git = realGit } = {}) {
