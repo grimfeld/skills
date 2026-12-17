@@ -13,22 +13,22 @@
 //     spec's body and comments, comments on the spec and edits its body (applyToSpec), posts a
 //     Retry's recovery marker (applyRetry) or closes the spec (applyClose) itself with `gh api`,
 //     so no issue or PR text reaches the pass. Prints {apply: [{id, repo, number, host, session,
-//     pr, retry?}], closed: [{id, repo, number, pr}], left: [{id, why}]}: nothing of the answer
+//     pr, retry?}], closed: [{id, repo, number, pr, marked, notes}], left: [{id, why}]}: nothing of the answer
 //     document, the spec or the PR, and each `why` a fixed sentence or the key's repo and number.
-//     apply's retry is "resume" or "rebuild" for a Retry; closed's pr is the draft PR it closed, or null.
+//     apply's retry is "resume" or "rebuild" for a Retry; closed's pr is the draft PR it closed, or
+//     null, marked the specs that waited on it, now spec:stuck, and notes fixed sentences to report.
 //     The question and the option's text come from the shift's own parse of the PR's Stuck
 //     section (stuckQuestion), never from the answer document; free text is the owner's guidance.
 import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
-import { TRUSTED_AUTHORS } from "./statuses.mjs";
-import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, isAnswerKey } from "../../dashboard/scripts/board.mjs";
+import { ANSWERS, ANSWER_MAX, TRIED_OPTIONS, blockedSpecs, isAnswerKey } from "../../dashboard/scripts/board.mjs";
 import { isObject, isRepo, labelNames, sameRepo, shiftDirs } from "./config.mjs";
 import { appendLog, readLog } from "./log.mjs";
 import { decisionWaits } from "./notify.mjs";
 import { ownerRetryComment, recoveryNotes } from "./recover.mjs";
-import { trustedStatuses } from "./statuses.mjs";
+import { TRUSTED_AUTHORS, trustedStatuses } from "./statuses.mjs";
 import { buildPr, gathered } from "./supervise.mjs";
 import { prBody, stuckQuestion } from "./snapshot.mjs";
 
@@ -241,25 +241,72 @@ export function applyRetry(a, gh) {
   return { did, posted: true };
 }
 
-// Closes one close entry's spec for the owner, with gh(args, input): a comment saying so (unless an
+// Whether gh's `--jq '.[] | {author_association, body}'` output (one object a line) holds a trusted
+// author's comment that test(body) accepts.
+function trustedComment(stdout, test) {
+  return String(stdout).split("\n").some((raw) => {
+    try { const c = JSON.parse(raw); return TRUSTED_AUTHORS.has(c?.author_association) && typeof c.body === "string" && test(c.body); } catch { return false; }
+  });
+}
+
+// The stuck reason a spec gets when a spec it depends on is closed for the owner's Close.
+export const closedDependencyReason = (n) => `its dependency #${Number(n)} was closed by the owner`;
+// The open specs a closed spec held up that can't build without it and get marked stuck: waiting,
+// ready or already stuck. One building or in review is reported, never relabelled.
+const MARKED = ["spec:waiting", "spec:ready", "spec:stuck"];
+
+// Marks one spec that waits on a closed spec: a stuck status naming the closed dependency (unless
+// an earlier pass posted it), then spec:stuck on and spec:waiting and spec:ready off, so it shows in
+// Decide instead of waiting for good. dep: {number, labels}. → null when done, else why.
+function markDependent(a, dep, gh) {
+  const issue = `repos/${a.repo}/issues/${dep.number}`;
+  const reason = closedDependencyReason(a.number);
+  const comments = gh(["--paginate", `${issue}/comments`, "--jq", ".[] | {author_association, body}"]);
+  if (comments.status !== 0) return `couldn't read #${dep.number}'s comments`;
+  const status = { status: "stuck", shift: "shift", host: "cloud", pr: null, reason };
+  if (!trustedComment(comments.stdout, (b) => b.startsWith("<!-- night-shift ") && b.includes(reason))) {
+    const body = `<!-- night-shift ${JSON.stringify(status)} -->\nshift: #${a.number}, which this spec depends on, was closed by the owner from the Ship dashboard, so this spec can't be built as it is. Change its Depends on, or close it too.\n`;
+    if (gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body })).status !== 0) return `couldn't comment on #${dep.number}`;
+  }
+  if (!dep.labels.includes("spec:stuck") && gh([`${issue}/labels`, "--input", "-", "--jq", "length"], JSON.stringify({ labels: ["spec:stuck"] })).status !== 0) return `couldn't label #${dep.number} spec:stuck`;
+  for (const l of ["spec:waiting", "spec:ready"]) {
+    if (dep.labels.includes(l) && gh(["-X", "DELETE", `${issue}/labels/${encodeURIComponent(l)}`, "--silent"]).status !== 0) return `couldn't remove ${l} from #${dep.number}`;
+  }
+  return null;
+}
+
+// Closes one close entry's spec for the owner, with gh(args, input). First the specs that wait on
+// it (the dashboard's blockedSpecs, over the repo's open issues read here) are marked stuck
+// (markDependent), so none waits for good. Then a comment saying the owner closed it (unless an
 // earlier pass posted it for this answer), its draft PR closed (the branch kept, so the work can be
-// picked up again), then the spec closed as not planned and its spec:stuck label removed, so the
-// dashboard reads it as neither stuck nor landed. A failed call stops there, and the next pass tries
-// the rest again. → null when done, else why.
+// picked up again), and the spec closed as not planned. A failed call up to there stops, and the
+// next pass tries again (each step skips what is already done). Once the spec is closed the answer
+// is done: removing its spec:stuck label (so the dashboard reads it as neither stuck nor landed)
+// can only fail into a note, since a closed spec is no longer one the pass gathers.
+// → {why}, or {marked (the dependents marked stuck), left (those building or in review), notes}.
 export function applyClose(a, gh) {
   const issue = `repos/${a.repo}/issues/${a.number}`;
+  const open = gh(["--paginate", `repos/${a.repo}/issues?state=open&per_page=100`, "--jq", ".[] | select(.pull_request == null) | {number, labels: [.labels[].name], body}"]);
+  if (open.status !== 0) return { why: "couldn't read the repo's open specs" };
+  const issues = String(open.stdout).split("\n").flatMap((raw) => { try { const i = JSON.parse(raw); return Number.isInteger(i?.number) && Array.isArray(i.labels) ? [{ ...i, state: "OPEN" }] : []; } catch { return []; } });
+  const marked = [], left = [];
+  for (const { number } of blockedSpecs(a.repo, a.number, issues)) {
+    const dep = issues.find((i) => i.number === number);
+    if (!dep.labels.some((l) => MARKED.includes(l))) { left.push(number); continue; }
+    const why = markDependent(a, dep, gh);
+    if (why) return { why };
+    marked.push(number);
+  }
   const comments = gh(["--paginate", `${issue}/comments`, "--jq", ".[] | {author_association, body}"]);
-  if (comments.status !== 0) return "couldn't read the spec's comments";
+  if (comments.status !== 0) return { why: "couldn't read the spec's comments" };
   const head = `${CLOSE_HEAD}${a.answeredAt}, by \`${a.by || "unknown"}\`).`;
-  const posted = String(comments.stdout).split("\n").some((raw) => {
-    try { const c = JSON.parse(raw); return TRUSTED_AUTHORS.has(c?.author_association) && typeof c.body === "string" && c.body.startsWith(head); } catch { return false; }
-  });
   const pr = a.pr ? ` and closed its draft PR #${a.pr}, keeping its branch` : "";
-  if (!posted && gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: `${head} The shift closed it as not planned${pr}. To build it after all, reopen it and label it \`spec:ready\`.\n` })).status !== 0) return "couldn't comment on the spec";
-  if (a.pr && gh(["-X", "PATCH", `repos/${a.repo}/pulls/${a.pr}`, "--input", "-", "--jq", ".number"], JSON.stringify({ state: "closed" })).status !== 0) return "couldn't close the spec's draft PR";
-  if (gh(["-X", "PATCH", issue, "--input", "-", "--jq", ".number"], JSON.stringify({ state: "closed", state_reason: "not_planned" })).status !== 0) return "couldn't close the spec";
-  if (gh(["-X", "DELETE", `${issue}/labels/${encodeURIComponent("spec:stuck")}`, "--silent"]).status !== 0) return "closed the spec, but couldn't remove its spec:stuck label";
-  return null;
+  if (!trustedComment(comments.stdout, (b) => b.startsWith(head)) && gh([`${issue}/comments`, "--input", "-", "--jq", ".id"], JSON.stringify({ body: `${head} The shift closed it as not planned${pr}. To build it after all, reopen it and label it \`spec:ready\`.\n` })).status !== 0) return { why: "couldn't comment on the spec" };
+  if (a.pr && gh(["-X", "PATCH", `repos/${a.repo}/pulls/${a.pr}`, "--input", "-", "--jq", ".number"], JSON.stringify({ state: "closed" })).status !== 0) return { why: "couldn't close the spec's draft PR" };
+  if (gh(["-X", "PATCH", issue, "--input", "-", "--jq", ".number"], JSON.stringify({ state: "closed", state_reason: "not_planned" })).status !== 0) return { why: "couldn't close the spec" };
+  const notes = left.map((n) => `#${n} depends on it but is building or in review: left as it is`);
+  if (gh(["-X", "DELETE", `${issue}/labels/${encodeURIComponent("spec:stuck")}`, "--silent"]).status !== 0) notes.push(`couldn't remove spec:stuck from the closed #${a.number}: remove it by hand`);
+  return { marked, left, notes };
 }
 
 // Reads one saved answer file, parses it (null when it can't) and removes it, so a later pass never
@@ -303,9 +350,9 @@ export function main(argv, { slots }) {
     out.apply.push({ id: a.id, repo: a.repo, number: a.number, host: b?.host ?? "cloud", session: b?.session ?? null, pr: a.pr, retry: r.did });
   }
   for (const a of plan.close) {
-    const why = applyClose(a, gh);
-    if (why) out.left.push({ id: a.id, why });
-    else out.closed.push({ id: a.id, repo: a.repo, number: a.number, pr: a.pr });
+    const r = applyClose(a, gh);
+    if (r.why) out.left.push({ id: a.id, why: r.why });
+    else out.closed.push({ id: a.id, repo: a.repo, number: a.number, pr: a.pr, marked: r.marked, notes: r.notes });
   }
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }

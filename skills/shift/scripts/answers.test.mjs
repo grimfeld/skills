@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseAnswerKey, decisionEntry, withDecision, ownerDecisionLines, answerPlan, applyToSpec, applyRetry, applyClose, takeAnswer, triedTwiceOf } from "./answers.mjs";
-import { countsToward, parseRecovery, recoveryState } from "./recover.mjs";
+import { countsToward, parseRecovery, recoveryState, stuckCause } from "./recover.mjs";
 import { answerKey } from "../../dashboard/scripts/board.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -255,7 +255,7 @@ test("the owner's Retry doesn't use up the build's recoveries: after it, the shi
 test("applyClose: comments, closes the draft PR, closes the spec as not planned, then removes spec:stuck", () => {
   const { gh, calls } = stubGh();
   const a = { repo: "acme/app", number: 20, pr: 30, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
-  assert.equal(applyClose(a, gh), null);
+  assert.deepEqual(applyClose(a, gh), { marked: [], left: [], notes: [] });
   const w = writesOf(calls);
   assert.deepEqual(w.map((c) => [c.method, c.path]), [
     ["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/pulls/30"], ["PATCH", "repos/acme/app/issues/20"], ["DELETE", "repos/acme/app/issues/20/labels/spec%3Astuck"],
@@ -264,31 +264,74 @@ test("applyClose: comments, closes the draft PR, closes the spec as not planned,
   assert.deepEqual(JSON.parse(w[1].input), { state: "closed" });
   assert.deepEqual(JSON.parse(w[2].input), { state: "closed", state_reason: "not_planned" });
   const bare = stubGh();
-  assert.equal(applyClose({ ...a, pr: null }, bare.gh), null);
+  assert.deepEqual(applyClose({ ...a, pr: null }, bare.gh), { marked: [], left: [], notes: [] });
   assert.ok(!writesOf(bare.calls).some((c) => c.path.includes("/pulls/")), "no draft PR, none closed");
 });
 
 test("applyClose: a failed call stops there; the comment an earlier pass posted for this answer isn't posted again", () => {
   const a = { repo: "acme/app", number: 20, pr: 30, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
   const prFails = stubGh({ fail: ["PATCH repos/acme/app/pulls/30"] });
-  assert.equal(applyClose(a, prFails.gh), "couldn't close the spec's draft PR");
+  assert.deepEqual(applyClose(a, prFails.gh), { why: "couldn't close the spec's draft PR" });
   assert.ok(!writesOf(prFails.calls).some((c) => c.path === "repos/acme/app/issues/20" ), "the spec stays open, so the next pass finds it again");
-  assert.equal(applyClose(a, stubGh({ fail: ["POST repos/acme/app/issues/20/comments"] }).gh), "couldn't comment on the spec");
-  assert.equal(applyClose(a, stubGh({ fail: ["PATCH repos/acme/app/issues/20"] }).gh), "couldn't close the spec");
+  assert.deepEqual(applyClose(a, stubGh({ fail: ["POST repos/acme/app/issues/20/comments"] }).gh), { why: "couldn't comment on the spec" });
+  assert.deepEqual(applyClose(a, stubGh({ fail: ["PATCH repos/acme/app/issues/20"] }).gh), { why: "couldn't close the spec" });
   const earlier = JSON.stringify({ author_association: "OWNER", body: "The owner closed this spec from the Ship dashboard (2026-12-08T11:00:00.000Z, by `u_1`). The shift closed it" });
   const again = stubGh({ comments: [earlier] });
-  assert.equal(applyClose(a, again.gh), null);
+  assert.deepEqual(applyClose(a, again.gh), { marked: [], left: [], notes: [] });
   assert.ok(!writesOf(again.calls).some((c) => c.method === "POST"));
   const lookalike = stubGh({ comments: [JSON.stringify({ author_association: "NONE", body: JSON.parse(earlier).body })] });
   applyClose(a, lookalike.gh);
   assert.ok(writesOf(lookalike.calls).some((c) => c.method === "POST"), "an untrusted look-alike vouches for nothing");
 });
 
+test("applyClose: a spec:stuck label it can't remove is a note, not a failure: the answer is done once the spec is closed", () => {
+  const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const { gh, calls } = stubGh({ fail: ["DELETE repos/acme/app/issues/20/labels/spec%3Astuck"] });
+  assert.deepEqual(applyClose(a, gh), { marked: [], left: [], notes: ["couldn't remove spec:stuck from the closed #20: remove it by hand"] });
+  assert.ok(writesOf(calls).some((c) => c.method === "PATCH" && c.path === "repos/acme/app/issues/20"), "the spec was closed");
+});
+
+const slicing = (deps) => `## Slicing\n\n- **Depends on:** ${deps}\n`;
+test("applyClose: the specs waiting on the closed spec are marked stuck, naming it, before it closes; building ones are reported", () => {
+  const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const open = [
+    { number: 21, labels: ["spec:waiting"], body: "- **Depends on:** #20" },
+    { number: 22, labels: ["spec:stuck"], body: slicing("#20, #3") },
+    { number: 23, labels: ["spec:building"], body: slicing("#20") },
+    { number: 24, labels: ["spec:ready"], body: slicing("#19") },
+    { number: 25, labels: ["spec:ready"], body: slicing("#20") },
+  ];
+  const { gh, calls } = stubGh({ open });
+  assert.deepEqual(applyClose(a, gh), { marked: [21, 22, 25], left: [23], notes: ["#23 depends on it but is building or in review: left as it is"] });
+  const w = writesOf(calls).map((c) => [c.method, c.path]);
+  assert.deepEqual(w.slice(0, 7), [
+    ["POST", "repos/acme/app/issues/21/comments"], ["POST", "repos/acme/app/issues/21/labels"], ["DELETE", "repos/acme/app/issues/21/labels/spec%3Awaiting"],
+    ["POST", "repos/acme/app/issues/22/comments"],
+    ["POST", "repos/acme/app/issues/25/comments"], ["POST", "repos/acme/app/issues/25/labels"], ["DELETE", "repos/acme/app/issues/25/labels/spec%3Aready"],
+  ]);
+  const status = JSON.parse(writesOf(calls)[0].input).body;
+  assert.match(status, /^<!-- night-shift \{"status":"stuck","shift":"shift","host":"cloud","pr":null,"reason":"its dependency #20 was closed by the owner"\} -->/);
+  assert.equal(stuckCause("its dependency #20 was closed by the owner").cause, "owner", "the dependent's stuck reason is the owner's, never recovered");
+  assert.ok(w.findIndex((x) => x[0] === "PATCH" && x[1] === "repos/acme/app/issues/20") > 6, "the spec closes after its dependents are marked");
+});
+
+test("applyClose: a dependent already marked by an earlier pass isn't commented on again; a failed mark stops before the spec closes", () => {
+  const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const open = [{ number: 21, labels: ["spec:stuck"], body: "- **Depends on:** #20" }];
+  const done = JSON.stringify({ author_association: "OWNER", body: '<!-- night-shift {"status":"stuck","reason":"its dependency #20 was closed by the owner"} -->' });
+  const again = stubGh({ open: [{ ...open[0], labels: ["spec:waiting", "spec:stuck"] }], commentsOf: { 21: [done] } });
+  assert.deepEqual(applyClose(a, again.gh).marked, [21]);
+  assert.deepEqual(writesOf(again.calls).filter((c) => c.path.includes("/21/")).map((c) => c.method), ["DELETE"]);
+  const fails = stubGh({ open: [{ number: 21, labels: ["spec:waiting"], body: "- **Depends on:** #20" }], fail: ["POST repos/acme/app/issues/21/labels"] });
+  assert.deepEqual(applyClose(a, fails.gh), { why: "couldn't label #21 spec:stuck" });
+  assert.ok(!writesOf(fails.calls).some((c) => c.path === "repos/acme/app/issues/20"), "the spec stays open, so the next pass tries again");
+});
+
 // --- writing one answer into its spec (gh injected)
 
 const ans = { id: "acme~app~4", repo: "acme/app", number: 4, pr: 9, line: "- Q?: A", by: "u_1", answeredAt: AT };
 const shiftComment = (line, author_association = "OWNER") => JSON.stringify({ author_association, body: `The owner answered on the Ship dashboard (${AT}, by \`u_1\`). The shift copied the answer into this spec's Owner decisions and resumes the build on #9:\n\n${line}\n` });
-function stubGh({ body = "## Problem\nx\n", comments = [], fail = [] } = {}) {
+function stubGh({ body = "## Problem\nx\n", comments = [], fail = [], open = [], commentsOf = {} } = {}) {
   const calls = [];
   const gh = (args, input) => {
     const path = args.find((x) => x.startsWith("repos/"));
@@ -296,7 +339,10 @@ function stubGh({ body = "## Problem\nx\n", comments = [], fail = [] } = {}) {
     calls.push({ method, path, input });
     if (fail.includes(`${method} ${path}`)) return { status: 1, stdout: "" };
     if (method !== "GET") return { status: 0, stdout: "1\n" };
-    return { status: 0, stdout: path.endsWith("/comments") ? comments.map((c) => `${c}\n`).join("") : `${body}\n` };
+    if (path.includes("/issues?state=open")) return { status: 0, stdout: open.map((i) => `${JSON.stringify(i)}\n`).join("") };
+    const n = path.match(/issues\/(\d+)\/comments$/)?.[1];
+    if (n) return { status: 0, stdout: (commentsOf[n] ?? comments).map((c) => `${c}\n`).join("") };
+    return { status: 0, stdout: `${body}\n` };
   };
   return { gh, calls };
 }
@@ -462,7 +508,7 @@ test("cli: Close closes the spec and its draft PR, and prints it under closed", 
   save(home, "acme~app~20", { option: "close", answeredAt: AT, by: "u_1" });
   const { gh, writes } = fakeGh(home, {});
   const out = JSON.parse(runTried(home, gh).stdout);
-  assert.deepEqual(out, { apply: [], closed: [{ id: "acme~app~20", repo: "acme/app", number: 20, pr: 30 }], left: [] });
+  assert.deepEqual(out, { apply: [], closed: [{ id: "acme~app~20", repo: "acme/app", number: 20, pr: 30, marked: [], notes: [] }], left: [] });
   assert.deepEqual(writes().map((c) => [c.method, c.path]), [
     ["POST", "repos/acme/app/issues/20/comments"], ["PATCH", "repos/acme/app/pulls/30"], ["PATCH", "repos/acme/app/issues/20"], ["DELETE", "repos/acme/app/issues/20/labels/spec%3Astuck"],
   ]);

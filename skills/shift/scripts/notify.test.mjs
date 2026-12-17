@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { tokenState, checkToken, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT, STARTS, pushMessage, decisionCategory } from "./notify.mjs";
+import { tokenState, checkToken, isDecision, decisionWaits, notifyPlan, tokenPlan, notificationArgv, holdForToken, tokenFailing, NOTIFY_SCRIPT, STARTS, pushMessage, decisionCategory, decisionKind } from "./notify.mjs";
 import { renderStatus, tokenLines } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
@@ -166,14 +166,23 @@ test("push: a decision's phone message leads with what to do and carries only th
 });
 
 test("push: a category that isn't a few plain words is left out, and the message stays one line under 200 characters", () => {
-  for (const reason of ["crucial (<b>x</b>): y", "crucial (a`b): y", "crucial (" + "x".repeat(60) + "): y", "needs-person finding: sign-off\nnext line"]) {
+  for (const reason of ["crucial (<b>x</b>): y", "crucial (a`b): y", "crucial (" + "x".repeat(60) + "): y"]) {
     const [n] = notifyPlan({}, [{ repo: "acme/app", stuck: [stuckIssue(4, reason)] }]).send;
     assert.equal(n.push, "Decide acme/app#4: a crucial question waits on the Ship dashboard.", reason);
   }
-  const long = pushMessage({ kind: "decision", repo: `${"o".repeat(39)}/${"r".repeat(100)}`, number: 1234567890, category: "c".repeat(40) });
+  const long = pushMessage({ kind: "decision", repo: `${"o".repeat(39)}/${"r".repeat(100)}`, number: 1234567890, wait: { kind: "question", category: "c".repeat(40) } });
   assert.ok(long.length < 200 && !long.includes("\n"), long.length);
   assert.equal(decisionCategory("crucial (scope): which?"), "scope");
   assert.equal(pushMessage({ kind: "decision", repo: "not a repo", number: 4 }), null);
+});
+
+test("push: the message names the real kind of wait: a crucial question, a review finding for a person, a sign-off", () => {
+  const push = (reason) => notifyPlan({}, [{ repo: "acme/app", stuck: [stuckIssue(4, reason)] }]).send[0].push;
+  assert.equal(push("crucial (scope): which archive?"), "Decide acme/app#4: a crucial question (scope) waits on the Ship dashboard.");
+  assert.equal(push("needs-person finding: F2 the cache key\nnext line"), "Decide acme/app#4: a review finding that needs a person waits on the Ship dashboard.");
+  assert.equal(push("crucial (security and access): needs sign-off"), "Decide acme/app#4: a sign-off (security and access) waits on the Ship dashboard.");
+  assert.equal(push("choose between the two layouts"), "Decide acme/app#4: a decision waits on the Ship dashboard.");
+  assert.deepEqual(decisionKind("contradicts the spec's 'x': needs a person"), { kind: "finding", category: null });
 });
 
 test("push: one per failing-login episode, as the desktop notification", () => {

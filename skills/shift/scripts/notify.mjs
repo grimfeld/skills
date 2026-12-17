@@ -6,7 +6,7 @@
 // Each notification also comes with a phone message in `push`, which the pass sends with Claude
 // Code's PushNotification tool (it reaches the phone when the session has Remote Control): one
 // line under 200 characters, leading with what to do, built from the repo, the number and the
-// parsed category only, never from issue or PR text (pushMessage).
+// kind of wait and its parsed category only, never from issue or PR text (pushMessage).
 // shift.mjs hands these command lines here.
 //
 //   token
@@ -133,23 +133,39 @@ const DECISION_TITLE = "Ship: a decision waits for you";
 
 // --- the phone message
 
-// The category build-spec names a crucial question by ("crucial (<category>)"), when it is a few
-// plain words; else none. It is the only part of a stuck reason a phone message carries.
+// The category build-spec or pr-review names a decision by ("crucial (<category>)"), when it is a
+// few plain words; else none. With the wait's kind, it is the only part of a stuck reason a phone
+// message carries.
 export function decisionCategory(reason) {
   const c = String(reason ?? "").match(/\bcrucial \(([^)]{1,40})\)/i)?.[1]?.trim() ?? "";
   return /^[A-Za-z][A-Za-z0-9 -]*$/.test(c) ? c.toLowerCase() : null;
 }
 
+// What kind of decision a stuck reason (isDecision's) waits on, in a few fixed words: a sign-off
+// (pr-review's "needs sign-off"), a review finding that needs a person (pr-review's needs-person),
+// a crucial question (build-spec's "crucial (<category>)"), else a decision. → {kind, category}.
+export function decisionKind(reason) {
+  const r = String(reason ?? "");
+  const category = decisionCategory(r);
+  if (/sign-off/i.test(r)) return { kind: "sign-off", category };
+  if (/needs-person|needs a person/i.test(r)) return { kind: "finding", category };
+  if (/\bcrucial\b/i.test(r)) return { kind: "question", category };
+  return { kind: "decision", category: null };
+}
+const WAIT_WORDS = { "sign-off": "a sign-off", finding: "a review finding that needs a person", question: "a crucial question", decision: "a decision" };
+
 // One phone message, for PushNotification: one line under 200 characters, what to do first, from
-// fixed words, the repo, the number, the token state and the category alone. n: {kind: decision,
-// repo, number, category?} or {kind: token, state}. → the message, or null for anything else.
+// fixed words, the repo, the number, the token state and the wait's kind and category alone.
+// n: {kind: decision, repo, number, wait: decisionKind's} or {kind: token, state}. → the message,
+// or null for anything else.
 export const PUSH_MAX = 199;
 export function pushMessage(n) {
   if (n?.kind === "token" && FAILING.includes(n.state)) {
     return n.state === "missing" ? "Run gh auth login: the shift's gh isn't logged in, so it starts nothing." : "Run gh auth login: the shift's gh login expired, so it starts nothing.";
   }
   if (n?.kind !== "decision" || !isRepo(n.repo) || !Number.isInteger(n.number) || n.number <= 0) return null;
-  const what = n.category ? `a crucial question (${n.category})` : "a crucial question";
+  const words = WAIT_WORDS[n.wait?.kind] ?? WAIT_WORDS.decision;
+  const what = n.wait?.category && n.wait.kind !== "decision" ? `${words} (${n.wait.category})` : words;
   return `Decide ${n.repo}#${n.number}: ${what} waits on the Ship dashboard.`.slice(0, PUSH_MAX);
 }
 
@@ -164,7 +180,7 @@ export function notifyPlan(notified, repos) {
   const send = [];
   for (const w of decisionWaits(repos)) {
     if (seen[w.key] !== w.at) {
-      const push = pushMessage({ kind: "decision", repo: w.repo, number: w.number, category: decisionCategory(w.why) });
+      const push = pushMessage({ kind: "decision", repo: w.repo, number: w.number, wait: decisionKind(w.why) });
       send.push({ title: DECISION_TITLE, message: plain(`${w.repo}#${w.number}: ${w.why}`, 160), push });
     }
     decisions[w.key] = w.at;
