@@ -10,7 +10,7 @@ import { parseBuildEnvironment } from "../../build-spec/scripts/environment-chec
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "cloud-setup.sh");
-const repo = join(here, "..", "..", "..");
+const repo = join(here, "..", "..", "..", "..");
 
 // A temp folder holding shipping.md. md is its text, or a function of the folder giving it (for marker paths).
 function project(md) {

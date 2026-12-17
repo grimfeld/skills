@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "render.mjs");
 const templates = join(here, "..", "templates");
-const repo = join(here, "..", "..", "..");
+const repo = join(here, "..", "..", "..", "..");
 const thisRepo = join(here, "this-repo.values.json");
 
 const render = (template, values) => spawnSync("node", [script, template, values], { encoding: "utf8" });
@@ -276,7 +276,7 @@ test("shipping.md version 11: the Build cap line under Shift, approval pinned to
 });
 
 test("this repo's own shipping.md and ship.yml are the current templates rendered with its values", () => {
-  const root = join(templates, "..", "..", "..");
+  const root = join(templates, "..", "..", "..", "..");
   assert.equal(render(join(templates, "shipping.md"), thisRepo).stdout, readFileSync(join(root, "docs", "agents", "shipping.md"), "utf8"));
   assert.equal(readFileSync(join(root, ".github", "workflows", "ship.yml"), "utf8").split("\n")[0], "# ship.yml version: 11");
 });

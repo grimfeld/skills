@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "ship",
-      "source": "./",
+      "source": "./plugin",
       "description": "Skills that take an idea to production: grill it into a spec, slice it, build it in the cloud, review it, ship it."
     }
   ]

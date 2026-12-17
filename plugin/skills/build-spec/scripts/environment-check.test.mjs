@@ -295,7 +295,7 @@ test("CLI environment: reads shipping.md on stdin", () => {
 });
 
 test("environment: this repo's shipping.md declares an environment for every tool its checks use", () => {
-  const md = readFileSync(join(dirname(script), "..", "..", "..", "docs", "agents", "shipping.md"), "utf8");
+  const md = readFileSync(join(dirname(script), "..", "..", "..", "..", "docs", "agents", "shipping.md"), "utf8");
   const out = parseBuildEnvironment(md);
   assert.equal(out.declared, true);
   assert.deepEqual(out.warnings, []);
