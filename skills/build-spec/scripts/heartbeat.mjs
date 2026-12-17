@@ -16,8 +16,8 @@
 //     for an unattended run; fix-me runs it. Prints {heartbeat: <path>|null, reason?}: null without a session id
 //     (CLAUDE_CODE_SESSION_ID), with an unsafe folder, or with SHIP_HEARTBEAT=off.
 //   heartbeat.mjs ensure
-//     Starts the loop again when this session started one that has died and hasn't ended (build-spec.mjs ci-wait
-//     calls it on every poll). Prints nothing.
+//     Starts the loop again when this session started one that has died and hasn't ended. build-spec.mjs calls it
+//     on every command but start and on each ci-wait poll, and token-usage.mjs on every mark. Prints nothing.
 //   heartbeat.mjs run
 //     The loop, started by start or ensure. It beats at once and then every BEAT_MS ($SHIP_HEARTBEAT_SECONDS in
 //     tests), and ends, recording why in the state file's "ended", when no spec of the run has an open dispatch by

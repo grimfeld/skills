@@ -154,7 +154,9 @@ test("recover: a build crashed by its heartbeat is resumed on its PR, or rebuilt
   // Crashed while still spec:ready (before its start relabelled it), with no PR: rebuilt, its dispatch ended first.
   const ready = { repos: [{ repo: "acme/app", issues: [issue(7, ["spec:ready"], [beating(180, 90)])], stuck: [], prs: [] }] };
   const r = recoveryPlan(ready, { now: NOW, free: 0 }).recover;
-  assert.deepEqual(r.map((x) => [x.state, x.action, x.relabel]), [["crashed", "rebuild", "spec:ready"]]);
+  assert.deepEqual(r.map((x) => [x.state, x.action, x.relabel, x.readd]), [["crashed", "rebuild", "spec:ready", true]]);
+  // On spec:building, the plain relabel fires the routine: no readd.
+  assert.equal(rebuilt.recover[0].readd, undefined);
   assert.match(recoveryStatus({ ...r[0], did: "rebuild" }), /"status":"not-started"/);
   // A fresh heartbeat: nothing to recover.
   assert.deepEqual(recoveryPlan(input([beating(180, 10)], pr), { now: NOW, free: 1 }).recover, []);

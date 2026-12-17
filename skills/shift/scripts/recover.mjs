@@ -150,7 +150,7 @@ const depBuilt = (d) => isObject(d) && ((d.state === "closed" && (d.state_reason
 // limitReset (the account's usage-limit reset still ahead, or null), now.
 // → null (nothing to recover: running, reported ready or environment, a guess) or
 //   {action: resume|rebuild|redispatch|try-again|nudge|gave-up|wait|report|owner, cause, attempt,
-//    fallback?, relabel?, on?, attempts, why}.
+//    fallback?, relabel?, readd? (relabel is spec:ready and the spec already has it), on?, attempts, why}.
 // Dispatching actions (resume, rebuild, redispatch) and Try again wait while the account is out of
 // quota. A resume of a stuck build takes a free slot; a crashed or limit-stopped one still holds its own.
 export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitReset = null, now = new Date() } = {}) {
@@ -159,7 +159,10 @@ export function chooseRecovery(b, { issue = null, deps = {}, free = 0, limitRese
   const state = recoveryState(issue);
   const base = { attempts: state.attempts };
   const next = state.count + 1;
-  const out = (action, cause, extra = {}) => ({ ...base, action, cause, attempt: 0, why: "", ...extra });
+  // readd: the spec already carries spec:ready (it crashed before its start relabelled it), so the shift
+  // removes and adds it again: only a newly added label fires the build routine.
+  const readd = (extra) => (extra.relabel === "spec:ready" && labelNames(issue ?? {}).includes("spec:ready") ? { readd: true } : {});
+  const out = (action, cause, extra = {}) => ({ ...base, action, cause, attempt: 0, why: "", ...extra, ...readd(extra) });
   const outOfQuota = limitReset && Date.parse(limitReset) > now.getTime();
   const canResume = b.kind !== "bug" && b.pr; // fix-me has no resume; a resume needs the build's PR
   const giveUp = (cause, why) => out("gave-up", cause, { relabel: "spec:stuck", why });
