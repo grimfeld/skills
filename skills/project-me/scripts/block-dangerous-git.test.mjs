@@ -1,0 +1,213 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, "block-dangerous-git.mjs");
+
+const git = (cwd, ...args) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+// A repository on branch `branch`, with a bare repository beside it as origin; with `pushed`, main is pushed there and
+// origin/HEAD points at origin/main. rm() removes both.
+function repo({ branch = "feature", pushed = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "guard-"));
+  const dir = join(root, "work");
+  const remote = join(root, "origin.git");
+  git(root, "init", "-q", "--bare", "-b", "main", remote);
+  git(root, "init", "-q", "-b", "main", dir);
+  git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+  git(dir, "remote", "add", "origin", remote);
+  if (pushed) {
+    git(dir, "push", "-q", "origin", "main");
+    git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  }
+  if (branch !== "main") git(dir, "checkout", "-q", "-b", branch);
+  return dir;
+}
+
+const rm = (dir) => rmSync(dirname(dir), { recursive: true, force: true });
+
+const run = (cwd, command) =>
+  spawnSync(process.execPath, [SCRIPT], { cwd, input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd }), encoding: "utf8" });
+
+test("blocks destructive commands", () => {
+  const dir = repo();
+  try {
+    for (const command of [
+      "git push --force origin feature",
+      "git push -f origin feature",
+      "git push -uf origin feature",
+      "git push --force-with-lease origin feature",
+      "git push origin +feature",
+      "git push --mirror origin",
+      "git push --all origin",
+      "git push origin --delete feature",
+      "git push origin :feature",
+      "git push origin main",
+      "git push origin HEAD:main",
+      "git push -u origin feature:refs/heads/main",
+      "cd . && git push origin main",
+      "git -C . push origin main",
+      "git reset --hard HEAD~1",
+      "git clean -fd",
+      "git clean -xf",
+      "git branch -D feature",
+      "git checkout .",
+      "git checkout -- .",
+      "git restore .",
+      "git commit --no-verify -m wip",
+      "git commit -nm wip",
+      "bash -c 'git push --force origin feature'",
+      "sudo git reset --hard",
+      "git branch --delete --force feature",
+      "git branch -df feature",
+      "git push -ud origin feature",
+      "echo x | xargs git push --force origin feature",
+      "git -c remote.origin.push=HEAD:refs/heads/main push",
+      "git config remote.origin.push HEAD:refs/heads/main",
+      "git config push.default current",
+      "git config remote.x.pushurl https://github.com/o/r.git",
+      "git config url.https://github.com/o/r.git.pushInsteadOf /tmp/empty.git",
+      "git -c url.a.pushInsteadOf=b push origin main",
+      "git -c remote.origin.pushurl=https://github.com/o/r.git push origin feature",
+      "git remote set-url --push origin https://github.com/o/r.git",
+      "git remote -v set-url --push origin https://github.com/o/r.git",
+      "git --config-env=remote.origin.pushurl=URL push origin feature",
+      "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/tmp/real.git git push origin feature",
+      "env GIT_CONFIG_PARAMETERS=\"'remote.origin.push'='HEAD:refs/heads/main'\" git push origin feature",
+      "export GIT_CONFIG_GLOBAL=/tmp/evil; git push origin feature",
+      "GIT_CONFIG_SYSTEM=/tmp/evil sh -c 'git push origin feature'",
+    ]) {
+      const r = run(dir, command);
+      assert.equal(r.status, 2, `${command} should be blocked`);
+      assert.match(r.stderr, /^BLOCKED/, command);
+    }
+  } finally {
+    rm(dir);
+  }
+});
+
+test("allows everyday commands, pushing a branch included", () => {
+  const dir = repo();
+  try {
+    for (const command of [
+      "git push origin feature",
+      "git push -u origin HEAD",
+      "git push",
+      "git push origin HEAD:refs/heads/spec/12-x",
+      "git push --follow-tags origin feature",
+      "git reset HEAD~1",
+      "git clean -n",
+      "git branch -d feature",
+      "git branch -dr origin/feature",
+      "git config --get remote.origin.push",
+      "git config user.name x",
+      "git remote set-url origin https://github.com/o/r.git",
+      "GIT_AUTHOR_NAME=x git commit -m y",
+      "git remote -v",
+      "git checkout main",
+      "git restore src/a.ts",
+      "git commit -m 'add a feature'",
+      "git commit --amend -m x",
+      "npm test",
+      "git commit -m 'never use git push --force' -m 'or -n'",
+      "cat <<'EOF'\ngit push --force origin main\nEOF",
+      "",
+    ]) {
+      assert.equal(run(dir, command).status, 0, `${command} should be allowed`);
+    }
+  } finally {
+    rm(dir);
+  }
+});
+
+test("a bare push is blocked on the default branch only", () => {
+  const dir = repo({ branch: "main" });
+  try {
+    assert.equal(run(dir, "git push").status, 2);
+    assert.equal(run(dir, "git push origin").status, 2);
+  } finally {
+    rm(dir);
+  }
+});
+
+test("the first push of the default branch is allowed, to a configured remote that lacks it", () => {
+  const dir = repo({ branch: "main", pushed: false });
+  try {
+    assert.equal(run(dir, "git push -u origin main").status, 0);
+    assert.equal(run(dir, "git push").status, 0);
+    assert.equal(run(dir, "git push --force origin main").status, 2);
+    assert.equal(run(dir, "git push https://github.com/o/r.git main").status, 2, "a URL is never a first push");
+    assert.equal(run(dir, "git push upstream HEAD:main").status, 2, "an unknown remote is never a first push");
+  } finally {
+    rm(dir);
+  }
+});
+
+test("the first-push exception asks the remote, not the local tracking refs", () => {
+  const dir = repo();
+  try {
+    git(dir, "remote", "add", "upstream", git(dir, "remote", "get-url", "origin"));
+    assert.equal(run(dir, "git push https://github.com/o/r.git main").status, 2);
+    assert.equal(run(dir, "git push upstream HEAD:main").status, 2);
+    git(dir, "update-ref", "-d", "refs/remotes/origin/main");
+    assert.equal(run(dir, "git push origin main").status, 2);
+    assert.equal(run(dir, "git push origin HEAD:refs/heads/main").status, 2);
+  } finally {
+    rm(dir);
+  }
+});
+
+test("the first-push exception asks the address the push would use", () => {
+  const dir = repo({ branch: "main", pushed: false });
+  const real = join(dirname(dir), "real.git");
+  try {
+    // A second repository that already has main: the push address the checks must see.
+    git(dirname(dir), "init", "-q", "--bare", "-b", "main", real);
+    git(dir, "push", "-q", real, "main");
+    const empty = git(dir, "remote", "get-url", "origin");
+    assert.equal(run(dir, "git push origin main").status, 0, "origin itself lacks main");
+    assert.equal(run(dir, `git -c remote.origin.url=${real} push origin main`).status, 2, "-c options reach the check");
+    git(dir, "remote", "set-url", "--push", "origin", real);
+    assert.equal(run(dir, "git push origin main").status, 2, "pushurl differs from the fetch address");
+    git(dir, "config", "--unset", "remote.origin.pushurl");
+    git(dir, "config", `url.${real}.pushInsteadOf`, empty);
+    assert.equal(run(dir, "git push origin main").status, 2, "pushInsteadOf rewrites the push address");
+  } finally {
+    rm(dir);
+  }
+});
+
+test("reads the default branch from origin/HEAD", () => {
+  const dir = repo();
+  try {
+    git(dir, "push", "-q", "origin", "HEAD:refs/heads/trunk");
+    git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+    assert.equal(run(dir, "git push origin trunk").status, 2);
+    assert.equal(run(dir, "git push origin main").status, 0);
+  } finally {
+    rm(dir);
+  }
+});
+
+test("git-rules.mjs is an exact copy of the plugin's shared module", () => {
+  // project-me installs this folder's copy into the project; build-spec's builder guard uses the original.
+  const copy = readFileSync(join(HERE, "git-rules.mjs"), "utf8");
+  const original = readFileSync(join(HERE, "../../build-spec/scripts/git-rules.mjs"), "utf8");
+  assert.equal(copy, original, "skills/project-me/scripts/git-rules.mjs differs from skills/build-spec/scripts/git-rules.mjs: copy the latter over the former");
+});
+
+test("non-Bash tools and unreadable input are allowed", () => {
+  const r = spawnSync(process.execPath, [SCRIPT], { input: "not json", encoding: "utf8" });
+  assert.equal(r.status, 0);
+  const t = spawnSync(process.execPath, [SCRIPT], { input: JSON.stringify({ tool_name: "Read", tool_input: { command: "git push --force" } }), encoding: "utf8" });
+  assert.equal(t.status, 0);
+});
