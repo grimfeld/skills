@@ -131,7 +131,7 @@ Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:b
 comments or a review, label it **`changes-requested`** and run `/ship:build-spec #<pr> adjust`: it changes the PR on
 its own branch. To rebuild it from scratch instead, close the PR
 and relabel its spec `spec:ready`. A spec the shift gave up on can be closed with **Close** on the Ship dashboard: the
-shift closes it as not planned with its draft PR, then labels each `spec:waiting` or `spec:ready` spec that depends on it
+shift closes it as not planned with its draft PR, then labels each `spec:waiting`, `spec:ready` or `spec:queued` spec that depends on it
 `spec:stuck`, with the reason "its dependency #n was closed by the owner".
 
 ## Design labels

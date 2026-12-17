@@ -319,6 +319,26 @@ test("applyClose: once the spec is closed, the specs waiting on it are marked st
   assert.doesNotMatch(kept, /night-shift/, "an already stuck dependent keeps its own stuck reason");
 });
 
+test("applyClose: a queued dependent is marked stuck like a ready one, so it's never promoted; a draft gets its own note", () => {
+  const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
+  const open = [
+    { number: 26, labels: ["spec:queued"], body: slicing("#20") },
+    { number: 27, labels: ["spec:draft"], body: slicing("#20") },
+    { number: 28, labels: ["spec:in-review"], body: slicing("#20") },
+  ];
+  const { gh, calls } = stubGh({ open });
+  assert.deepEqual(applyClose(a, gh), { marked: [26], noted: [], left: [27, 28], notes: [
+    "#27 depends on it but is a draft: left as is",
+    "#28 depends on it but is building or in review: left as it is",
+  ] });
+  const w = writesOf(calls);
+  assert.deepEqual(w.filter((c) => c.path.includes("/26/")).map((c) => [c.method, c.path]), [
+    ["POST", "repos/acme/app/issues/26/comments"], ["POST", "repos/acme/app/issues/26/labels"], ["DELETE", "repos/acme/app/issues/26/labels/spec%3Aqueued"],
+  ]);
+  assert.match(JSON.parse(w.find((c) => c.path === "repos/acme/app/issues/26/comments").input).body, /"reason":"its dependency #20 was closed by the owner"/);
+  assert.ok(!w.some((c) => /\/(27|28)\//.test(c.path)), "a draft and a PR in review are left as they are");
+});
+
 test("applyClose: a failed close tells no dependent; a dependent it can't tell is a note, the spec stays closed and the answer done", () => {
   const a = { repo: "acme/app", number: 20, pr: null, by: "u_1", answeredAt: "2026-12-08T11:00:00.000Z" };
   const open = [{ number: 21, labels: ["spec:waiting"], body: "- **Depends on:** #20" }];

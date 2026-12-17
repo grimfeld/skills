@@ -254,13 +254,13 @@ function trustedComment(stdout, test) {
 export const closedDependencyReason = (n) => `its dependency #${Number(n)} was closed by the owner`;
 // The comment a dependent already stuck gets instead: its own stuck reason stays.
 const closedDependencyNote = (n) => `shift: #${Number(n)}, which this spec depends on, was closed by the owner from the Ship dashboard.`;
-// The open specs a closed spec held up that can't build without it and get marked stuck: waiting or
-// ready. One already stuck keeps its reason and gets a comment; one building or in review is reported.
-const MARKED = ["spec:waiting", "spec:ready"];
+// The open specs a closed spec held up that can't build without it and get marked stuck: waiting,
+// ready or queued (one past the build cap would be promoted and built). One already stuck keeps its
+// reason and gets a comment; a draft, or one building or in review, is reported and left as is.
+const MARKED = ["spec:waiting", "spec:ready", "spec:queued"];
 
-// Tells one spec that waits on a closed spec, unless an earlier pass did. A waiting or ready one gets
-// a stuck status naming the closed dependency, then spec:stuck on and spec:waiting and spec:ready
-// off, so it shows in Decide instead of waiting for good. One already stuck keeps its own stuck
+// Tells one spec that waits on a closed spec, unless an earlier pass did. A waiting, ready or queued
+// one gets a stuck status naming the closed dependency, then spec:stuck on and its MARKED label off, so it shows in Decide instead of waiting for good. One already stuck keeps its own stuck
 // reason (a decision it waits on stays shown) and gets a comment naming the closed dependency.
 // dep: {number, labels}. → null when done, else why.
 function markDependent(a, dep, gh) {
@@ -293,7 +293,7 @@ function markDependent(a, dep, gh) {
 // (markDependent), and its spec:stuck label removed (so the dashboard reads it as neither stuck nor
 // landed). Each of those that fails is a note for the pass's report; the spec stays closed.
 // → {why}, or {marked (dependents marked stuck), noted (dependents already stuck, commented on),
-// left (dependents building or in review), notes}.
+// left (dependents that are drafts, building or in review), notes}.
 export function applyClose(a, gh) {
   const issue = `repos/${a.repo}/issues/${a.number}`;
   const comments = gh(["--paginate", `${issue}/comments`, "--jq", ".[] | {author_association, body}"]);
@@ -310,7 +310,12 @@ export function applyClose(a, gh) {
   for (const { number } of blockedSpecs(a.repo, a.number, issues)) {
     const dep = issues.find((i) => i.number === number);
     const stuck = dep.labels.includes("spec:stuck");
-    if (!stuck && !dep.labels.some((l) => MARKED.includes(l))) { out.left.push(number); out.notes.push(`#${number} depends on it but is building or in review: left as it is`); continue; }
+    if (!stuck && !dep.labels.some((l) => MARKED.includes(l))) {
+      out.left.push(number);
+      out.notes.push(dep.labels.includes("spec:draft") && !dep.labels.some((l) => l === "spec:building" || l === "spec:in-review")
+        ? `#${number} depends on it but is a draft: left as is` : `#${number} depends on it but is building or in review: left as it is`);
+      continue;
+    }
     const why = markDependent(a, dep, gh);
     if (why) out.notes.push(`${why}: tell it by hand that #${a.number} is closed`);
     else (stuck ? out.noted : out.marked).push(number);
