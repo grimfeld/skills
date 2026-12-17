@@ -67,7 +67,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/setup-ship/SKILL.md` and follow it in this se
 
 - **Merge method:** merge. **Required checks:** `check`; it ran on the foundation and runs on setup-ship's own PR, which merges before the ruleset is applied. **Local checks:** the task tier's commands. **Bookkeeping files:** none.
 - **Try it:** Previews from the host (or "none"), Run a branch and Serve from the scaffold's dev script, as setup-ship's step 1.4 would propose them.
-- **Build environment:** `cloud`, 1, the image if the stack uses one, Setup installing each toolchain and the hook manager (skipping what is installed), Check proving each, Mac only none unless the stack has a desktop build.
+- **Build environment:** Image: the stack's image if it uses one, else none. Setup: installing each toolchain and the hook manager, skipping what is installed. Check: proving each.
 
 Setup-ship still shows its own plan and asks its own yes: it changes GitHub settings this session didn't show. If its `SKILL.md` can't be read, end by telling the owner to run `/ship:setup-ship`.
 
