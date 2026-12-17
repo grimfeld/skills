@@ -13,8 +13,10 @@
 // A head that no longer contains the approved one was force-pushed (or reset): refused.
 // When the push history doesn't reach back to the label (an old branch, or an API that refuses), it
 // falls back to the commits' committer dates (after the label: pushed after it) and the PR's
-// `head_ref_force_pushed` events. Committer dates are written by whoever made the commit, so the
-// output says which signal decided (`by`).
+// `head_ref_force_pushed` events. Committer dates are written by whoever made the commit, so a commit
+// made before the label and pushed after it looks old: this fallback can refuse, never approve. With
+// nothing to refuse it is `unknown`. A comparison GitHub cut short (more commits than one page holds)
+// is `unknown` too, rather than a list that may miss one.
 //
 // land's own commits don't count: its merges of the default branch and its CI fixes. They are known
 // by what land records, never by commit message text: the `sha` in land's `<!-- land {…} -->` marker
@@ -29,7 +31,8 @@
 //       verdict "approved": nothing was pushed after the label but land's own commits;
 //       verdict "refused":  commits pushed after it (commits), or a force-push (reason "force-pushed");
 //                           comment is the body to post (a `land` marker first) when removing `ship`;
-//       verdict "unknown":  no `ship` label event to pin to (reason). land stops the PR, keeping `ship`.
+//       verdict "unknown":  no `ship` label event to pin to, no push history reaching back to it and nothing
+//                           dated after it, or a comparison cut short (reason). land stops the PR, keeping `ship`.
 //     by: "push-history" or "commit-dates". Exits 1, printing `approval: <why>`, when GitHub can't be read.
 
 import { spawnSync } from "node:child_process";
@@ -79,12 +82,15 @@ export function landShas(comments, at) {
 }
 
 // The decision. labelled: labelledAt's; approved: headAt's (null: fall back to commit dates); head: the PR's
-// head SHA; since: the approved head's comparison with the head ({status, shas}) or null without one;
-// onBranch: the head's commits not on the default branch ([{sha, date, author}]); land: landShas';
+// head SHA; since: the approved head's comparison with the head ({status, shas, total}) or null without one;
+// onBranch: the head's commits not on the default branch ([{sha, date, author}]); onBranchTotal: how many
+// there are (GitHub's total_commits: more than onBranch lists means it was cut short); land: landShas';
 // forcePushes: the PR's head_ref_force_pushed event times.
-export function decide({ labelled, approved, head, since, onBranch = [], land = new Set(), forcePushes = [] }) {
+export function decide({ labelled, approved, head, since, onBranch = [], onBranchTotal = onBranch.length, land = new Set(), forcePushes = [] }) {
   const base = { labelled_at: labelled, approved: approved ?? null, by: approved ? "push-history" : "commit-dates", commits: [], reason: null };
   if (!labelled) return { ...base, verdict: "unknown", by: null, reason: "no `ship` label event to pin the approval to" };
+  const cut = onBranchTotal > onBranch.length || (since && since.total > (since.shas ?? []).length);
+  if (cut && !(approved && (approved === head || since?.status === "identical"))) return { ...base, verdict: "unknown", reason: "more commits than GitHub's comparison lists: check them by hand" };
   const theirs = (c) => !land.has(c.sha);
   const show = (list) => list.map(({ sha, author }) => ({ sha, author: author ?? null }));
   if (approved) {
@@ -95,7 +101,8 @@ export function decide({ labelled, approved, head, since, onBranch = [], land = 
   }
   const fresh = onBranch.filter((c) => time(c.date) > time(labelled)).filter(theirs);
   if ((forcePushes ?? []).some((t) => time(t) > time(labelled))) return { ...base, verdict: "refused", reason: "force-pushed", commits: show(fresh) };
-  return fresh.length ? { ...base, verdict: "refused", reason: "pushed-after-approval", commits: show(fresh) } : { ...base, verdict: "approved" };
+  if (fresh.length) return { ...base, verdict: "refused", reason: "pushed-after-approval", commits: show(fresh) };
+  return { ...base, verdict: "unknown", reason: "the branch's push history doesn't reach back to the label, and commit dates can't prove nothing came after it" };
 }
 
 // The comment land posts on a refused PR, its marker first. Only SHAs, logins and times: nothing a pusher wrote.
@@ -135,11 +142,11 @@ export function check(repo, pr, head, def) {
   const activity = tryGh(["api", "--paginate", `repos/${repo}/activity?ref=refs/heads/${ref}&per_page=100`, "--jq", ".[] | {after, timestamp}"]);
   const approved = activity === null ? null : headAt(lines(activity), labelled);
   const cmp = (from, jq) => JSON.parse(gh(["api", `repos/${repo}/compare/${from}...${head}`, "--jq", jq]));
-  const onBranch = cmp(def, "[.commits[] | {sha, date: .commit.committer.date, author: .author.login}]");
-  const since = approved && approved !== head ? cmp(approved, "{status, shas: [.commits[].sha]}") : null;
+  const branch = cmp(def, "{total: .total_commits, commits: [.commits[] | {sha, date: .commit.committer.date, author: .author.login}]}");
+  const since = approved && approved !== head ? cmp(approved, "{status, total: .total_commits, shas: [.commits[].sha]}") : null;
   const land = landShas(lines(gh(["api", "--paginate", `repos/${repo}/issues/${pr}/comments`, "--jq",
     `.[] | select(.body | startswith("<!-- land ")) | {author_association, created_at, marker: (.body | split("\\n")[0])}`])), labelled);
-  const d = decide({ labelled, approved, head, since, onBranch, land, forcePushes: events.filter((e) => e.event === "head_ref_force_pushed").map((e) => e.created_at) });
+  const d = decide({ labelled, approved, head, since, onBranch: branch.commits, onBranchTotal: branch.total, land, forcePushes: events.filter((e) => e.event === "head_ref_force_pushed").map((e) => e.created_at) });
   return { pr, ...d, comment: d.verdict === "refused" ? refusalComment(repo, pr, d) : null };
 }
 

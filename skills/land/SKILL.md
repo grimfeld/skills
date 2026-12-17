@@ -81,7 +81,7 @@ Read the PR again (with the filter from step 2). If it's closed, a draft, or no 
 node ${CLAUDE_PLUGIN_ROOT}/skills/land/scripts/approval.mjs check --repo <owner>/<repo> <n> --head <sha> --default <default>
 ```
 
-`<sha>` is the head you just read. The script finds the head at the label from the branch's push history (else from commit dates, saying so in `by`), and knows your commits only by the `sha` in your own `<!-- land {…} -->` records (4.2, 4.3, 4.4.1), never by a commit message. It prints a `verdict`:
+`<sha>` is the head you just read. The script finds the head at the label from the branch's push history. Without that history it judges by commit dates and force-push events, which can refuse a PR but never approve one (`unknown` then), and a comparison GitHub cut short is `unknown` too. It knows your commits only by the `sha` in your own `<!-- land {…} -->` records (4.2, 4.3, 4.4.1), never by a commit message. It prints a `verdict`:
 - **`approved`:** go on (4.2).
 - **`refused`:** remove `ship` (`gh api -X DELETE repos/{owner}/{repo}/issues/<n>/labels/ship`), post its `comment` as is, from a file (`gh api repos/{owner}/{repo}/issues/<n>/comments -F body=@<file>`), and skip the PR with "refused: pushed after approval" (or "refused: force-pushed after approval"), naming its `commits`. Its children wait ("waiting on #<parent>, refused"). Adding `ship` again approves the new head.
 - **`unknown`,** or the script fails: stop the PR (4.6) with reason `approval` ("couldn't tell what `ship` approved: <its reason or error>"), keeping `ship`.
@@ -90,6 +90,7 @@ node ${CLAUDE_PLUGIN_ROOT}/skills/land/scripts/approval.mjs check --repo <owner>
 
 Follow "Merge in" of `${CLAUDE_PLUGIN_ROOT}/references/merge-default-in.md` in your worktree, with `land` as the caller:
 - **Its stop** is stopping the PR (4.6), posting the reference's comment for that reason.
+- **Its start** is the `<sha>` 4.1's approval check passed: `git checkout -q --detach <sha>`, never `origin/<head>`, so you merge only the head you checked. After a rejected push (the branch moved), read the PR's head again and run 4.1's approval check on it before merging it: `refused` or `unknown` is handled as 4.1 says and ends this PR; `approved` makes it the new `<sha>`.
 - **Its marker** is `<!-- land {…} -->`, with the JSON the reference gives (`<!-- land {"status":"stopped","reason":"push-rejected"} -->`).
 - **Its note,** by comment: `push-rejected`, "`ship` stays on. The next `/ship:land` tries again."; `contradiction`, "The next `/ship:land` lands it. `ship` stays on."; `conflict`, "Run `/ship:land` again. `ship` stays on."; the resolution comment, "`ship` stays on: it lands once its checks pass."
 - **Its record,** posted as in 4.6 right after a merge you pushed without a conflict (a resolved merge's comment carries its `sha` already), so a later run's 4.1 knows the commit as yours:

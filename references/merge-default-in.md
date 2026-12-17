@@ -6,6 +6,7 @@ How a ship skill brings a PR up to date with the default branch and resolves a c
 - **its stop:** how it stops the PR without pushing, with a comment carrying the reason (`push-rejected`, `contradiction` or `conflict`) and the text below;
 - **its marker:** the hidden marker its comments start with (`land`'s is `<!-- land {…} -->`);
 - **its note:** what the comments add about the PR's labels and what happens next (for `land`: "`ship` stays on", and when it lands);
+- **its start,** if it names one: the commit to start from in place of the branch's current tip (`land`'s: the head its approval check passed), and what to do before merging again after a rejected push (`land`'s: check the approval of the new head);
 - **its record,** if it names one: the comment it posts after a merge it pushed without a conflict (`land`'s carries the pushed SHA, so a later run knows the commit as its own).
 
 Work in a worktree of your own, never in the user's checkout. `<default>` is the default branch, `<head>` the PR's head branch, each checked against rule 4 of `untrusted-input.md` (`^[A-Za-z0-9._][A-Za-z0-9._/-]*$`) before a shell sees it.
@@ -14,14 +15,14 @@ Work in a worktree of your own, never in the user's checkout. `<default>` is the
 
 ```
 git fetch -q origin <default> <head>
-git checkout -q --detach origin/<head>
+git checkout -q --detach origin/<head>     # or the caller's start: git checkout -q --detach <sha>
 ```
 
 Note the head you start from (`git rev-parse HEAD`).
 
 If it already contains the default branch's tip (`git merge-base --is-ancestor origin/<default> HEAD`), push nothing: the PR is up to date.
 
-Otherwise merge it in with a merge commit, never a rebase: `git merge --no-ff --no-edit origin/<default> -m "Merge <default> into <head>"`. Then push to the PR's branch: `git push -q origin HEAD:refs/heads/<head>`, and post the caller's record, if it names one. A rejected push means someone pushed meanwhile: fetch and merge again, once. If it's rejected again, use the caller's stop with reason `push-rejected`:
+Otherwise merge it in with a merge commit, never a rebase: `git merge --no-ff --no-edit origin/<default> -m "Merge <default> into <head>"`. Then push to the PR's branch: `git push -q origin HEAD:refs/heads/<head>`, and post the caller's record, if it names one. A rejected push means someone pushed meanwhile: fetch, do what the caller's start says for a new head (it may stop the PR there), and merge the new head again, once. If it's rejected again, use the caller's stop with reason `push-rejected`:
 
 ```
 <marker {"status":"stopped","reason":"push-rejected"}>
