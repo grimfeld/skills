@@ -3,17 +3,21 @@
 // decision waits for them or the shift's GitHub login fails, each once; a failing login also holds
 // every start of a pass (dispatch, copies, recoveries) until it works again. The shift
 // runs in the owner's own `/loop /ship:shift` session, so its GitHub access is the owner's `gh` login.
+// Each notification also comes with a phone message in `push`, which the pass sends with Claude
+// Code's PushNotification tool (it reaches the phone when the session has Remote Control): one
+// line under 200 characters, leading with what to do, built from the repo, the number and the
+// kind of wait and its parsed category only, never from issue or PR text (pushMessage).
 // shift.mjs hands these command lines here.
 //
 //   token
 //     Checks the owner's `gh` login with `gh api user`, records the result in notified.json and notifies
 //     on the first failure of an episode. Prints {ok, state: ok|missing|expired|unknown, why,
-//     since?, notified}. `unknown` (the network, GitHub down) isn't a token failure: it keeps
+//     since?, notified, push: [message]}. `unknown` (the network, GitHub down) isn't a token failure: it keeps
 //     the last state. Never prints the token.
 //
 //   notify < pass.json
 //     Notifies each crucial decision a spec:stuck spec waits on (each repo's `stuck`, as Supervise
-//     gathers it) that it hasn't notified yet. Prints {sent: [{title, message}], waiting}.
+//     gathers it) that it hasn't notified yet. Prints {sent: [{title, message}], waiting, push: [message]}.
 //
 // notified.json, in the shift's directory: {token: {state, since, why}, decisions: {"<owner/repo>#<n>":
 // "<the stuck comment's time>"}}. A notification is raised with osascript, its text passed as
@@ -59,7 +63,7 @@ export function tokenPlan(notified, check, now = new Date()) {
   const was = prev.token;
   if (check.state === "ok") return { send: [], next: { ...prev, token: { state: "ok", since: was?.state === "ok" ? was.since : now.toISOString(), why: "" } } };
   if (FAILING.includes(was?.state)) return { send: [], next: { ...prev, token: { state: check.state, since: was.since, why: check.why } } };
-  return { send: [{ title: TOKEN_TITLE, message: tokenMessage(check) }], next: { ...prev, token: { state: check.state, since: now.toISOString(), why: check.why } } };
+  return { send: [{ title: TOKEN_TITLE, message: tokenMessage(check), push: pushMessage({ kind: "token", state: check.state }) }], next: { ...prev, token: { state: check.state, since: now.toISOString(), why: check.why } } };
 }
 
 // A plan with nothing started while the owner's gh login fails: queue's dispatch,
@@ -127,6 +131,44 @@ export function decisionWaits(repos) {
 
 const DECISION_TITLE = "Ship: a decision waits for you";
 
+// --- the phone message
+
+// The category build-spec or pr-review names a decision by ("crucial (<category>)"), when it is a
+// few plain words; else none. With the wait's kind, it is the only part of a stuck reason a phone
+// message carries.
+export function decisionCategory(reason) {
+  const c = String(reason ?? "").match(/\bcrucial \(([^)]{1,40})\)/i)?.[1]?.trim() ?? "";
+  return /^[A-Za-z][A-Za-z0-9 -]*$/.test(c) ? c.toLowerCase() : null;
+}
+
+// What kind of decision a stuck reason (isDecision's) waits on, in a few fixed words: a sign-off
+// (pr-review's "needs sign-off"), a review finding that needs a person (pr-review's needs-person),
+// a crucial question (build-spec's "crucial (<category>)"), else a decision. → {kind, category}.
+export function decisionKind(reason) {
+  const r = String(reason ?? "");
+  const category = decisionCategory(r);
+  if (/sign-off/i.test(r)) return { kind: "sign-off", category };
+  if (/needs-person|needs a person/i.test(r)) return { kind: "finding", category };
+  if (/\bcrucial\b/i.test(r)) return { kind: "question", category };
+  return { kind: "decision", category: null };
+}
+const WAIT_WORDS = { "sign-off": "a sign-off", finding: "a review finding that needs a person", question: "a crucial question", decision: "a decision" };
+
+// One phone message, for PushNotification: one line under 200 characters, what to do first, from
+// fixed words, the repo, the number, the token state and the wait's kind and category alone.
+// n: {kind: decision, repo, number, wait: decisionKind's} or {kind: token, state}. → the message,
+// or null for anything else.
+export const PUSH_MAX = 199;
+export function pushMessage(n) {
+  if (n?.kind === "token" && FAILING.includes(n.state)) {
+    return n.state === "missing" ? "Run gh auth login: the shift's gh isn't logged in, so it starts nothing." : "Run gh auth login: the shift's gh login expired, so it starts nothing.";
+  }
+  if (n?.kind !== "decision" || !isRepo(n.repo) || !Number.isInteger(n.number) || n.number <= 0) return null;
+  const words = WAIT_WORDS[n.wait?.kind] ?? WAIT_WORDS.decision;
+  const what = n.wait?.category && n.wait.kind !== "decision" ? `${words} (${n.wait.category})` : words;
+  return `Decide ${n.repo}#${n.number}: ${what} waits on the Ship dashboard.`.slice(0, PUSH_MAX);
+}
+
 // What to raise for the decisions waiting: each one not notified at that stuck comment's time.
 // The record keeps what still waits in the repos gathered, and every other repo's as it was.
 // → {send, next}.
@@ -137,7 +179,10 @@ export function notifyPlan(notified, repos) {
   const decisions = Object.fromEntries(Object.entries(seen).filter(([k]) => !gathered.has(k.split("#")[0])));
   const send = [];
   for (const w of decisionWaits(repos)) {
-    if (seen[w.key] !== w.at) send.push({ title: DECISION_TITLE, message: plain(`${w.repo}#${w.number}: ${w.why}`, 160) });
+    if (seen[w.key] !== w.at) {
+      const push = pushMessage({ kind: "decision", repo: w.repo, number: w.number, wait: decisionKind(w.why) });
+      send.push({ title: DECISION_TITLE, message: plain(`${w.repo}#${w.number}: ${w.why}`, 160), push });
+    }
     decisions[w.key] = w.at;
   }
   return { send, next: { ...prev, decisions } };
@@ -197,7 +242,7 @@ export function main(argv, env = process.env) {
       writeNotified(next, env);
       for (const n of send) raise(n, env);
       const token = next.token ?? null;
-      return print({ ok: !tokenFailing(next), state: check.state, why: check.why, ...(token?.since ? { since: token.since } : {}), notified: send.length > 0 });
+      return print({ ok: !tokenFailing(next), state: check.state, why: check.why, ...(token?.since ? { since: token.since } : {}), notified: send.length > 0, push: send.map((n) => n.push).filter(Boolean) });
     }
     case "notify": {
       const input = JSON.parse(readFileSync(0, "utf8") || "{}");
@@ -205,7 +250,7 @@ export function main(argv, env = process.env) {
       const { send, next } = notifyPlan(readNotified(env), repos);
       writeNotified(next, env);
       for (const n of send) raise(n, env);
-      return print({ sent: send, waiting: decisionWaits(repos).length });
+      return print({ sent: send.map(({ title, message }) => ({ title, message })), waiting: decisionWaits(repos).length, push: send.map((n) => n.push).filter(Boolean) });
     }
     default:
       throw new Error("usage: notify.mjs token|notify < pass.json");
