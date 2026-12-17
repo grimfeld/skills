@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { BEAT_MS, openDispatch, withHeartbeat, beatOnce, startHeartbeat, ensureHeartbeat, readState, statePath, run } from "./heartbeat.mjs";
@@ -186,4 +186,18 @@ process.stderr.write("HTTP 404"); process.exit(1);
   const edited = JSON.parse(readFileSync(store, "utf8")).find((c) => c.id === 10).body;
   assert.equal(statusJson(edited).heartbeat, state.beat_at);
   assert.match(edited, /\nship: building now in the cloud\.$/);
+});
+
+test("heartbeat: a token-usage mark and every build-spec.mjs command but start restart a dead loop", async () => {
+  const { writeFileSync, mkdirSync } = await import("node:fs");
+  for (const [cli, args] of [["token-usage.mjs", ["mark", "5", "build"]], ["build-spec.mjs", ["ci-log", "x"]], ["build-spec.mjs", ["open-pr", "x"]]]) {
+    const env = { ...process.env, ...tmpEnv(), CLAUDE_CODE_SESSION_ID: "s-revive" };
+    delete env.SHIP_HEARTBEAT;
+    mkdirSync(env.SHIP_BUILDER_MARKERS, { recursive: true, mode: 0o700 });
+    // A loop that died before ending; its repo is unusable, so the restarted loop exits at once.
+    writeFileSync(statePath("s-revive", env), JSON.stringify({ session: "s-revive", repo: "-", specs: [5], pid: 999_999_99, ended: null }));
+    spawnSync(process.execPath, [join(dirname(script), cli), ...args], { env, encoding: "utf8" });
+    const pid = readState("s-revive", env).pid;
+    assert.ok(Number.isInteger(pid) && pid !== 999_999_99, `${cli} ${args[0]} restarted the loop`);
+  }
 });

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAX_RECOVERIES, stuckCause, recoveryMarker, parseRecovery, recoveryNotes, recoveryState, chooseRecovery,
-  recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryGuidance,
+  recoveryPlan, recoveryComment, recoveryEvent, recoveriesSection, recoveryGuidance, recoveryStatus,
 } from "./recover.mjs";
 import { classifyBuild, recoveryLines } from "./supervise.mjs";
 import { isDecision } from "./notify.mjs";
@@ -151,6 +151,11 @@ test("recover: a build crashed by its heartbeat is resumed on its PR, or rebuilt
   ];
   const g = recoveryPlan(input(twice, pr), { now: NOW, free: 1 });
   assert.deepEqual(g.recover.map((r) => [r.action, r.relabel]), [["gave-up", "spec:stuck"]]);
+  // Crashed while still spec:ready (before its start relabelled it), with no PR: rebuilt, its dispatch ended first.
+  const ready = { repos: [{ repo: "acme/app", issues: [issue(7, ["spec:ready"], [beating(180, 90)])], stuck: [], prs: [] }] };
+  const r = recoveryPlan(ready, { now: NOW, free: 0 }).recover;
+  assert.deepEqual(r.map((x) => [x.state, x.action, x.relabel]), [["crashed", "rebuild", "spec:ready"]]);
+  assert.match(recoveryStatus({ ...r[0], did: "rebuild" }), /"status":"not-started"/);
   // A fresh heartbeat: nothing to recover.
   assert.deepEqual(recoveryPlan(input([beating(180, 10)], pr), { now: NOW, free: 1 }).recover, []);
 });

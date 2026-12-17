@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The mechanical start and finish of a build-spec run, its CI wait and log reading, and its cost, so the builder
 // spends its turns on judgement.
-// SKILL.md says when each command runs; this header is the contract. Every command prints one JSON
+// SKILL.md says when each command runs; this header is the contract. Every command but start also restarts this
+// session's heartbeat loop if it died (heartbeat.mjs ensure). Every command prints one JSON
 // object on stdout (one line) and exits 0, except where it says otherwise; an error prints
 // "build-spec: <why>" on stderr and exits 1. GitHub is reached with `gh api` (REST), as $SHIP_GH or gh,
 // with projected reads wherever the text isn't needed. Its work folder, /tmp/build-spec-<n>/ ($BUILD_SPEC_TMP for
@@ -989,6 +990,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const o = parseArgs(process.argv.slice(2));
     if (!Object.hasOwn(COMMANDS, o._[0] ?? "")) fail("usage: build-spec.mjs start|open-pr|finish|ci-wait|ci-log|cost … (see the header)");
+    // Every command but start (which starts it) revives this session's heartbeat loop if it died.
+    if (o._[0] !== "start") { try { ensureHeartbeat(); } catch { /* never blocks a command */ } }
     console.log(JSON.stringify(COMMANDS[o._[0]](o)));
   } catch (e) {
     console.error(`build-spec: ${e instanceof BuildSpecError ? e.message : `unexpected error: ${e?.stack ?? e}`}`);
