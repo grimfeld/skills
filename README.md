@@ -338,6 +338,24 @@ In a session without the Agent tool (a subagent), it builds the tickets inline, 
 
 `pr-review unattended` never asks: it skips lens syncs, reviews any size, publishes the page only where the Artifact tool exists, and marks a finding with options `needs-person` only when its choice is crucial; any other it approves with its recommended option. `references/github.md` gives each GitHub call as a REST `gh api` form first, which works in cloud sessions where `gh issue` and `gh pr` (GraphQL) are refused, and the GitHub MCP tool to use where there is no `gh`.
 
+### `/ship:project-me`
+
+Starts a new project in one session, in an empty folder or a fresh repository: `/ship:project-me <idea>`. It does what you'd otherwise get from five skills run by hand (`context-engineering`, `constraint-driven-development`, `setup-pre-commit`, `git-guardrails-claude-code`, `ci-cd-and-automation`), fitted to ship, then runs `/ship:setup-ship`.
+
+It grills you like spec-me, one question at a time with its recommendation first, on what only you can decide: the problem, users and MVP features; the stack; and up front, the decisions builds would otherwise stop on (`references/crucial-decisions.md`): the data model and migrations, sign-in and access, secrets, paid or outside services, hosting and environments. Everything else takes a default, listed for you to overturn. It keeps its notes in `.scratch/project-me/notes.md`, so a stopped session resumes.
+
+Then it shows every file and GitHub setting, and on one yes writes:
+
+- **Stack:** an ADR, `docs/adr/0001-<slug>.md`, with the alternatives and why each lost, and a scaffold from the stack's official generator.
+- **MVP:** `docs/product.md` (problem, users, scope, out of scope, the project-wide decisions), and one `spec:draft` issue per feature holding what was settled and its open questions, for `/ship:spec-me #<n>`.
+- **Harness:** `CONSTRAINTS.md` with its check tiers and floor guard; commit hooks for the stack (Husky and lint-staged for JS/TS, `pre-commit` for Python, lefthook otherwise; tests run on pre-push); a guardrail hook in `.claude/settings.json` that blocks force-pushes, pushes to the default branch, `reset --hard`, `clean -f`, `branch -D`, `checkout .`, `restore .` and `commit --no-verify`, but lets builders push their branches; a security baseline (`.env.example`, secrets and dependency scans, Dependabot).
+- **CI/CD:** `ci.yml` with one required job, `check`, on every PR, actions pinned to SHAs; deploys and previews through the host's Git integration.
+- **Context:** `CLAUDE.md`, and path rules where the stack has distinct parts.
+
+Every check is run on the scaffold, and made to fail once on a deliberate violation, before the foundation is committed: as the first commit of a new repository, or as a PR you merge in one that has commits. It then reads setup-ship and runs it with this session's answers (merge method, the `check` required check, local checks, Try it, Build environment), so its questions are mostly a yes. It never creates a ruleset, branch protection or auto-merge (setup-ship's), never handles a secret's value, and never marks a spec `spec:ready`.
+
+Each part follows a condensed guide in `skills/project-me/guides/` that records its upstream skill's hash; a run first checks them with pr-review's drift check and offers to re-sync a guide whose upstream changed.
+
 ### `/ship:setup-ship`
 
 Run once per project. It works in an empty folder too: it creates the local repo, the GitHub repo and a first empty commit on your yes, before the setup PR. Afterwards, a person approves a reviewed PR with the **`ship`** label, and `/ship:land` lands it.
@@ -455,7 +473,7 @@ Cloud sessions don't install the plugins a repository enables in `.claude/settin
 
 ## Credits
 
-The lenses in `skills/pr-review/lenses/` are condensed adaptations of MIT-licensed skills:
+The lenses in `skills/pr-review/lenses/`, the guides in `skills/project-me/guides/` and `skills/project-me/scripts/block-dangerous-git.sh` are condensed adaptations of MIT-licensed skills:
 
 - [mattpocock/skills](https://github.com/mattpocock/skills): Copyright (c) 2026 Matt Pocock
 - [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills): Copyright (c) 2025 Addy Osmani

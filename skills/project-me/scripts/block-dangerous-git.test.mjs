@@ -1,0 +1,126 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "block-dangerous-git.sh");
+
+const git = (cwd, ...args) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+// A repository on branch `branch`; with `pushed`, it also has origin/main and origin/HEAD -> origin/main.
+function repo({ branch = "feature", pushed = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "guard-"));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+  if (pushed) {
+    git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  }
+  if (branch !== "main") git(dir, "checkout", "-q", "-b", branch);
+  return dir;
+}
+
+const run = (cwd, command) =>
+  spawnSync("bash", [SCRIPT], { cwd, input: JSON.stringify({ tool_input: { command } }), encoding: "utf8" });
+
+test("blocks destructive commands", () => {
+  const dir = repo();
+  try {
+    for (const command of [
+      "git push --force origin feature",
+      "git push -f origin feature",
+      "git push -uf origin feature",
+      "git push --force-with-lease origin feature",
+      "git push origin +feature",
+      "git push --mirror origin",
+      "git push --all origin",
+      "git push origin --delete feature",
+      "git push origin :feature",
+      "git push origin main",
+      "git push origin HEAD:main",
+      "git push -u origin feature:refs/heads/main",
+      "cd sub && git push origin main",
+      "git -C . push origin main",
+      "git reset --hard HEAD~1",
+      "git clean -fd",
+      "git clean -xf",
+      "git branch -D feature",
+      "git checkout .",
+      "git checkout -- .",
+      "git restore .",
+      "git commit --no-verify -m wip",
+      "git commit -nm wip",
+    ]) {
+      const r = run(dir, command);
+      assert.equal(r.status, 2, `${command} should be blocked`);
+      assert.match(r.stderr, /^BLOCKED/, command);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("allows everyday commands, pushing a branch included", () => {
+  const dir = repo();
+  try {
+    for (const command of [
+      "git push origin feature",
+      "git push -u origin HEAD",
+      "git push",
+      "git push origin HEAD:refs/heads/spec/12-x",
+      "git push --follow-tags origin feature",
+      "git reset HEAD~1",
+      "git clean -n",
+      "git branch -d feature",
+      "git checkout main",
+      "git restore src/a.ts",
+      "git commit -m 'add a feature'",
+      "git commit --amend -m x",
+      "npm test",
+      "",
+    ]) {
+      assert.equal(run(dir, command).status, 0, `${command} should be allowed`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bare push is blocked on the default branch only", () => {
+  const dir = repo({ branch: "main" });
+  try {
+    assert.equal(run(dir, "git push").status, 2);
+    assert.equal(run(dir, "git push origin").status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the first push of the default branch is allowed", () => {
+  const dir = repo({ branch: "main", pushed: false });
+  try {
+    assert.equal(run(dir, "git push -u origin main").status, 0);
+    assert.equal(run(dir, "git push --force origin main").status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reads the default branch from origin/HEAD", () => {
+  const dir = repo();
+  try {
+    git(dir, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+    git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+    assert.equal(run(dir, "git push origin trunk").status, 2);
+    assert.equal(run(dir, "git push origin main").status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
