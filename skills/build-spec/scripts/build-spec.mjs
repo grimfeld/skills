@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The mechanical start and finish of a build-spec run, its CI wait and log reading, and its cost, so the builder
 // spends its turns on judgement.
-// SKILL.md says when each command runs; this header is the contract. Every command prints one JSON
+// SKILL.md says when each command runs; this header is the contract. Every command but start also restarts this
+// session's heartbeat loop if it died (heartbeat.mjs ensure). Every command prints one JSON
 // object on stdout (one line) and exits 0, except where it says otherwise; an error prints
 // "build-spec: <why>" on stderr and exits 1. GitHub is reached with `gh api` (REST), as $SHIP_GH or gh,
 // with projected reads wherever the text isn't needed. Its work folder, /tmp/build-spec-<n>/ ($BUILD_SPEC_TMP for
@@ -12,7 +13,8 @@
 //     Is itself the token-usage mark for spec <n>, phase "start" (token-usage.mjs reads the call).
 //     For the run's first spec (the first of --specs; not with --again):
 //       - unattended: writes the builder marker (builder-marker.mjs write); "marker" is its path, or null
-//         with a "builder hooks off: <reason>" note;
+//         with a "builder hooks off: <reason>" note; and starts the heartbeat (heartbeat.mjs start), or adds
+//         a "heartbeat off: <reason>" note;
 //       - runs the environment check (environment-check.mjs run) on the default branch's shipping.md, writes
 //         /tmp/build-spec-<n>/environment.json and adds its Environment notes line(s). A failed check:
 //         unattended, it posts the `environment` status comment on each spec and, in a build, moves each spec
@@ -72,7 +74,8 @@
 //     Waits for the PR head's check runs (each check by its latest run, as references/github.md says) and
 //     prints {pr, head, state: green|red|pending|none, checks: [{name, status, conclusion, job_id, run_id}],
 //     failing: [...]}. "pending" is the timeout, never green; "none" means no check run appeared within two
-//     minutes. Run it with run_in_background. On exit, a failure included, it clears the builder marker's open wait.
+//     minutes. Run it with run_in_background. On each poll it restarts this session's heartbeat loop if it died
+//     (heartbeat.mjs ensure). On exit, a failure included, it clears the builder marker's open wait.
 //
 //   ci-log <job id> --spec <n> [--repo <owner/repo>]
 //     A failed GitHub Actions job's log, read here so no agent with a shell reads it: saves the whole log to
@@ -103,6 +106,7 @@ import { check as waitingCheck, promote as waitingPromote } from "./waiting.mjs"
 import { promote as queuePromote } from "./queue.mjs";
 import { clearWait, originHead, parseSpecs, privateDirProblem } from "./builder-marker.mjs";
 import { listFolders, prune as prunePrs } from "./ship-media.mjs";
+import { ensureHeartbeat, startHeartbeat } from "./heartbeat.mjs";
 import { count as countTokens, columns, loadPrices } from "./token-usage.mjs";
 import { NIGHT_SHIFT_MARK, SHIFT_ENDING_STATUSES, TRUSTED_AUTHORS, statusJson } from "../../shift/scripts/statuses.mjs";
 
@@ -535,6 +539,11 @@ function start(o) {
       try { res = JSON.parse(r.stdout); } catch {}
       out.marker = res?.marker ?? null;
       if (!out.marker) out.notes.push(`builder hooks off: ${res?.reason ?? (r.stderr.trim() || "builder-marker.mjs failed")}`);
+      // The heartbeat the shift reads to tell a crashed session (heartbeat.mjs); a failure is only a note.
+      try {
+        const hb = startHeartbeat({ specs, repo });
+        if (!hb.heartbeat && hb.reason !== "SHIP_HEARTBEAT=off") out.notes.push(`heartbeat off: ${hb.reason}`);
+      } catch (e) { out.notes.push(`heartbeat off: ${String(e.message).split("\n")[0]}`); }
     }
     const env = node("environment-check.mjs", ["run"], shippingText(o, defaultBranch));
     let result;
@@ -807,6 +816,7 @@ function waitForChecks({ pr, repo, poll, end, noneBy }) {
     } catch (e) {
       if (++errors >= 5) fail(e.message);
     }
+    try { ensureHeartbeat(); } catch { /* the heartbeat never blocks the wait */ }
     const done = checks.length > 0 && checks.every((c) => c.status === "completed");
     if (done || (checks.length === 0 && errors === 0 && Date.now() >= noneBy) || Date.now() >= end) break;
     sleep(poll);
@@ -997,6 +1007,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const o = parseArgs(process.argv.slice(2));
     if (!Object.hasOwn(COMMANDS, o._[0] ?? "")) fail("usage: build-spec.mjs start|open-pr|finish|ci-wait|ci-log|cost … (see the header)");
+    // Every command but start (which starts it) revives this session's heartbeat loop if it died.
+    if (o._[0] !== "start") { try { ensureHeartbeat(); } catch { /* never blocks a command */ } }
     console.log(JSON.stringify(COMMANDS[o._[0]](o)));
   } catch (e) {
     console.error(`build-spec: ${e instanceof BuildSpecError ? e.message : `unexpected error: ${e?.stack ?? e}`}`);
