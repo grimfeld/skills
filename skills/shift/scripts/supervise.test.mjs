@@ -249,6 +249,15 @@ test("status: the stuck reason is one line, scrubbed, and can't open a comment o
   assert.equal(ownerWaits({ stuck, prs: [] })[0].why, "line one line &lt;!- - two - -&gt;");
 });
 
+test("status: a stuck status followed by an environment status shows the environment failure", () => {
+  const env = { status: "environment", mode: "build", reason: "node: node --version failed", tool: "node", command: "node --version", output: "node: command not found" };
+  const stuck = [
+    issue(4, ["spec:stuck"], [marked({ status: "stuck", reason: "pick a name" }, ago(200)), marked(env, ago(100))]),
+    issue(5, ["spec:stuck"], [marked(env, ago(100))]),
+  ];
+  assert.deepEqual(ownerWaits({ stuck, prs: [] }).map((w) => w.why), ["environment failure: node: node - -version failed", "environment failure: node: node - -version failed"]);
+});
+
 // --- the command line
 
 test("cli: classify prints the pass's builds; status prints the text, with no repos saying to add", () => {

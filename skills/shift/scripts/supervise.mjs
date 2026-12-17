@@ -20,7 +20,7 @@
 // Errors print `shift: <message>` on stderr and exit 1.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { SHIFT_ENDING_STATUSES, trustedStatuses } from "./statuses.mjs";
+import { SHIFT_ENDING_STATUSES, latestStuck, trustedStatuses } from "./statuses.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { INTERVAL, isObject, isRepo, labelNames, readConfig, sameRepo, shiftDirs } from "./config.mjs";
 import { logEvents, loggedStarts, readLog } from "./log.mjs";
@@ -176,15 +176,16 @@ export function classifyBuilds(input, { now = new Date(), lines = [], sessions =
 }
 
 // What waits for the owner in one repo: each spec:stuck issue (`stuck`, with its latest
-// stuck status's reason), then each ready build PR awaiting review (open, not a draft, on a
+// stuck or environment status's reason), then each ready build PR awaiting review (open, not a draft, on a
 // spec/<n>- or fix/<n>- branch, carrying neither `ship`, which the owner gave already, nor
 // `changes-requested`, which waits for an adjust, not the owner).
 // → [{number, what: "stuck", why} | {number, pr: true, spec, what: "review"}].
 export function ownerWaits({ stuck = [], prs = [] } = {}) {
   const out = [];
   for (const issue of stuck ?? []) {
-    const last = trustedStatuses(issue).filter((s) => s.status === "stuck").at(-1);
-    out.push({ number: Number(issue.number), what: "stuck", why: oneLine(last?.reason ?? "") });
+    const last = latestStuck(issue);
+    const why = last?.status === "environment" ? `environment failure: ${last.reason}` : last?.reason ?? "";
+    out.push({ number: Number(issue.number), what: "stuck", why: oneLine(why) });
   }
   for (const p of prs ?? []) {
     const m = typeof p?.head === "string" ? p.head.match(/^(?:spec|fix)\/(\d+)-/) : null;

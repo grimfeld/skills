@@ -1,6 +1,6 @@
 {
   "name": "ship",
-  "description": "Skills that take an idea to production: grill it into a spec, slice it, build it overnight, review it, ship it.",
+  "description": "Skills that take an idea to production: grill it into a spec, slice it, build it in the cloud, review it, ship it.",
   "author": { "name": "grimfeld" },
   "homepage": "https://github.com/grimfeld/skills",
   "repository": "https://github.com/grimfeld/skills",

@@ -4,8 +4,8 @@
 //   node scripts/check-paths.mjs [repo root]
 //     Scans every *.md under skills/ and agents/ (fenced code blocks left out). In each
 //     backticked span it checks the span's first word, and every word with a root prefix,
-//     when that word (after its prefix) starts with references/, skills/, lenses/, scripts/
-//     or templates/. A path ends at the first space. Prints `file:line: <path>: <problem>`
+//     when that word (after its prefix) starts with references/, skills/, lenses/, guides/,
+//     scripts/ or templates/. A path ends at the first space. Prints `file:line: <path>: <problem>`
 //     for each one that won't resolve, and exits 1 when there is any.
 //
 // Where a path resolves:
@@ -25,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT_PREFIXES = ["${CLAUDE_PLUGIN_ROOT}/", "/tmp/ship/", "<root>/"];
 const SKILL_PREFIX = "${CLAUDE_SKILL_DIR}/";
-const CITED_DIRS = ["references/", "skills/", "lenses/", "scripts/", "templates/"];
+const CITED_DIRS = ["references/", "skills/", "lenses/", "guides/", "scripts/", "templates/"];
 const PLACEHOLDER = /<[^>]*>|\{\{[^}]*\}\}/;
 
 // Every *.md file under dir, as paths relative to root.

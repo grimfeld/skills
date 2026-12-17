@@ -19,6 +19,10 @@
 //       The JSON is built by JSON.stringify, with every `--` written `-\u002d`, so nothing in it can close the
 //       comment and JSON.parse still reads it back. `tool` and `command` repeat the reason's parts as fields. host is
 //       always cloud (builds run only in the cloud); --mode defaults to adjust with --adjust, else build.
+//   environment-check.mjs labels <label>...
+//       A build's relabel for one spec of the chain after an environment failure, given the spec's labels:
+//       {"remove": [spec:ready, spec:building, spec:waiting, as it carries them], "add": ["spec:stuck"] or []}.
+//       The check runs before the build relabels the spec spec:building, so it is still spec:ready.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -144,6 +148,13 @@ const MODES = {
   adjust: "Nothing was changed; the PR keeps `changes-requested`, and the next adjust retries once the environment has the tool.",
 };
 
+// A build's environment failure moves a spec of the chain to spec:stuck whatever its label: the check runs
+// before the spec:ready → spec:building relabel. → {remove, add}.
+const PRE_BUILD = ["spec:ready", "spec:building", "spec:waiting"];
+export function environmentLabels(labels = []) {
+  return { remove: PRE_BUILD.filter((l) => labels.includes(l)), add: labels.includes("spec:stuck") ? [] : ["spec:stuck"] };
+}
+
 // The spec's `environment` status comment for a failed check result. mode is the run's: build (the default),
 // resume or adjust (the default when adjust, the adjusted PR, is given).
 export function environmentComment(result, { pr = null, adjust, mode } = {}) {
@@ -189,6 +200,10 @@ function main([command, ...args]) {
     process.stdout.write(JSON.stringify(parseBuildEnvironment(stdin()), null, 2) + "\n");
     return 0;
   }
+  if (command === "labels") {
+    process.stdout.write(JSON.stringify(environmentLabels(args)) + "\n");
+    return 0;
+  }
   if (command === "comment") {
     const result = JSON.parse(stdin());
     process.stdout.write(
@@ -200,7 +215,7 @@ function main([command, ...args]) {
     );
     return 0;
   }
-  process.stderr.write("usage: environment-check.mjs run|environment < shipping.md | comment [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json\n");
+  process.stderr.write("usage: environment-check.mjs run|environment < shipping.md | comment [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json | labels <label>...\n");
   return 2;
 }
 
