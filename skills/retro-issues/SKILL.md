@@ -63,9 +63,11 @@ Ask which to file. The user answers with numbers ("1, 2"), title edits, and merg
 
 For each picked **new** item that goes to a ship-pipeline repo, check it against spec-me's buildable bar (`${CLAUDE_PLUGIN_ROOT}/skills/spec-me/SKILL.md`, section 2). Get facts from the code through subagents. Settle what the bar asks yourself, and record each choice and its reason under Implementation decisions. A choice that changes what a user sees or does, or that keeps or removes a rule, is a **decision** for the user.
 
+Then run spec-me's pre-build sweep (`${CLAUDE_PLUGIN_ROOT}/skills/spec-me/SKILL.md`, "The pre-build sweep") on every such item, with one code-reading subagent for all of them; each question it raises is a decision for the user. For an item filed in another repo, skip the sweep's code read (its step 1), since this checkout holds the wrong code, run its pre-mortem from the finding's evidence and crucial-decisions.md's five categories alone (this repo's `Crucial decisions also:` line doesn't apply there), and tell the user the code read was skipped for that item.
+
 If any item has a decision left, call the Skill tool with `grilling`, once, with every item's decisions in one design tree. Prefix each question with its item number ("**#1 Q2**"). If the repo keeps a glossary or ADRs, also call it with `domain-modeling`.
 
-Done when every picked item meets the bar, or the user has stopped. Items still open when the user stops are filed as drafts (step 7).
+Done when every picked item meets the bar and has been through the sweep, or the user has stopped. Items still open when the user stops are filed as drafts (step 7).
 
 ## 6. Gate
 

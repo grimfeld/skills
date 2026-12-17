@@ -67,7 +67,7 @@ Grills you about one idea, using `grilling` and, where the project keeps a gloss
 - a size guess
 - no open questions
 
-Before asking for your yes, it checks the spec against the crucial categories (`references/crucial-decisions.md`, plus your project's `Crucial decisions also:` areas) and asks you about each one the spec touches without settling, so a build rarely has to stop on one. Your answers go in Implementation decisions.
+Before asking for your yes, it runs a **pre-build sweep**. When the spec changes existing code, a subagent reads that code for files the change forces outside Touches, existing data a new rule doesn't cover, other places that reach the same behaviour, and text from other people the change reads or publishes. Then a pre-mortem lists the few choices a builder would most likely make itself, and it asks you only the crucial ones (`references/crucial-decisions.md`, plus your project's `Crucial decisions also:` areas) and those where a rule the spec settles meets a case it doesn't cover, so a build rarely has to stop on one. Your answers go in Implementation decisions. `design-me` and `retro-issues` run the same sweep before their yes.
 
 The spec is a GitHub issue that's saved after every round:
 
