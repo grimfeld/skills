@@ -190,7 +190,7 @@ The main column, **Your move**, lists only what needs you, across every project,
 
 | Group | Holds | Row | Button |
 |---|---|---|---|
-| **Decide** | `spec:stuck` specs | the shift's question for the spec, when it has one (see below); else the stuck reason from the spec's latest `night-shift` status comment ("Stuck: see the PR" without one); "blocks #a, #b" names the open specs waiting on it (their Slicing section depends on it, or they are `spec:waiting` on it), and those rows come first | **Answer** with the question; else **Open PR** (the spec's PR; **Open spec** when it has none) |
+| **Decide** | `spec:stuck` specs | the shift's question for the spec, when it has one (see below); else the stuck reason from the spec's latest `night-shift` status comment ("Stuck: see the PR" without one); "blocks #a, #b" names the open specs waiting on it (any of their **Depends on** lines names it, wherever it is: the specs Close marks stuck), and those rows come first | **Answer** with the question; else **Open PR** (the spec's PR; **Open spec** when it has none) |
 | **Review** | ready PRs with `pr-reviewed`, without `ship` or `changes-requested` | "Review: N decisions, try it, then approve" and the PR's evidence (see **Review rows** below) | **Approve** |
 | **Finish a spec** | `spec:draft` specs | "Finish the spec: N open questions", from the spec's "Open questions" section | **Continue**: starts `/swe-factory:spec-me #n` (see below; **Open spec** without Claude Code Remote) |
 | **Unblock** | ready PRs from the repo itself with a failing check or a conflict with their base branch | "<check> fails" and its cause ("failure", "timed out"), or "Conflicts with main: merge main into it"; the check first when both | **Open PR** |

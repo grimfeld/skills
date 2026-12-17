@@ -270,8 +270,9 @@ export function dependsOn(body) {
   return value.split(",").map((n) => Number(n.trim().slice(1)));
 }
 
-// The specs a spec:waiting spec waits on: every "**Depends on:**" line of its body, wherever it is
-// (build-spec's waiting.mjs dependsOn, the rule that keeps it waiting). → the numbers, each once.
+// The specs a spec waits on: every "**Depends on:**" line of its body, wherever it is (build-spec's
+// waiting.mjs dependsOn, the rule that keeps a spec waiting and that the shift's Close marks dependents by).
+// → the numbers, each once.
 export function waitsOn(body) {
   const out = new Set();
   for (const line of String(body ?? "").split(/\r?\n/)) {
@@ -281,8 +282,9 @@ export function waitsOn(body) {
   return [...out];
 }
 
-// The open specs a spec holds up: those whose Slicing section depends on it (dependsOn), and the
-// spec:waiting ones whose Depends on names it (waitsOn). issues: one project's, as yourMove takes them.
+// The open specs a spec holds up: those any of whose Depends on lines names it, wherever the line is
+// (waitsOn), the rule the shift's Close (answers.mjs applyClose) marks dependents by, so a Decide row's
+// "blocks" list is what Close would mark. issues: one project's, as yourMove takes them.
 // → [{ number, url }], in number order, the spec itself never.
 export function blockedSpecs(project, n, issues) {
   const out = [];
@@ -290,7 +292,7 @@ export function blockedSpecs(project, n, issues) {
     if (i.number === n || String(i.state).toUpperCase() !== "OPEN") continue;
     const labels = names(i.labels);
     if (!isSpec(labels)) continue;
-    if (dependsOn(i.body).includes(n) || (labels.includes("spec:waiting") && waitsOn(i.body).includes(n))) {
+    if (waitsOn(i.body).includes(n)) {
       out.push({ number: i.number, url: `https://github.com/${project}/issues/${i.number}` });
     }
   }

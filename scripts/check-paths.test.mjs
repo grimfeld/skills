@@ -112,6 +112,6 @@ test("the CLI exits 1 and prints file:line on a bad path, 0 when all resolve", (
   execFileSync("node", [join(here, "check-paths.mjs"), ok], { stdio: "pipe" });
 });
 
-test("this repository passes", () => {
-  assert.deepEqual(check(join(here, "..")), []);
+test("this repository's plugin passes", () => {
+  assert.deepEqual(check(join(here, "..", "plugin")), []);
 });

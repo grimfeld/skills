@@ -1,6 +1,7 @@
 // node --test skills/dashboard/scripts/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { dependsOn as waitingDependsOn } from "../../build-spec/scripts/waiting.mjs";
 import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
@@ -759,7 +760,7 @@ test("closed stuck specs and other issues are no Decide rows", () => {
 const slicedOn = (deps) => `## Spec\n\nText.\n\n## Slicing\n\n- **Depends on:** ${deps}\n`;
 const withBody = (i, body) => ({ ...i, body });
 
-test("Decide: a stuck spec names the open specs it blocks, by Slicing section or as spec:waiting, in number order", () => {
+test("Decide: a stuck spec names the open specs it blocks, by any Depends on line wherever it sits, in number order", () => {
   const issues = [
     stuckSpec(7),
     withBody(issue(12, ["spec:waiting"]), "Intro.\n- **Depends on:** #7, #3\n"),
@@ -772,8 +773,21 @@ test("Decide: a stuck spec names the open specs it blocks, by Slicing section or
   ];
   const rows = yourMove("acme/app", issues, [], {}, {}, NOW);
   const seven = rows.find((r) => r.number === 7);
-  assert.deepEqual(seven.blocks, [9, 11, 12].map((n) => ({ number: n, url: `https://github.com/acme/app/issues/${n}` })));
+  assert.deepEqual(seven.blocks, [9, 11, 12, 13].map((n) => ({ number: n, url: `https://github.com/acme/app/issues/${n}` })));
   assert.deepEqual(rows.find((r) => r.number === 11).blocks, []);
+});
+
+test("Decide: the blocks list is what the shift's Close marks, by waiting.mjs's Depends on rule", () => {
+  const bodies = [
+    slicedOn("#7"), slicedOn("#7, #8"), slicedOn("none"), slicedOn("#70"),
+    "- **Depends on:** #7\n", "Intro.\n**Depends on**: #3 and #7\n", "* **Depends on:** see #7\n", "Depends on #7\n", "",
+    "## Slicing\n\n- **Depends on:** #8\n\n## Build\n\n- **Depends on:** #7\n",
+  ];
+  const issues = [stuckSpec(7), ...bodies.map((body, k) => withBody(issue(20 + k, ["spec:ready"]), body))];
+  const blocks = yourMove("acme/app", issues, [], {}, {}, NOW).find((r) => r.number === 7).blocks.map((b) => b.number);
+  const closeMarks = bodies.flatMap((body, k) => waitingDependsOn(body).includes(7) ? [20 + k] : []);
+  assert.deepEqual(blocks, closeMarks);
+  assert.deepEqual(blocks, [20, 21, 24, 25, 26, 29]);
 });
 
 test("Decide: a spec never blocks itself, and a project's specs never block another project's", () => {
