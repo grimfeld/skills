@@ -2,7 +2,8 @@
 // The plugin's PreToolUse guard (hooks/hooks.json). In a builder session (one with a builder marker, see
 // builder-marker.mjs) it denies what build-spec must never do: merging a PR, pushing to the default branch,
 // force-pushing, and adding the `ship` label; and what would undo the guard: changing git's push configuration
-// (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and .pushInsteadOf, git remote set-url --push), and
+// (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and .pushInsteadOf, git remote set-url --push,
+// GIT_CONFIG_* variables), and
 // clearing, removing or overwriting the marker. A normal push to the PR's branch goes through. Without the marker it allows everything, so the owner's own sessions are untouched.
 //
 //   builder-guard.mjs < hook-input.json
@@ -30,7 +31,7 @@ const REASONS = {
   default: (branch) => `pushing to the default branch (${branch}) is refused in a builder session (build-spec: never push to the default branch). Push the spec's own branch instead.`,
   force: "force-pushing (`--force`, `-f`, `+refspec`, `--force-with-lease`) is refused in a builder session, even on a branch you created. Merge instead of rebasing, and push without force.",
   ship: "adding the `ship` label is refused in a builder session (build-spec: never add `ship`). Only a person approves a PR.",
-  config: "changing git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf) is refused in a builder session: it can send a later push to the default branch. Push with an explicit branch instead.",
+  config: "changing git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf, `git remote set-url --push`, or GIT_CONFIG_* variables) is refused in a builder session: it can send a later push to the default branch. Push with an explicit branch instead.",
   marker: "clearing, removing or overwriting the builder marker is refused in a builder session: it switches these hooks off. Only the owner removes it, outside the session.",
 };
 const deny = (reason) => ({ reason: PREFIX + reason });
@@ -50,8 +51,8 @@ function protectedBranches(ctx, dir) {
 }
 
 // git [global options] push …, or a call setting git's push configuration.
-function checkGit(args, dir, ctx) {
-  const git = gitCall(args, dir);
+function checkGit(args, dir, ctx, envNames) {
+  const git = gitCall(args, dir, envNames);
   if (git.pushConfig) return deny(REASONS.config);
   return git.sub === "push" ? checkPush(git.rest, git.dir, ctx) : null;
 }
@@ -163,9 +164,9 @@ function inputHasShip(input, dir, whole) {
 }
 
 function checkCommand(command, dir, ctx) {
-  const check = (words, d, whole) => {
+  const check = (words, d, whole, envNames) => {
     const name = basename(words[0]);
-    if (name === "git") return checkGit(words.slice(1), d, ctx);
+    if (name === "git") return checkGit(words.slice(1), d, ctx, envNames);
     if (name === "gh") return checkGh(words.slice(1), d, ctx, whole);
     return null;
   };

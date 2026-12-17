@@ -79,6 +79,12 @@ test("blocks destructive commands", () => {
       "git -c url.a.pushInsteadOf=b push origin main",
       "git -c remote.origin.pushurl=https://github.com/o/r.git push origin feature",
       "git remote set-url --push origin https://github.com/o/r.git",
+      "git remote -v set-url --push origin https://github.com/o/r.git",
+      "git --config-env=remote.origin.pushurl=URL push origin feature",
+      "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/tmp/real.git git push origin feature",
+      "env GIT_CONFIG_PARAMETERS=\"'remote.origin.push'='HEAD:refs/heads/main'\" git push origin feature",
+      "export GIT_CONFIG_GLOBAL=/tmp/evil; git push origin feature",
+      "GIT_CONFIG_SYSTEM=/tmp/evil sh -c 'git push origin feature'",
     ]) {
       const r = run(dir, command);
       assert.equal(r.status, 2, `${command} should be blocked`);
@@ -105,6 +111,8 @@ test("allows everyday commands, pushing a branch included", () => {
       "git config --get remote.origin.push",
       "git config user.name x",
       "git remote set-url origin https://github.com/o/r.git",
+      "GIT_AUTHOR_NAME=x git commit -m y",
+      "git remote -v",
       "git checkout main",
       "git restore src/a.ts",
       "git commit -m 'add a feature'",

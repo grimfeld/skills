@@ -12,8 +12,8 @@
 //     yet at any address the push uses (`git remote get-url --push --all`, then `git ls-remote --heads`, finds nothing).
 //     Pushing it to a URL or an unknown remote is blocked.
 //   - setting git's push configuration (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and
-//     .pushInsteadOf, with `git config` or `git -c`; `git remote set-url --push`): it can send a push to the default
-//     branch
+//     .pushInsteadOf, with `git config`, `git -c` or `--config-env`; `git remote set-url --push`; GIT_CONFIG_* variables
+//     set for a git command): it can send a push to the default branch
 //   - git reset --hard, git clean -f, git branch -D (or a delete with force: --delete --force, -df), git checkout .,
 //     git restore .
 //   - git commit --no-verify (or -n): it skips the commit hooks that enforce CONSTRAINTS.md
@@ -41,7 +41,7 @@ const REASONS = {
   branch: "git branch -D deletes a branch with unmerged work",
   discard: "checking out or restoring . discards every uncommitted change",
   noVerify: "git commit --no-verify skips the hooks that enforce CONSTRAINTS.md; fix what they report instead",
-  config: "setting git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf) can send a later push to the default branch; push with an explicit branch instead",
+  config: "setting git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf, `git remote set-url --push`, or GIT_CONFIG_* variables) can send a later push to the default branch; push with an explicit branch instead",
 };
 const block = (reason) => ({ reason: PREFIX + reason + SUFFIX });
 
@@ -92,8 +92,8 @@ function checkPush(args, dir, git, configs) {
 }
 
 // git [global options] <subcommand> …
-function checkGit(args, dir, git) {
-  const call = gitCall(args, dir);
+function checkGit(args, dir, git, envNames) {
+  const call = gitCall(args, dir, envNames);
   if (call.pushConfig) return block(REASONS.config);
   const { rest } = call;
   const has = (...flags) => rest.some((a) => flags.includes(a));
@@ -111,7 +111,8 @@ function checkGit(args, dir, git) {
 }
 
 const checkCommand = (command, dir, git) =>
-  walkCommand(command, dir, (words, d) => (basename(words[0]) === "git" ? checkGit(words.slice(1), d, git) : null));
+  walkCommand(command, dir, (words, d, _whole, envNames) =>
+    basename(words[0]) === "git" ? checkGit(words.slice(1), d, git, envNames) : null);
 
 // The guard's decision for one hook input: {reason} to block, null to allow. git is injectable for tests.
 export function decide(input, { git = realGit } = {}) {
