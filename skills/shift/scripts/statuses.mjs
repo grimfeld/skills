@@ -10,6 +10,26 @@ export const NIGHT_SHIFT_MARK = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/;
 
 // The statuses that end a build's work on an issue (no-feedback: an adjust that found none).
 export const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
+// A status comment's marker JSON object, or null (no marker, bad JSON, not an object).
+export function statusJson(body) {
+  const m = NIGHT_SHIFT_MARK.exec(String(body ?? ""));
+  if (!m) return null;
+  try {
+    const json = JSON.parse(m[1]);
+    return json !== null && typeof json === "object" && !Array.isArray(json) ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+// A comment's build report: the marker JSON when the author has write access and the status is a report, else null.
+// The one rule for "this comment is a spec's report", read by build-spec.mjs, builder-stop.mjs and token-usage.mjs.
+export function reportOf(comment) {
+  if (!TRUSTED_AUTHORS.has(comment?.author_association)) return null;
+  const json = statusJson(comment.body);
+  return json && REPORT_STATUSES.includes(json.status) ? json : null;
+}
+
 // The statuses that end a dispatch for the shift: a report, or `not-started` (a dispatch that never built).
 export const SHIFT_ENDING_STATUSES = Object.freeze([...REPORT_STATUSES, "not-started"]);
 
@@ -20,11 +40,8 @@ export function trustedStatuses(issue) {
   const out = [];
   for (const c of issue?.comments ?? []) {
     if (!TRUSTED_AUTHORS.has(c?.author_association)) continue;
-    const m = String(c.body ?? "").match(NIGHT_SHIFT_MARK);
-    if (!m) continue;
-    let json;
-    try { json = JSON.parse(m[1]); } catch { continue; }
-    if (json === null || typeof json !== "object" || Array.isArray(json)) continue;
+    const json = statusJson(c.body);
+    if (!json) continue;
     const text = (v) => (typeof v === "string" ? v : "");
     out.push({
       status: json.status, host: json.host === "mac" ? "mac" : "cloud",

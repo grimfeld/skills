@@ -102,9 +102,9 @@ Closes #<n>
 ```
 
    Keep the Decisions section current as `build-spec` step 2 does: `uv run --no-project python ${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/update-pr-body.py --markers build:decisions <pr> <decisions.md>`, or the "Splice a section into a PR body" row where `gh` can't edit the PR. With `base` other than the default branch, add the line "Stacked on <base>'s PR; lands after it." under the root cause.
-3. **Check**, as `build-spec` step 3 says: the local checks `docs/agents/shipping.md` lists, then the project's pre-push checks, fixing what your change broke and recording failures also present on the base under Decisions. Push, then wait for CI with the "Wait for a PR's checks" row.
+3. **Check**, as `build-spec` step 3 says: the local checks `docs/agents/shipping.md` lists, then the project's pre-push checks, fixing what your change broke and recording failures also present on the base under Decisions. Push, then wait for CI as `build-spec`'s Waiting says: `build-spec.mjs ci-wait <pr>` in the background, one wake-up per push and no PR subscription, and a red check's log read by `build-spec.mjs ci-log <job id> --spec <n>`, never raw.
 4. **Review:** run `pr-review` with `<pr>` (`<pr> unattended` with `unattended`), as `${CLAUDE_PLUGIN_ROOT}/references/running-skills.md` says.
-5. **Fix rounds, at most two,** exactly as `build-spec` step 5 says (`${CLAUDE_PLUGIN_ROOT}/skills/build-spec/SKILL.md`), with the issue in place of the spec: property findings get a seeded property test first, `needs-person` findings and fixes that would contradict the issue are recorded and not fixed, and anything still blocking after the rounds is asked about (or, with `unattended`, makes the bug stuck).
+5. **Fix rounds, at most two,** exactly as `build-spec` step 5 says (`${CLAUDE_PLUGIN_ROOT}/skills/build-spec/SKILL.md`), with the issue in place of the spec, its fixes made by `ship:fixer` as it says ("Ship's agents" there): property findings get a seeded property test first, `needs-person` findings and fixes that would contradict the issue are recorded and not fixed, and anything still blocking after the rounds is asked about (or, with `unattended`, makes the bug stuck).
 
 ## 4. Finish
 
@@ -149,4 +149,4 @@ A bug that became `spec:draft` posts `"status":"stuck"` with reason "too big: sp
 
 ## End
 
-Clean up any worktree you made. End with the issue link, its label, the PR link (if any), and the decision count; when handed back without the Agent tool, the PR number and the line "review pending: run fix-me steps 3.4–4 from a session with the Agent tool".
+Clean up any worktree you made. Then record what the session cost, attended or not: `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/build-spec.mjs cost --specs "<n>" --mode fix` (add `--pr <pr>` when the PR's branch isn't `fix/<n>-…`). Never add up or estimate tokens yourself. It adds the tokens to the issue's latest status comment by this session's own GitHub login and writes the session into the PR's **Build cost** section (each session's line and the running total), or "cost not reported (<why>)" when it can't count them. End with the issue link, its label, the PR link (if any), and the decision count; when handed back without the Agent tool, the PR number and the line "review pending: run fix-me steps 3.4–4 from a session with the Agent tool".

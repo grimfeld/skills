@@ -6,7 +6,8 @@ import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { decide, missingSpecs, statusOf, MAX_BLOCKS_IN_A_ROW } from "./builder-stop.mjs";
+import { decide, missingSpecs, MAX_BLOCKS_IN_A_ROW } from "./builder-stop.mjs";
+import { reportOf } from "../../shift/scripts/statuses.mjs";
 import { writeMarker, readMarker, handBack, recordWait } from "./builder-marker.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,12 +25,14 @@ const marker = (extra = {}) => ({ session: "s1", specs: [314], mode: "build", pr
 const stop = (extra = {}) => ({ session_id: "s1", stop_hook_active: false, cwd: "/repo", hook_event_name: "Stop", ...extra });
 const fetchFrom = (bySpec) => (spec) => bySpec[spec] ?? [];
 
-test("statusOf reads the night-shift JSON and its status, or null", () => {
-  assert.equal(statusOf(comment(ready()).body).status, "ready");
-  assert.equal(statusOf("<!-- night-shift {not json} -->"), null);
-  assert.equal(statusOf('<!-- night-shift {"status":"building"} -->'), null);
-  assert.equal(statusOf("just a comment"), null);
-  for (const status of ["ready", "stuck", "no-feedback", "environment"]) assert.equal(statusOf(comment(ready({ status })).body).status, status);
+test("the shared reportOf reads a trusted report's JSON, or null", () => {
+  const owner = (body) => ({ author_association: "OWNER", body });
+  assert.equal(reportOf(comment(ready())).status, "ready");
+  assert.equal(reportOf(owner("<!-- night-shift {not json} -->")), null);
+  assert.equal(reportOf(owner('<!-- night-shift {"status":"building"} -->')), null);
+  assert.equal(reportOf(owner("just a comment")), null);
+  assert.equal(reportOf({ ...comment(ready()), author_association: "NONE" }), null);
+  for (const status of ["ready", "stuck", "no-feedback", "environment"]) assert.equal(reportOf(comment(ready({ status }))).status, status);
 });
 
 test("a spec with a status comment posted after the marker is done", () => {

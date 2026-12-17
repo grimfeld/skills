@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// The builder marker: the file that makes a Claude Code session a builder session, so the plugin's hooks
-// (hooks/hooks.json) act in it. Without it they do nothing, so the owner's other sessions are untouched.
+// The builder marker: the file that makes a Claude Code session a builder session, so the plugin's builder hooks
+// (hooks/hooks.json: builder-guard.mjs and builder-stop.mjs) act in it. Without it they do nothing, so the owner's
+// other sessions are untouched. The plugin's owner-session hooks act the other way round: only in a session with no
+// marker (and no CCR_TRIGGER_REPO).
 // build-spec writes it only in unattended runs.
 //
 //   builder-marker.mjs write --specs "<n> <n> …" [--mode build|resume|adjust] [--pr <n>] [--default <branch>]
@@ -36,7 +38,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { privateDirProblem as dirProblem } from "../../../scripts/private-dir.mjs";
+import { privateDirProblem } from "../../../scripts/private-dir.mjs";
+
+// Re-exported for build-spec.mjs's /tmp/build-spec-<n>/ folders.
+export { privateDirProblem };
 
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
 export const DEFAULT_WAIT_MINUTES = 45;
@@ -50,7 +55,7 @@ export function markerDir(env = process.env) {
 
 // Why markers can't be written (making the folder if needed), or null.
 export function markerDirProblem(env = process.env) {
-  return dirProblem(markerDir(env), { create: true });
+  return privateDirProblem(markerDir(env), { create: true });
 }
 
 // The marker file for a session, or null for an id that can't name one safely.
@@ -62,7 +67,7 @@ export function markerPath(session, env = process.env) {
 // (or its folder isn't this user's).
 export function readMarker(session, env = process.env) {
   const path = markerPath(session, env);
-  if (!path || !existsSync(path) || dirProblem(markerDir(env), { create: false })) return null;
+  if (!path || !existsSync(path) || privateDirProblem(markerDir(env), { create: false })) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};

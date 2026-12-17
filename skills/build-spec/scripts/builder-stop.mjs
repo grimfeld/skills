@@ -16,31 +16,18 @@
 // - gh missing, unauthenticated or failing, or any internal error: exit 0 (fail open). The hook backs up
 //   build-spec's End step; it never keeps a session alive on a guess.
 //
-// The status-comment regex and trusted authors are also read in the shift's statuses.mjs,
-// token-usage.mjs (nightShiftJson) and dashboard's board.mjs; keep them in step.
+// What counts as a report (trusted author, report status) is statuses.mjs's reportOf, shared with build-spec.mjs and
+// token-usage.mjs; dashboard's board.mjs still reads the marker on its own, so keep it in step.
 
 import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readMarker, updateMarker } from "./builder-marker.mjs";
+import { reportOf } from "../../shift/scripts/statuses.mjs";
 
 const PREFIX = "ship builder stop: ";
-const STATUSES = new Set(["ready", "stuck", "no-feedback", "environment"]);
-const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const SKEW_MS = 5 * 60 * 1000; // the marker's clock is this machine's, created_at is GitHub's
 export const MAX_BLOCKS_IN_A_ROW = 5;
-
-// The night-shift status JSON in a comment body, or null.
-export function statusOf(body = "") {
-  const m = String(body).match(/<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/);
-  if (!m) return null;
-  try {
-    const json = JSON.parse(m[1]);
-    return json && STATUSES.has(json.status) ? json : null;
-  } catch {
-    return null;
-  }
-}
 
 const numbers = (list) => (Array.isArray(list) ? list.map(Number).filter(Number.isInteger) : []);
 
@@ -58,9 +45,8 @@ export function missingSpecs(marker, fetchComments) {
     const comments = fetchComments(spec, since);
     if (comments === null) return null;
     const done = comments.some((c) => {
-      if (!TRUSTED.has(c?.author_association)) return false;
       if (cutoff !== null && !(Date.parse(c.created_at) >= cutoff)) return false;
-      const status = statusOf(c.body);
+      const status = reportOf(c);
       return status !== null && (adjust === null || status.adjust === adjust);
     });
     if (!done) missing.push(spec);
