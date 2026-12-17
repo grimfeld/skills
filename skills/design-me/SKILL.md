@@ -123,7 +123,10 @@ with its ADR and its user-guide change. The ADRs and glossary entries `domain-mo
 Decision records of the spec they belong to, never into a commit or PR of their own. Write them unnumbered, as
 `/ship:spec-me`'s Decision records rule says; the build numbers them.
 
-A design with nothing open asks nothing: show the spec plan, and take one yes.
+Before the yes, run spec-me's pre-build sweep (`${CLAUDE_PLUGIN_ROOT}/skills/spec-me/SKILL.md`, "The pre-build
+sweep") on each spec of the plan, with one code-reading subagent for the whole plan; its questions join this tree.
+
+A design with nothing open, and no question from the sweep, asks nothing: show the spec plan, and take one yes.
 
 ## 6. The spec plan
 
