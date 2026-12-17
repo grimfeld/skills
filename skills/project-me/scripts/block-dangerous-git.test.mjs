@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,6 +181,87 @@ test("the first-push exception asks the address the push would use", () => {
     git(dir, "config", "--unset", "remote.origin.pushurl");
     git(dir, "config", `url.${real}.pushInsteadOf`, empty);
     assert.equal(run(dir, "git push origin main").status, 2, "pushInsteadOf rewrites the push address");
+  } finally {
+    rm(dir);
+  }
+});
+
+const PUSH_TO_MAIN = "[remote \"origin\"]\n\tpush = HEAD:refs/heads/main\n";
+
+test("blocks a push that git's effective configuration sends to main, forces or mirrors", () => {
+  const dir = repo();
+  const root = dirname(dir);
+  try {
+    assert.equal(run(dir, "git push origin feature").status, 0);
+    git(dir, "config", "remote.origin.push", "refs/heads/feature:refs/heads/main");
+    assert.equal(run(dir, "git push origin").status, 2, "a configured refspec");
+    assert.equal(run(dir, "git push origin feature").status, 2, "a src-only refspec takes the configured destination");
+    assert.equal(run(dir, "git push origin feature:feature").status, 0, "an explicit destination wins");
+    git(dir, "config", "--unset", "remote.origin.push");
+    git(dir, "config", "push.default", "matching");
+    assert.equal(run(dir, "git push").status, 2, "push.default matching");
+    git(dir, "config", "--unset", "push.default");
+    git(dir, "config", "remote.origin.push", "+refs/heads/feature:refs/heads/feature");
+    assert.match(run(dir, "git push origin").stderr, /force-pushing/);
+    git(dir, "config", "--unset", "remote.origin.push");
+    git(dir, "config", "remote.origin.mirror", "true");
+    assert.match(run(dir, "git push origin feature").stderr, /mirror/);
+    git(dir, "config", "--unset", "remote.origin.mirror");
+    // Included files, and the HOME, XDG_CONFIG_HOME and GIT_DIR the command sets, are read too.
+    writeFileSync(join(root, "inc"), PUSH_TO_MAIN);
+    git(dir, "config", "include.path", join(root, "inc"));
+    assert.equal(run(dir, "git push origin").status, 2, "include.path");
+    git(dir, "config", "--unset", "include.path");
+    mkdirSync(join(root, "home", "xdg", "git"), { recursive: true });
+    writeFileSync(join(root, "home", ".gitconfig"), PUSH_TO_MAIN);
+    writeFileSync(join(root, "home", "xdg", "git", "config"), PUSH_TO_MAIN);
+    assert.equal(run(dir, `HOME=${join(root, "home")} git push origin feature`).status, 2, "HOME");
+    assert.equal(run(dir, `XDG_CONFIG_HOME=${join(root, "home", "xdg")} git push origin`).status, 2, "XDG_CONFIG_HOME");
+    assert.equal(run(dir, `env -S 'HOME=${join(root, "home")} git push origin'`).status, 2, "env -S");
+    assert.equal(run(dir, `f() { HOME=${join(root, "home")} git "$@"; }; f push origin feature`).status, 2, "a function wrapper");
+    assert.equal(run(dir, `GIT_DIR=${join(root, "nowhere")} git push origin feature`).status, 0, "a GIT_DIR without push config");
+    assert.equal(run(dir, "git push origin feature").status, 0, "the repository's own config is clean again");
+  } finally {
+    rm(dir);
+  }
+});
+
+test("blocks what the walker can't read before a push, and a config change earlier in the same line", () => {
+  const dir = repo();
+  try {
+    for (const command of [
+      "printf -v HOME %s /tmp/evil; git push origin feature",
+      "HOME=$(mktemp -d) git push origin feature",
+      "GIT_CONFIG_PARAMETERS+=\"'remote.origin.push'='HEAD:refs/heads/main'\" git push origin",
+      "f() { git push origin main; }; f",
+      "if true; then git push origin main; fi",
+      "G=git; $G push origin main",
+      "git config include.path /tmp/evil",
+      "git remote add --mirror=push m /tmp/x.git",
+      "printf '[remote \"origin\"]\\n\\tpush = HEAD:refs/heads/main\\n' >> .git/config && git push origin",
+      "git branch -u origin/main && git push",
+      "git -C \"$WT\" push origin feature",
+    ]) {
+      const r = run(dir, command);
+      assert.equal(r.status, 2, `${command} should be blocked`);
+    }
+    assert.equal(run(dir, "echo x > notes.md && git push origin feature").status, 0, "other writes are fine");
+  } finally {
+    rm(dir);
+  }
+});
+
+test("the first-push exception holds against the effective push address only", () => {
+  const dir = repo({ branch: "main", pushed: false });
+  const root = dirname(dir);
+  const real = join(root, "real.git");
+  try {
+    git(root, "init", "-q", "--bare", "-b", "main", real);
+    git(dir, "push", "-q", real, "main");
+    assert.equal(run(dir, "git push").status, 0, "origin lacks main");
+    mkdirSync(join(root, "home"));
+    writeFileSync(join(root, "home", ".gitconfig"), `[remote "origin"]\n\tpushurl = ${real}\n`);
+    assert.equal(run(dir, `HOME=${join(root, "home")} git push origin main`).status, 2, "HOME's pushurl points at a repository that has main");
   } finally {
     rm(dir);
   }

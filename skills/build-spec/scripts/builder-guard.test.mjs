@@ -2,11 +2,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { decide, segments } from "./builder-guard.mjs";
+import { decide, realGit, segments } from "./builder-guard.mjs";
+import { readPushConfig } from "./git-rules.mjs";
 import { markerPath, writeMarker, readMarker, clearMarker } from "./builder-marker.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -320,4 +321,183 @@ test("marker CLI: without a session id it writes nothing, says the hooks are off
   const out = JSON.parse(w.stdout);
   assert.equal(out.marker, null);
   assert.match(out.reason, /hooks are off/);
+});
+
+// The second check: git's effective configuration, asked in throwaway repositories with a bare origin.
+function gitRepo() {
+  const root = mkdtempSync(join(tmpdir(), "guard-eff-"));
+  const dir = join(root, "work");
+  const origin = join(root, "origin.git");
+  const git = (...args) => {
+    const r = spawnSync("git", args, { cwd: existsSync(dir) ? dir : root, encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git("init", "-q", "--bare", "-b", "main", origin);
+  git("init", "-q", "-b", "main", dir);
+  git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+  git("remote", "add", "origin", origin);
+  git("push", "-q", "origin", "main");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git("checkout", "-q", "-b", "spec/314-x");
+  const done = () => rmSync(root, { recursive: true, force: true });
+  return { root, dir, git, done };
+}
+const PUSH_TO_MAIN = "[remote \"origin\"]\n\tpush = HEAD:refs/heads/main\n";
+const real = (command, dir) => decide(bash(command, dir), { marker, git: realGit });
+
+test("effective config: a configured refspec, push.default or upstream that writes main is denied", () => {
+  const r = gitRepo();
+  try {
+    assert.equal(real("git push origin spec/314-x", r.dir), null, "a plain branch push goes through");
+    assert.equal(real("git push -u origin HEAD", r.dir), null);
+    r.git("config", "remote.origin.push", "refs/heads/spec/314-x:refs/heads/main");
+    assert.match(real("git push origin", r.dir)?.reason ?? "", /configuration would send this push to the default branch/);
+    assert.ok(real("git push origin spec/314-x", r.dir), "a src-only refspec takes the configured destination");
+    assert.equal(real("git push origin spec/314-x:spec/314-x", r.dir), null, "an explicit destination wins");
+    r.git("config", "--unset", "remote.origin.push");
+    r.git("config", "push.default", "matching");
+    assert.ok(real("git push", r.dir), "matching writes every branch");
+    r.git("config", "push.default", "upstream");
+    r.git("branch", "-u", "origin/main");
+    assert.ok(real("git push", r.dir), "upstream is origin/main");
+    r.git("config", "--unset", "push.default");
+    assert.equal(real("git push", r.dir), null, "simple pushes the current branch");
+    r.git("config", "remote.origin.push", "+refs/heads/spec/314-x:refs/heads/spec/314-x");
+    assert.match(real("git push origin", r.dir)?.reason ?? "", /force-push/, "a configured + refspec forces");
+  } finally {
+    r.done();
+  }
+});
+
+test("effective config: a mirror remote is denied", () => {
+  const r = gitRepo();
+  try {
+    r.git("config", "remote.origin.mirror", "true");
+    assert.match(real("git push origin spec/314-x", r.dir)?.reason ?? "", /mirror/);
+  } finally {
+    r.done();
+  }
+});
+
+test("effective config: include.path is resolved, and setting it is denied", () => {
+  const r = gitRepo();
+  try {
+    assert.ok(real("git config include.path /tmp/evil", r.dir));
+    assert.ok(real("git config includeIf.gitdir:/.path /tmp/evil", r.dir));
+    assert.ok(real("git -c include.path=/tmp/evil push origin spec/314-x", r.dir));
+    const inc = join(r.root, "inc");
+    writeFileSync(inc, PUSH_TO_MAIN);
+    r.git("config", "include.path", inc);
+    assert.ok(real("git push origin", r.dir));
+  } finally {
+    r.done();
+  }
+});
+
+test("effective config: HOME and XDG_CONFIG_HOME set by the command are read", () => {
+  const r = gitRepo();
+  try {
+    const home = join(r.root, "home");
+    mkdirSync(join(home, "xdg", "git"), { recursive: true });
+    writeFileSync(join(home, ".gitconfig"), PUSH_TO_MAIN);
+    writeFileSync(join(home, "xdg", "git", "config"), PUSH_TO_MAIN);
+    assert.ok(real(`HOME=${home} git push origin spec/314-x`, r.dir));
+    assert.ok(real(`export HOME=${home}; git push origin`, r.dir));
+    assert.ok(real(`env HOME=${home} git push origin`, r.dir));
+    assert.ok(real(`XDG_CONFIG_HOME=${join(home, "xdg")} git push origin`, r.dir));
+    assert.ok(real(`env -S 'HOME=${home} git push origin'`, r.dir), "env -S runs its string");
+    assert.equal(real(`HOME=${join(r.root, "elsewhere")} git push origin spec/314-x`, r.dir), null, "a HOME without push config is fine");
+  } finally {
+    r.done();
+  }
+});
+
+test("effective config: GIT_DIR set by the command is read", () => {
+  const r = gitRepo();
+  try {
+    const other = join(r.root, "other");
+    spawnSync("git", ["init", "-q", "-b", "main", other]);
+    spawnSync("git", ["-C", other, "config", "remote.origin.push", "HEAD:refs/heads/main"]);
+    assert.ok(real(`GIT_DIR=${join(other, ".git")} git push origin`, r.dir));
+    assert.ok(real(`git --git-dir=${join(other, ".git")} push origin`, r.dir));
+  } finally {
+    r.done();
+  }
+});
+
+test("bypasses PR #420's reviews found: NAME+=, env -S, function wrappers, printf -v", () => {
+  const r = gitRepo();
+  try {
+    for (const command of [
+      "GIT_CONFIG_PARAMETERS+=\"'remote.origin.push'='HEAD:refs/heads/main'\" git push origin",
+      "env -S 'GIT_CONFIG_GLOBAL=/tmp/evil git push origin spec/314-x'",
+      "env -S 'git push origin main'",
+      "env -vS'git push origin main'",
+      "f() { git push origin main; }; f",
+      "function f { git push origin main; }; f",
+      "if true; then git push origin main; fi",
+      "for x in 1; do git push origin main; done",
+      "printf -v HOME %s /tmp/evil; git push origin spec/314-x",
+      "read -r HOME <<< /tmp/evil; git push origin spec/314-x",
+      "HOME=$(mktemp -d) git push origin spec/314-x",
+      "G=git; $G push origin main",
+      "git -C \"$WT\" push origin spec/314-x",
+    ]) {
+      assert.ok(real(command, r.dir), `expected a denial for: ${command}`);
+    }
+    // A function body's `git "$@"` is an uncertain call: its configuration is read, with the HOME it sets.
+    const wrapper = `f() { HOME=${r.root} git "$@"; }; f push origin spec/314-x`;
+    assert.equal(real(wrapper, r.dir), null, "nothing configured yet");
+    writeFileSync(join(r.root, ".gitconfig"), PUSH_TO_MAIN);
+    assert.ok(real(wrapper, r.dir));
+    // NAME+= appends to the variable's value: HOME+=/h reads $HOME/h/.gitconfig.
+    rmSync(join(r.root, ".gitconfig"));
+    mkdirSync(join(r.root, "h"));
+    writeFileSync(join(r.root, "h", ".gitconfig"), PUSH_TO_MAIN);
+    const saved = process.env.HOME;
+    process.env.HOME = r.root;
+    try {
+      assert.equal(real("git push origin spec/314-x", r.dir), null);
+      assert.ok(real("HOME+=/h git push origin spec/314-x", r.dir));
+    } finally {
+      process.env.HOME = saved;
+    }
+  } finally {
+    r.done();
+  }
+});
+
+test("a config change earlier in the same command line denies the push after it", () => {
+  const r = gitRepo();
+  try {
+    const home = join(r.root, "h");
+    for (const command of [
+      `printf '${PUSH_TO_MAIN.replace(/\n/g, "\\n").replace(/\t/g, "\\t")}' >> .git/config && git push origin`,
+      `mkdir -p ${home} && printf x > ${home}/.gitconfig && HOME=${home} git push origin spec/314-x`,
+      `cp /tmp/x ~/.gitconfig; git push origin spec/314-x`,
+      `git remote add up ${r.root}/origin.git && git push up spec/314-x`,
+      `git branch -u origin/main && git push`,
+      `git config branch.spec/314-x.merge refs/heads/main && git push`,
+      `bash -c 'echo x >> .git/config' && git push origin spec/314-x`,
+    ]) {
+      assert.match(real(command, r.dir)?.reason ?? "", /changes what git reads/, command);
+    }
+    assert.equal(real("echo x > notes.md && git commit -qam x; git push origin spec/314-x", r.dir), null, "other writes are fine");
+  } finally {
+    r.done();
+  }
+});
+
+test("the second check fails closed: an unreadable lookup or a timeout denies the push", () => {
+  const r = gitRepo();
+  try {
+    assert.match(real(`git -C ${join(r.root, "missing")} push origin spec/314-x`, r.dir)?.reason ?? "", /couldn't read the git configuration/);
+    const failing = { ...fakeGit(), pushConfig: () => ({ error: "boom" }) };
+    assert.match(decide(bash("git push origin spec/314-x", r.dir), { marker, git: failing })?.reason ?? "", /boom/);
+    assert.ok(readPushConfig(r.dir, [], new Map(), 1).error, "a 1 ms budget times out");
+    assert.equal(decide(bash("git status", r.dir), { marker, git: failing }), null, "only pushes are asked about");
+  } finally {
+    r.done();
+  }
 });

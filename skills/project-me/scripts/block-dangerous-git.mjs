@@ -7,13 +7,20 @@
 // Blocked:
 //   - force-pushing: --force, -f (alone or in a short-flag group), --force-with-lease, +refspec
 //   - --all, --mirror, --branches and delete pushes (--delete, -d alone or in a short-flag group, :<ref>)
-//   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it. The one
-//     exception is the very first push of a new repository: to a configured remote that doesn't have the default branch
-//     yet at any address the push uses (`git remote get-url --push --all`, then `git ls-remote --heads`, finds nothing).
-//     Pushing it to a URL or an unknown remote is blocked.
-//   - setting git's push configuration (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and
-//     .pushInsteadOf, with `git config`, `git -c` or `--config-env`; `git remote set-url --push`; GIT_CONFIG_* variables
-//     set for a git command): it can send a push to the default branch
+//   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it, or a push
+//     git's own configuration sends there (below). The one exception is the very first push of a new repository: to a
+//     configured remote that doesn't have the default branch yet at any address the push uses (`git remote get-url
+//     --push --all`, then `git ls-remote --heads`, finds nothing). Pushing it to a URL or an unknown remote is blocked.
+//   - setting git's push configuration (remote.<name>.push, .pushurl and .mirror, push.*, url.<base>.insteadOf and
+//     .pushInsteadOf, include.path and includeIf.<condition>.path, with `git config`, `git -c` or `--config-env`;
+//     `git remote set-url --push`; `git remote add --mirror`; GIT_CONFIG_* variables set for a git command): it can
+//     send a push to the default branch
+//   - a push that git's effective configuration sends to the default branch, forces or mirrors. Every git push (and a
+//     `git $X` call) is checked by asking git itself, in the push's directory with its -c/--config-env/--git-dir
+//     options and the HOME, XDG_CONFIG_HOME, GIT_DIR and GIT_CONFIG_* values the command sets, for its remote.<name>.*,
+//     url.<base>.*, push.* and branch.<name>.* settings, includes resolved. When git can't be asked (an error, a value
+//     the guard can't read, past 5 s) or an earlier part of the same command line changes what git would read (a
+//     config file written, `git remote add`, `git branch -u` …), the push is blocked.
 //   - git reset --hard, git clean -f, git branch -D (or a delete with force: --delete --force, -df), git checkout .,
 //     git restore .
 //   - git commit --no-verify (or -n): it skips the commit hooks that enforce CONSTRAINTS.md
@@ -27,8 +34,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { basename } from "node:path";
-import { gitCall, parsePush, pushTargets, shortGroup, walkCommand } from "./git-rules.mjs";
+import { bareRemote, configuredRemotes, effectivePush, gitCall, gitProgram, parsePush, pushTargets, readPushConfig, shortGroup, walkCommand, writesBranch } from "./git-rules.mjs";
 
 const PREFIX = "BLOCKED by .claude/hooks/block-dangerous-git.mjs: ";
 const SUFFIX = ". The owner has ruled this out for agents in this repository; ask them to run it if it is really needed.";
@@ -41,7 +47,10 @@ const REASONS = {
   branch: "git branch -D deletes a branch with unmerged work",
   discard: "checking out or restoring . discards every uncommitted change",
   noVerify: "git commit --no-verify skips the hooks that enforce CONSTRAINTS.md; fix what they report instead",
-  config: "setting git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf, `git remote set-url --push`, or GIT_CONFIG_* variables) can send a later push to the default branch; push with an explicit branch instead",
+  config: "setting git's push configuration (remote.<name>.push, .pushurl or .mirror, push.*, url.<base>.insteadOf or .pushInsteadOf, include.path or includeIf.<condition>.path, `git remote set-url --push`, `git remote add --mirror`, or GIT_CONFIG_* variables) can send a later push to the default branch; push with an explicit branch instead",
+  mirror: "this push goes to a remote configured as a mirror (remote.<name>.mirror), which overwrites every branch",
+  unread: (why) => `the git configuration this push would use can't be read (${why}); run the push on its own, with literal paths and values`,
+  changed: (why) => `this command line changes what git reads before it pushes (${why}), and the guard reads git's configuration before anything runs; run the push as a command of its own`,
 };
 const block = (reason) => ({ reason: PREFIX + reason + SUFFIX });
 
@@ -53,23 +62,17 @@ function gitLine(dir, args) {
 export const realGit = {
   currentBranch: (dir) => gitLine(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
   defaultBranch: (dir) => gitLine(dir, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.replace(/^origin\//, "") ?? null,
-  // The remote a bare `git push` goes to: the branch's pushRemote, remote.pushDefault, the branch's remote, else origin.
-  pushRemote: (dir, branch) =>
-    (branch && gitLine(dir, ["config", "--get", `branch.${branch}.pushRemote`])) ||
-    gitLine(dir, ["config", "--get", "remote.pushDefault"]) ||
-    (branch && gitLine(dir, ["config", "--get", `branch.${branch}.remote`])) ||
-    "origin",
-  remotes: (dir) => (gitLine(dir, ["remote"]) ?? "").split("\n").filter(Boolean),
+  // What git's own configuration says a push would do (git-rules.mjs readPushConfig).
+  pushConfig: (dir, globals, env) => readPushConfig(dir, globals, env),
   // Does the remote lack the branch at every address a push writes to? Asks each push address (pushurl and
-  // pushInsteadOf applied, with the call's own -c options; a remote can have several) rather than local tracking refs,
-  // which can be deleted. An error or a timeout counts as "it has it", so the push stays blocked.
-  remoteLacks: (dir, remote, branch, configs = []) => {
-    const opts = { encoding: "utf8", timeout: 8000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } };
-    const c = configs.flatMap((v) => ["-c", v]);
-    const urls = spawnSync("git", ["-C", dir, ...c, "remote", "get-url", "--push", "--all", remote], opts);
+  // pushInsteadOf applied, with the call's own options and variables, through answer.run: readPushConfig's; a remote
+  // can have several) rather than local tracking refs, which can be deleted. An error or a timeout counts as "it has
+  // it", so the push stays blocked.
+  remoteLacks: (answer, remote, branch) => {
+    const urls = answer.run(["remote", "get-url", "--push", "--all", remote], 8000);
     const addresses = urls.status === 0 ? urls.stdout.split("\n").filter(Boolean) : [];
     return addresses.length > 0 && addresses.every((address) => {
-      const r = spawnSync("git", ["-C", dir, ...c, "ls-remote", "--heads", "--", address, `refs/heads/${branch}`], opts);
+      const r = answer.run(["ls-remote", "--heads", "--", address, `refs/heads/${branch}`], 8000);
       return r.status === 0 && r.stdout.trim() === "";
     });
   },
@@ -78,27 +81,36 @@ export const realGit = {
 const isDelete = (a) => a === "--delete" || shortGroup(a, "d");
 const isForce = (a) => a === "--force" || shortGroup(a, "f");
 
-function checkPush(args, dir, git, configs) {
-  const push = parsePush(args);
-  if (push.force) return block(REASONS.force);
-  if (push.everything || push.remove) return block(REASONS.everything);
-  const main = git.defaultBranch(dir) || "main";
-  const current = () => git.currentBranch(dir);
-  if (!pushTargets(push.refspecs, current).includes(main)) return null;
+// A git push, or an uncertain git call (a subcommand that is an expansion, `git $X`, or `$GIT push`): checked by its
+// words, then by what git's effective configuration says it would write.
+function checkPush(call, git, scope) {
+  const push = call.sub === "push" ? parsePush(call.rest) : null;
+  if (push?.force) return block(REASONS.force);
+  if (push?.everything || push?.remove) return block(REASONS.everything);
+  const main = git.defaultBranch(call.dir) || "main";
+  const named = push !== null && pushTargets(push.refspecs, () => git.currentBranch(call.dir)).includes(main);
+  const e = effectivePush(call, scope, git.pushConfig);
+  if (e.changed) return block(REASONS.changed(e.changed));
+  if (e.error) return block(REASONS.unread(e.error));
+  if (e.effect.mirror) return block(REASONS.mirror);
+  if (e.effect.force) return block(REASONS.force);
+  if (!named && !e.effect.writes.some((w) => writesBranch(w, main))) return null;
   // The first push of a new repository's default branch: only to a configured remote that doesn't have it yet.
-  const remote = push.remote ?? git.pushRemote(dir, current());
-  if (git.remotes(dir).includes(remote) && git.remoteLacks(dir, remote, main, configs)) return null;
+  const remote = push && !call.uncertain ? push.remote ?? bareRemote(e.config, e.current) : null;
+  if (remote && configuredRemotes(e.config).includes(remote) && git.remoteLacks(e, remote, main)) return null;
   return block(REASONS.default(main));
 }
 
 // git [global options] <subcommand> …
-function checkGit(args, dir, git, envNames) {
+function checkGit(args, dir, git, envNames, scope, maybe) {
   const call = gitCall(args, dir, envNames);
+  if (maybe) call.uncertain = true;
   if (call.pushConfig) return block(REASONS.config);
+  if (call.uncertain) return checkPush(call, git, scope);
   const { rest } = call;
   const has = (...flags) => rest.some((a) => flags.includes(a));
   switch (call.sub) {
-    case "push": return checkPush(rest, call.dir, git, call.configs);
+    case "push": return checkPush(call, git, scope);
     case "reset": return has("--hard") ? block(REASONS.reset) : null;
     case "clean": return has("--force") || rest.some((a) => shortGroup(a, "f")) ? block(REASONS.clean) : null;
     case "branch":
@@ -111,8 +123,10 @@ function checkGit(args, dir, git, envNames) {
 }
 
 const checkCommand = (command, dir, git) =>
-  walkCommand(command, dir, (words, d, _whole, envNames) =>
-    basename(words[0]) === "git" ? checkGit(words.slice(1), d, git, envNames) : null);
+  walkCommand(command, dir, (words, d, _whole, envNames, scope) => {
+    const kind = gitProgram(words);
+    return kind ? checkGit(words.slice(1), d, git, envNames, scope, kind === "maybe") : null;
+  });
 
 // The guard's decision for one hook input: {reason} to block, null to allow. git is injectable for tests.
 export function decide(input, { git = realGit } = {}) {

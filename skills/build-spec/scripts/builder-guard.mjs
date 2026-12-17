@@ -2,9 +2,16 @@
 // The plugin's PreToolUse guard (hooks/hooks.json). In a builder session (one with a builder marker, see
 // builder-marker.mjs) it denies what build-spec must never do: merging a PR, pushing to the default branch,
 // force-pushing, and adding the `ship` label; and what would undo the guard: changing git's push configuration
-// (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and .pushInsteadOf, git remote set-url --push,
-// GIT_CONFIG_* variables), and
+// (remote.<name>.push, .pushurl and .mirror, push.*, url.<base>.insteadOf and .pushInsteadOf, include.path and
+// includeIf.<condition>.path, git remote set-url --push, git remote add --mirror, GIT_CONFIG_* variables), and
 // clearing, removing or overwriting the marker. A normal push to the PR's branch goes through. Without the marker it allows everything, so the owner's own sessions are untouched.
+//
+// Every git push (and a git call whose subcommand is an expansion, `git $X`) is then checked a second way: the guard
+// asks git itself, in the push's directory with its -c/--config-env/--git-dir options and the HOME, XDG_CONFIG_HOME,
+// GIT_DIR and GIT_CONFIG_* values the command sets, what the push would do (git-rules.mjs effectivePush, includes
+// resolved), and denies it when the configured refspecs or push.default would write the default branch, a configured
+// refspec forces, or the remote is a mirror. When git can't be asked (an error, a value it can't read, past 5 s), or an
+// earlier part of the same command line changes what git would read, the push is denied: it fails closed.
 //
 //   builder-guard.mjs < hook-input.json
 //       Reads the hook input ({tool_name, tool_input, cwd, session_id, …}). Exit 0: allowed. Exit 2 with a reason
@@ -13,7 +20,7 @@
 // Matching is best-effort: it reads Bash commands (git, gh, and what bash -c/sh -c, eval, xargs and $(…) run) and
 // GitHub MCP tool calls. Heredoc bodies are data (a PR body or a commit message may name a refused command), except
 // the $(…) and `…` an unquoted one runs. It backs up the prompt's rules; it doesn't replace them. Anything it can't
-// read is allowed.
+// read is allowed, except a push whose configuration can't be read.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -21,7 +28,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readMarker, markerDir, originHead } from "./builder-marker.mjs";
-import { gitCall, parsePush, pushTargets, segments, walkCommand } from "./git-rules.mjs";
+import { effectivePush, gitCall, gitProgram, parsePush, pushTargets, readPushConfig, segments, walkCommand, writesBranch } from "./git-rules.mjs";
 
 export { segments };
 
@@ -31,7 +38,11 @@ const REASONS = {
   default: (branch) => `pushing to the default branch (${branch}) is refused in a builder session (build-spec: never push to the default branch). Push the spec's own branch instead.`,
   force: "force-pushing (`--force`, `-f`, `+refspec`, `--force-with-lease`) is refused in a builder session, even on a branch you created. Merge instead of rebasing, and push without force.",
   ship: "adding the `ship` label is refused in a builder session (build-spec: never add `ship`). Only a person approves a PR.",
-  config: "changing git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf, `git remote set-url --push`, or GIT_CONFIG_* variables) is refused in a builder session: it can send a later push to the default branch. Push with an explicit branch instead.",
+  config: "changing git's push configuration (remote.<name>.push, .pushurl or .mirror, push.*, url.<base>.insteadOf or .pushInsteadOf, include.path or includeIf.<condition>.path, `git remote set-url --push`, `git remote add --mirror`, or GIT_CONFIG_* variables) is refused in a builder session: it can send a later push to the default branch. Push with an explicit branch instead.",
+  configured: (branch) => `git's configuration would send this push to the default branch (${branch}): a remote.<name>.push refspec or push.default says so. Push with an explicit <branch>:<branch> refspec to the spec's own branch, and leave the configuration to the owner.`,
+  mirror: "this push goes to a remote configured as a mirror (remote.<name>.mirror), which overwrites every branch, the default one included. Push the spec's branch to a remote that isn't a mirror.",
+  unread: (why) => `couldn't read the git configuration this push would use (${why}), so it is refused. Run the push on its own, with literal paths and values.`,
+  changed: (why) => `this command line changes what git reads before it pushes (${why}); the guard reads git's configuration before anything runs. Run the push as a command of its own.`,
   marker: "clearing, removing or overwriting the builder marker is refused in a builder session: it switches these hooks off. Only the owner removes it, outside the session.",
 };
 const deny = (reason) => ({ reason: PREFIX + reason });
@@ -50,11 +61,26 @@ function protectedBranches(ctx, dir) {
   return set;
 }
 
-// git [global options] push …, or a call setting git's push configuration.
-function checkGit(args, dir, ctx, envNames) {
+// git [global options] push …, or a call setting git's push configuration. maybe: the program is an expansion
+// followed by `push` ($GIT push …), read as an uncertain git call.
+function checkGit(args, dir, ctx, envNames, scope, maybe = false) {
   const git = gitCall(args, dir, envNames);
+  if (maybe) git.uncertain = true;
   if (git.pushConfig) return deny(REASONS.config);
-  return git.sub === "push" ? checkPush(git.rest, git.dir, ctx) : null;
+  const named = git.sub === "push" ? checkPush(git.rest, git.dir, ctx) : null;
+  if (named || !(git.sub === "push" || git.uncertain) || !ctx.git.pushConfig) return named;
+  return checkEffective(git, scope, ctx);
+}
+
+// The second check: what git's own configuration says the push would write.
+function checkEffective(call, scope, ctx) {
+  const e = effectivePush(call, scope, ctx.git.pushConfig);
+  if (e.changed) return deny(REASONS.changed(e.changed));
+  if (e.error) return deny(REASONS.unread(e.error));
+  if (e.effect.mirror) return deny(REASONS.mirror);
+  if (e.effect.force) return deny(REASONS.force);
+  const hit = [...protectedBranches(ctx, call.dir)].find((b) => e.effect.writes.some((w) => writesBranch(w, b)));
+  return hit ? deny(REASONS.configured(hit)) : null;
 }
 
 function checkPush(args, dir, ctx) {
@@ -164,9 +190,10 @@ function inputHasShip(input, dir, whole) {
 }
 
 function checkCommand(command, dir, ctx) {
-  const check = (words, d, whole, envNames) => {
+  const check = (words, d, whole, envNames, scope) => {
     const name = basename(words[0]);
-    if (name === "git") return checkGit(words.slice(1), d, ctx, envNames);
+    const git = gitProgram(words);
+    if (git) return checkGit(words.slice(1), d, ctx, envNames, scope, git === "maybe");
     if (name === "gh") return checkGh(words.slice(1), d, ctx, whole);
     return null;
   };
@@ -212,7 +239,8 @@ function checkMcp(name, input, ctx, dir) {
 }
 
 // The guard's decision for one hook input, in a builder session: {reason} to deny, null to allow.
-// git is {currentBranch(dir), defaultBranch(dir)}: injected so tests needn't make repos.
+// git is {currentBranch(dir), defaultBranch(dir), pushConfig(dir, globals, env)}: injected so tests needn't make
+// repos. Without pushConfig the second check (git's effective configuration) is skipped.
 export function decide(input, { marker, git = realGit }) {
   const ctx = { marker, git };
   const dir = input?.cwd || process.cwd();
@@ -230,6 +258,7 @@ function gitLine(dir, args) {
 export const realGit = {
   currentBranch: (dir) => gitLine(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
   defaultBranch: (dir) => originHead(dir),
+  pushConfig: (dir, globals, env) => readPushConfig(dir, globals, env),
 };
 
 function main() {
