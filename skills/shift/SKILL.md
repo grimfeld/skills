@@ -28,7 +28,7 @@ Use `gh api` as `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, naming `<owne
 ## The script
 
 `node ${CLAUDE_SKILL_DIR}/scripts/shift.mjs <command>` holds the rules that need to be exact. Use its output; don't edit `config.json` yourself. Its header lists every command. The ones you use:
-- `config`, `add`, `remove`, `list`, `managed`, `routines <repo> [--add|--remove <id>]`, `dashboard --url <link>|--none`: the managed repos, their routines and the dashboard's link.
+- `config`, `add`, `remove`, `list`, `routines <repo> [--add|--remove <id>]`, `dashboard --url <link>|--none`: the managed repos, their routines and the dashboard's link.
 - `shipping <owner/repo>`: the repo's `docs/agents/shipping.md` from its default branch, read with GraphQL. Read `shipping.md` only this way.
 - `routine-body`, `webhook-body`: the bodies that create a repo's two routines (setup).
 - `lock`, `unlock`, `token`: a pass's lock and the `gh` login check.
@@ -84,7 +84,7 @@ A pass runs unattended. Work in the folder `lock` prints (`<tmp>`, emptied for e
    - `stuck`: its open `spec:stuck` issues, gathered the same way.
    - `prs`: its open PRs from the repo itself (`number`, `draft`, `head`, `sha`, `updated_at`, `labels`). For a draft on a `spec/<n>-…` or `fix/<n>-…` branch, add `checks`: each check's latest run on `sha`, projected to `{id, name, status, conclusion, completed_at, app}` (never its output text), so a build waiting on CI doesn't read as stalled.
 
-   Write `{"repos": [{"repo", "shipping", "macOnly": [], "issues", "stuck", "prs"}, …]}` to `<tmp>/pass.json`.
+   Write `{"repos": [{"repo", "shipping", "issues", "stuck", "prs"}, …]}` to `<tmp>/pass.json`.
 4. **Supervise:** `shift.mjs classify < <tmp>/pass.json` classifies every build in flight from its comments, labels and PR: `running`, `stalled` (quiet for hours, its PR not waiting on CI), `crashed`, `limit` (stopped at the usage limit), or reported (`ready`, `stuck`, `environment`). Then `shift.mjs notify < <tmp>/pass.json` raises one desktop notification per new decision waiting for the owner.
 5. **Recover:** `shift.mjs recover < <tmp>/pass.json` decides each recovery, at most two per build, and prints them with their `action`, `cause` and `why`. Carry out each one:
    - **Labels and status first:** for a rebuild or a give-up, `shift.mjs recovery-status < <tmp>/done.json` (the entry with `did` set) prints a status to post first, when it prints anything. Then put the spec on the label its action needs: `spec:ready` for `rebuild`, `redispatch` and `resume`, `spec:stuck` for `gave-up`.

@@ -16,7 +16,7 @@
 // - gh missing, unauthenticated or failing, or any internal error: exit 0 (fail open). The hook backs up
 //   build-spec's End step; it never keeps a session alive on a guess.
 //
-// The status-comment regex and trusted authors are also read in day-shift.mjs (night-shift statuses),
+// The status-comment regex and trusted authors are also read in the shift's statuses.mjs,
 // token-usage.mjs (nightShiftJson) and dashboard's board.mjs; keep them in step.
 
 import { readFileSync, existsSync } from "node:fs";

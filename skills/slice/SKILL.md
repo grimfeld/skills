@@ -89,7 +89,7 @@ For each spec that will be built, kept or new, run `to-tickets` on its issue, as
 
 ## 6. Report
 
-Print one table, with one row per spec built tonight:
+Print one table, with one row per spec sliced:
 
 | Column | What goes in it |
 |---|---|

@@ -383,22 +383,6 @@ test("cli: lock and unlock by pid, as JSON", () => {
   assert.match(out.stderr, /^shift: lock takes --pid/);
 });
 
-test("cli: managed prints whether the config lists the repo, in any letter case; no config file is false", () => {
-  const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
-  let out = cli(home, "managed", "acme/app");
-  assert.equal(out.status, 0, out.stderr);
-  assert.deepEqual(JSON.parse(out.stdout), { managed: false, repo: "acme/app" });
-
-  cli(home, "add", "Acme/App");
-  out = cli(home, "managed", "acme/app");
-  assert.deepEqual(JSON.parse(out.stdout), { managed: true, repo: "acme/app" });
-  assert.deepEqual(JSON.parse(cli(home, "managed", "acme/site").stdout), { managed: false, repo: "acme/site" });
-
-  out = cli(home, "managed", "nope");
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /^shift: not a repo \(owner\/name\): nope/);
-});
-
 // --- dispatch: the cap for a time of day
 
 const at = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return new Date(2026, 11, 8, h, m); };

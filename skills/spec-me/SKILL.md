@@ -7,7 +7,7 @@ argument-hint: "An idea in a sentence, or #<issue> to resume a draft"
 
 # Spec me
 
-One idea per session, ending in a **spec**: a GitHub issue that an agent can build overnight without asking anyone anything.
+One idea per session, ending in a **spec**: a GitHub issue that an agent can build unattended without asking anyone anything.
 The session ends one of two ways:
 
 - **`spec:ready`:** every item of the buildable bar below is answered.
@@ -48,7 +48,7 @@ Facts come from the code, through subagents, not from the user. Decisions come f
    - Each item is exact steps for a person. Write "None" for a section with none.
    - Where the repo has an agent-doable route for such a check (for example a label that triggers the full CI run), the criterion uses it and stays a criterion.
 4. **Out of scope**, named explicitly.
-5. **Touches:** the Modules, Apps, packages or surfaces it changes, in the project's own words, plus anything shared it modifies (a core type, a shared component, the schema). The night shift compares this section across specs to find conflicts, so be complete.
+5. **Touches:** the Modules, Apps, packages or surfaces it changes, in the project's own words, plus anything shared it modifies (a core type, a shared component, the schema). Builds compare this section across specs to find conflicts, so be complete.
 6. **Data:** new or changed fields, collections and migrations, and what happens to existing data. Write "None" if there are none.
 7. **UI states**, for anything a person sees: empty, loading, error, the longest content, phone width. Write "No UI" if there is none.
    Then ask whether a person must try the change by hand before approving it (with "No UI", write `Manual testing: not needed` without asking), recommending "needed" when the UI states describe a new screen or interaction, and "not needed" otherwise. Record the answer as a line under UI states, `Manual testing: needed (<reason>)` or `Manual testing: not needed`; build-spec carries it into the PR's Try it section.
@@ -75,11 +75,11 @@ If the session is ending (the user says stop, or changes subject) with branches 
 
 When the frontier is empty, check every bar item against the issue body. Then:
 
-0. **Settle the crucial questions now.** A builder decides every open choice itself, except a crucial one, which stops the build for a night. Check the spec against the five categories of `${CLAUDE_PLUGIN_ROOT}/references/crucial-decisions.md` and the project's own areas from `shipping.md`'s `Crucial decisions also:` line (read as that page says). For each category the spec touches without settling it (a migration whose treatment of existing data isn't decided, access that isn't stated, an outside service or message not chosen, a removal not confirmed), ask the user then, one question each, with the choices and your recommendation first. Record each answer in Implementation decisions, naming the category, and save the issue. A category the spec doesn't touch needs no question.
+0. **Settle the crucial questions now.** A builder decides every open choice itself, except a crucial one, which stops the build until the owner answers. Check the spec against the five categories of `${CLAUDE_PLUGIN_ROOT}/references/crucial-decisions.md` and the project's own areas from `shipping.md`'s `Crucial decisions also:` line (read as that page says). For each category the spec touches without settling it (a migration whose treatment of existing data isn't decided, access that isn't stated, an outside service or message not chosen, a removal not confirmed), ask the user then, one question each, with the choices and your recommendation first. Record each answer in Implementation decisions, naming the category, and save the issue. A category the spec doesn't touch needs no question.
 1. Show the user the spec's acceptance criteria and Touches, and ask for a yes.
 2. On yes, swap the label `spec:draft` → `spec:ready`, and leave "Open questions: none".
 3. Report:
    - the issue link
    - the size guess
    - any ADR or glossary change made during the session: it is in the issue's Decision records and ships with the build. Name the local files `domain-modeling` wrote, and say they can be discarded, since the build PR adds them.
-   - the next step: the spec waits for the evening's `/ship:night-shift`, or `/ship:slice #<n>` sooner
+   - the next step: labelling it `spec:ready` starts its build in the cloud (the build routine `/ship:shift setup` made)

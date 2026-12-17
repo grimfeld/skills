@@ -26,7 +26,7 @@ Run Python scripts with `uv run --no-project python <script>`.
 
 ## Unattended mode
 
-The argument `unattended` means no person is present, for example during a night build (`/ship:build-spec`). Never ask anything. Where a step below would ask, do this instead:
+The argument `unattended` means no person is present, for example during an unattended build (`/ship:build-spec`). Never ask anything. Where a step below would ask, do this instead:
 
 - **Drift (step 1):** skip every drifted lens's sync, and record it `stale`. Unverifiable lenses are `unverified`, as when attended.
 - **No Agent tool (step 5):** hand back as when attended: "not run: no Agent tool in this session".

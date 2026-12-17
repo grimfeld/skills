@@ -123,7 +123,6 @@ export function classifyBuild({ repo, issue, kind = kindOf(issue), logged = null
     return { ...out, state: "stalled", why: at ? `no ${what} for ${minutesSince(at, now)} min` : `no ${what} yet` };
   };
 
-
   if (isObject(session)) {
     if (session.state === "limit") return { ...out, state: "limit", limitFrom: "session", reset: session.reset ?? null, why: "its session stopped at the usage limit" };
     if (session.state !== "running") return { ...out, state: "crashed", why: `its session ${oneLine(session.state) || "ended"} without a report` };

@@ -65,4 +65,4 @@ Manual testing: <needed (<reason>) | not needed>
 
 - <Every branch still open, or "None".>
 
-<!-- Below this line, `/ship:slice` writes "Slicing" and "Tickets", and the night shift writes "Build". -->
+<!-- Below this line, `/ship:slice` writes "Slicing" and "Tickets", and the build writes "Build". -->

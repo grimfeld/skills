@@ -55,10 +55,6 @@
 //     The repo's docs/agents/shipping.md on its default branch, as text (config.mjs's readShipping:
 //     GraphQL, not the contents endpoint). Exits 1 when it has none or GitHub fails.
 //
-//   managed <owner/repo>
-//     Whether the config lists the repo, in any letter case. Prints {managed, repo}; no
-//     config file is false.
-//
 //   queue [--now <iso>] < pass.json
 //     One pass's dispatches, by passPlan and queue below. pass.json is what the skill gathered:
 //     {"repos": [{"repo", "shipping": "<shipping.md text>"|null,
@@ -408,10 +404,6 @@ function route(cmd, rest) {
       if (removed) writeConfig(config);
       return print({ removed, repo, repos: config.repos });
     }
-    case "managed": {
-      const repo = rest[0];
-      return print({ managed: isManaged(readConfig(), repo), repo });
-    }
     case "list": {
       const i = rest.indexOf("--status");
       if (i !== -1 && !rest[i + 1]) throw new Error("--status takes a file");
@@ -487,7 +479,7 @@ function route(cmd, rest) {
       return process.stdout.write(text);
     }
     default:
-      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|routine-body --repo <r> --kind build|land --shipping <file>|webhook-body --repo <r> --kind build|land --routine <id>|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|managed <owner/repo>|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
+      throw new Error("usage: shift.mjs config|add <owner/repo>|dashboard --url <url>|--none|routines <owner/repo> [--add|--remove <id>]|routine-body --repo <r> --kind build|land --shipping <file>|webhook-body --repo <r> --kind build|land --routine <id>|snapshot|answers --dir <dir> [--taken <k>]|remove <owner/repo>|list [--status <file>]|shipping <owner/repo>|lock --pid <pid>|unlock --pid <pid>|queue [--now <iso>]|log|comment|copies [--plan-only] [--remote <url>]|prepare-copy --repo <owner/repo> --pr <n> [--remote <url>]|try <owner/repo>#<pr>|classify|status --status <file>|token|notify|recover|recovered|recovery-status|recovery-section|guidance");
   }
 }
 
