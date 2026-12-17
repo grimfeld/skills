@@ -135,6 +135,26 @@ test("recover: a crashed build is resumed when it has a PR, else rebuilt; both c
   assert.equal(choose(build({ state: "crashed", checked: false }), i), null);
 });
 
+test("recover: a build crashed by its heartbeat is resumed on its PR, or rebuilt from spec:ready, within the 2-recovery limit", () => {
+  const beating = (min, beat) => marked({ status: "dispatched", shift: "shift", host: "cloud", session: "cse_1", heartbeat: ago(beat) }, ago(min));
+  const input = (comments, prs) => ({ repos: [{ repo: "acme/app", issues: [issue(7, ["spec:building"], comments)], stuck: [], prs }] });
+  const pr = [{ number: 40, head: "spec/7-x", draft: true, labels: [], updated_at: ago(100) }];
+  const resumed = recoveryPlan(input([beating(180, 90)], pr), { now: NOW, free: 0 });
+  assert.deepEqual(resumed.recover.map((r) => [r.number, r.state, r.action, r.cause, r.attempt, r.relabel]), [[7, "crashed", "resume", "crashed", 1, "spec:stuck"]]);
+  const rebuilt = recoveryPlan(input([beating(180, 90)], []), { now: NOW, free: 0 });
+  assert.deepEqual(rebuilt.recover.map((r) => [r.action, r.relabel]), [["rebuild", "spec:ready"]]);
+  // After two recoveries, the third crash is given up.
+  const twice = [
+    beating(400, 390), note({ recovery: "resume", cause: "crashed", attempt: 1 }, ago(380)),
+    beating(370, 300), note({ recovery: "resume", cause: "crashed", attempt: 2 }, ago(280)),
+    beating(270, 90),
+  ];
+  const g = recoveryPlan(input(twice, pr), { now: NOW, free: 1 });
+  assert.deepEqual(g.recover.map((r) => [r.action, r.relabel]), [["gave-up", "spec:stuck"]]);
+  // A fresh heartbeat: nothing to recover.
+  assert.deepEqual(recoveryPlan(input([beating(180, 10)], pr), { now: NOW, free: 1 }).recover, []);
+});
+
 test("recover: a limit-stopped build gets Try again into its session after the reset, else a resume; it never counts", () => {
   const i = issue(7, ["spec:building"], [cloudDispatch(120), note({ recovery: "resume", cause: "crashed", attempt: 1 }, ago(110)), note({ recovery: "resume", cause: "crashed", attempt: 2 }, ago(100))]);
   assert.equal(choose(build({ state: "limit", reset: ago(-30) }), i).action, "wait");

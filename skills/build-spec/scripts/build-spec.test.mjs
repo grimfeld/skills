@@ -259,7 +259,7 @@ function clone(shipping = "# Shipping\n") {
 
 function runCli(gh, cwd, args, env = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "build-spec-tmp-"));
-  const r = spawnSync("node", [script, ...args], { cwd, encoding: "utf8", env: { ...process.env, SHIP_GH: gh.bin, BUILD_SPEC_TMP: tmp, SHIP_BUILDER_MARKERS: join(tmp, "markers"), CLAUDE_CODE_SESSION_ID: "sess-test", CLAUDE_CODE_REMOTE: "", ...env } });
+  const r = spawnSync("node", [script, ...args], { cwd, encoding: "utf8", env: { ...process.env, SHIP_GH: gh.bin, BUILD_SPEC_TMP: tmp, SHIP_BUILDER_MARKERS: join(tmp, "markers"), CLAUDE_CODE_SESSION_ID: "sess-test", CLAUDE_CODE_REMOTE: "", SHIP_HEARTBEAT: "off", ...env } });
   return { ...r, json: r.stdout.trim() ? JSON.parse(r.stdout) : null, tmp };
 }
 

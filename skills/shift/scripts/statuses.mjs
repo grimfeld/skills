@@ -34,8 +34,9 @@ export function reportOf(comment) {
 export const SHIFT_ENDING_STATUSES = Object.freeze([...REPORT_STATUSES, "not-started"]);
 
 // The trusted status comments, oldest first: [{status, host, session, created_at, reason, tool, command,
-// output, pr}]. host is `cloud` unless the comment says `mac` (older comments may); session a dispatch's
-// session id, else null. Older comments' other fields (`shift`, a Mac `record`) are ignored.
+// output, pr, heartbeat}]. host is `cloud` unless the comment says `mac` (older comments may); session a dispatch's
+// session id, else null; heartbeat the time a running build last refreshed in its dispatched comment
+// (heartbeat.mjs), else null. Older comments' other fields (`shift`, a Mac `record`) are ignored.
 export function trustedStatuses(issue) {
   const out = [];
   for (const c of issue?.comments ?? []) {
@@ -49,6 +50,7 @@ export function trustedStatuses(issue) {
       // An environment status's reason and output are untrusted text (a command and its log line), to scrub before showing.
       reason: text(json.reason), output: text(json.output), tool: text(json.tool), command: text(json.command),
       pr: Number.isInteger(json.pr) ? json.pr : null,
+      heartbeat: typeof json.heartbeat === "string" && !Number.isNaN(Date.parse(json.heartbeat)) ? json.heartbeat : null,
     });
   }
   return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));

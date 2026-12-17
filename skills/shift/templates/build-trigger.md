@@ -39,6 +39,8 @@ Post this on the issue, so the shift and the dashboard see a build in flight. `<
 ship: building now in the cloud.
 ```
 
+Post it with `gh` as this session's own login: while the build runs, its heartbeat script refreshes a `heartbeat` time in this comment's JSON (an edit, found by that login), so the shift can tell a crashed session from a busy one. Never edit the comment yourself.
+
 ## 4. Build
 
 Ship skills can't be called with the Skill tool: read the skill's `SKILL.md` under `<root>/skills/` and follow it, with `<root>` as the plugin root, as `<root>/references/running-skills.md` says.
