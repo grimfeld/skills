@@ -20,8 +20,9 @@ The label is the whole approval: adding it means you have read the PR, its revie
 
 Dependabot patch updates and GitHub Actions updates get `ship` from `ship.yml` and land with the next `/ship:land`.
 
-The label approves the PR, not a commit: pushes after it land with it. Don't add `ship` while someone may still push
-to the PR, and remove it before pushing more work to an approved PR.
+The label approves the PR as it was when you added it. `/ship:land` refuses a PR with commits pushed after the label
+(other than its own merges of `__DEFAULT_BRANCH__` and its fixes): it removes `ship` and comments listing them. Review
+them and add `ship` again to land it.
 
 ## Landing
 
@@ -44,7 +45,8 @@ Resolving and fixing run the project's local checks, from `__DEFAULT_BRANCH__`'s
 machine running `/ship:land`, with its git and GitHub credentials. Run it where you'd run the project's tests.
 
 When it can't land a PR (a conflict whose sides contradict, a red check it can't fix, a merge GitHub refuses), it
-leaves that PR unmerged with a comment saying why, keeps `ship` on, and lands the rest. The PRs stacked on it wait.
+leaves that PR unmerged with a comment saying why, keeps `ship` on, and lands the rest. A PR pushed to after its
+`ship` label is refused the same way, except that it loses `ship`. The PRs stacked on either wait.
 It ends with one line per PR.
 
 - **Merge method:** __MERGE_METHOD__
@@ -116,11 +118,16 @@ change the environment.
 
 - **Cloud environment:** __CLOUD_ENVIRONMENT__
 - **Shift:** running
+- **Build cap:** 3
+
+**Build cap** is how many specs build at once (`none`: no limit). A build that would go over it relabels its spec
+`spec:queued` and stops; each build that ends starts the oldest queued spec, `priority:high` first.
 
 ## Spec labels
 
 Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:building` → `spec:in-review`, or
-`spec:stuck`, and close with their tickets when their PR ships. To send a PR back instead of approving it, write what to change in its
+`spec:stuck`, and close with their tickets when their PR ships. A spec that waits for one it depends on is
+`spec:waiting`, and one held back by the Build cap is `spec:queued`; each goes back to `spec:ready` on its own. To send a PR back instead of approving it, write what to change in its
 comments or a review, label it **`changes-requested`** and run `/ship:build-spec #<pr> adjust`: it changes the PR on
 its own branch. To rebuild it from scratch instead, close the PR
 and relabel its spec `spec:ready`.

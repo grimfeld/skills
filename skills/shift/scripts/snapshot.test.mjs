@@ -116,3 +116,10 @@ test("config: the dashboard's URL is kept when it is a claude.ai artifact link, 
   assert.equal(bad.dashboard, null);
   assert.match(bad.warnings.join("\n"), /dashboard/);
 });
+
+test("snapshotDoc: the specs the Build cap holds back, an extra field the dashboard's check allows", () => {
+  const doc = snapshotDoc(state({ repos: [{ repo: "o/a", issues: [], stuck: [], queued: [{ number: 7, title: "Seven <b>" }, { number: "x" }] }] }));
+  assert.deepEqual(doc.queued, [{ repo: "o/a", spec: 7, title: "Seven <b>" }]);
+  assert.ok(validSnapshot(doc));
+  assert.deepEqual(snapshotDoc(state()).queued, []);
+});

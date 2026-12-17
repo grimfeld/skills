@@ -7,7 +7,8 @@ Before adding or changing an instruction in `skills/`, `agents/` or `references/
    - each skill's "You must never" list;
    - `references/running-skills.md` (how one skill runs another, and subagents' scratch folders);
    - the comment markers: `<!-- night-shift … -->` (its JSON statuses), `<!-- land … -->`, `build:decisions`, `build:cost` (build-spec.mjs writes and reads it), and `pr-review`'s `pr-review:start`/`pr-review:end`;
-   - the labels in `docs/agents/shipping.md`: `spec:*`, `design:*`, `ship`, `pr-reviewed`, `changes-requested`.
+   - the labels in `docs/agents/shipping.md`: `spec:*` (`spec:waiting` and `spec:queued` included), `design:*`, `ship`, `pr-reviewed`, `changes-requested`;
+   - the `ship` label's approval, pinned to the PR's head when it was added (`skills/land/scripts/approval.mjs`), and the `sha` in `<!-- land … -->` records it reads.
 3. **The project's rules for these skills.** `references/untrusted-input.md` (rules for steps that write or push code), `references/project-docs.md` (reading `docs/agents/` from the default branch), and `references/github.md` (every GitHub call). A path the skill cites must resolve where it runs: `node scripts/check-paths.mjs`.
 
 A finding from these checks is a `standards:` finding that cites this file.
