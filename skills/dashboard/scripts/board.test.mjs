@@ -1,7 +1,7 @@
 // node --test skills/dashboard/scripts/board.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, morningPage, morningSpecs, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
+import { prFacts, isOpenPr, failingCheck, ago, normaliseRepo, mergeProjects, isMissingFile, needsCheckRead, needsCommentRead, parseReview, safeUrl, openQuestions, designLink, shipYml, actionsEnabled, approveLabels, unapproveLabels, fileText, landFor, LAND, MIN_SHIP_VERSION, prAction, labelWrite, writeError, WRITE_DEFINITE, preselectEnvironment, sessionLink, singleFlight, validSnapshot, shiftState, SHIFT_DOC, nextPassMinutes, nextPassText, clearText, capInForce, shiftView } from "./board.mjs";
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW - h * 3600e3).toISOString();
@@ -312,7 +312,7 @@ test("prFacts: a review section on a PR from a fork is ignored, verdict and link
   assert.equal(factsOf([{ ...pr(2, ["pr-reviewed"]), body: REVIEW, head: { ref: "x", sha: HEAD_SHA, repo: null } }], 2).review, null, "a deleted fork has no head repo");
 });
 
-// ---- Spec, design and morning-page details.
+// ---- Spec and design details.
 
 // The spec template's tail (skills/spec-me/templates/spec.md).
 const spec = (questions) => `## Size\n\nOne PR.\n\n## Open questions\n\n${questions}\n\n<!-- Below this line, \`/ship:slice\` writes "Slicing" and "Tickets", and the night shift writes "Build". -->\n\n## Slicing\n\n- **Estimate:** ~200 lines\n- **Decision:** one PR\n`;
@@ -349,59 +349,10 @@ test("designLink: no link, a placeholder or a link that isn't https gives none",
   assert.equal(designLink(design("[x](javascript:alert(1)) https://claude.ai/artifact/later")), null, "only the first link on the line counts");
 });
 
-// night-shift's morning step 5 comment.
-const morning = (url, hours, author_association = "OWNER") => ({ body: `<!-- ship:morning-page -->\nReviewed on this morning's page: ${url}`, created_at: hoursAgo(hours), user: { login: "someone" }, author_association });
 const remark = (hours) => ({ body: "night-shift: building tonight in https://claude.ai/code/session_1.", created_at: hoursAgo(hours) });
-
-test("morningPage: no marker comment, no page", () => {
-  assert.equal(morningPage([]), null);
-  assert.equal(morningPage([remark(3)]), null);
-  assert.equal(morningPage(undefined), null);
-});
-
-test("morningPage: one marker comment gives its page and when it was posted", () => {
-  assert.deepEqual(morningPage([remark(30), morning("https://claude.ai/artifact/m1", 20)]), { url: "https://claude.ai/artifact/m1", at: hoursAgo(20) });
-});
-
-test("morningPage: of two markers, the newest wins, in whatever order the comments come", () => {
-  const comments = [morning("https://claude.ai/artifact/new", 2), remark(10), morning("https://claude.ai/artifact/old", 26)];
-  assert.equal(morningPage(comments).url, "https://claude.ai/artifact/new");
-  assert.equal(morningPage([...comments].reverse()).url, "https://claude.ai/artifact/new");
-});
-
-test("morningPage: a marker comment whose link isn't https is skipped", () => {
-  assert.equal(morningPage([morning("https://claude.ai/artifact/ok", 30), morning("javascript:alert(1)", 2)]).url, "https://claude.ai/artifact/ok");
-  assert.equal(morningPage([{ body: "Reviewed on this morning's page: https://claude.ai/artifact/x", created_at: hoursAgo(1) }]), null, "no marker");
-});
 
 test("designLink: a link off claude.ai gives none", () => {
   assert.equal(designLink(design("https://evil.example/artifact/abc123")), null);
-});
-
-test("morningPage: a marker comment linking off claude.ai is skipped", () => {
-  assert.equal(morningPage([morning("https://claude.ai/artifact/ok", 30), morning("https://evil.example/artifact/x", 2)]).url, "https://claude.ai/artifact/ok");
-});
-
-test("morningPage: a newer marker from someone without write access is ignored", () => {
-  for (const who of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", null]) {
-    const comments = [morning("https://claude.ai/artifact/real", 30, "OWNER"), morning("https://claude.ai/artifact/fake", 1, who)];
-    assert.equal(morningPage(comments).url, "https://claude.ai/artifact/real", String(who));
-  }
-  assert.equal(morningPage([morning("https://claude.ai/artifact/m", 1, "MEMBER")]).url, "https://claude.ai/artifact/m");
-  assert.equal(morningPage([morning("https://claude.ai/artifact/c", 1, "COLLABORATOR")]).url, "https://claude.ai/artifact/c");
-});
-
-test("morningSpecs: specs updated in the last 7 days, newest first, at most 3; other issues and older specs left out", () => {
-  const issues = [
-    issue(1, ["spec:in-review"], { updated: hoursAgo(20) }),
-    issue(2, ["spec:in-review"], { state: "CLOSED", updated: hoursAgo(2) }),
-    issue(3, ["bug"], { updated: hoursAgo(1) }),
-    issue(4, ["spec:ready"], { updated: hoursAgo(24 * 8) }),
-    issue(5, ["design:ready"], { updated: hoursAgo(1) }),
-  ];
-  assert.deepEqual(morningSpecs(issues, NOW).map((i) => i.number), [2, 1]);
-  const many = Array.from({ length: 14 }, (_, n) => issue(n + 1, ["spec:building"], { updated: hoursAgo(n + 1) }));
-  assert.deepEqual(morningSpecs(many, NOW).map((i) => i.number), [1, 2, 3]);
 });
 
 const linked = (number, body, head, extra = {}, headRepo = "acme/app") => ({ ...pr(number, [], extra), body, head: ref(head, headRepo), base: ref("main") });
@@ -749,7 +700,7 @@ test("statusComment: a newer comment from someone without write access, or with 
   const good = nightShift({ status: "stuck", pr: 40, reason: "needs a person", decisions: 2 }, 10);
   assert.equal(statusComment([good, nightShift({ status: "ready", pr: 40, reason: "", decisions: 0 }, 1, "NONE")]).status, "stuck");
   assert.equal(statusComment([good, nightShift('{"status":"ready",', 1)]).reason, "needs a person");
-  assert.equal(statusComment([remark(1), morning("https://claude.ai/artifact/a", 2)]), null);
+  assert.equal(statusComment([remark(1)]), null);
   assert.equal(statusComment([]), null);
 });
 
@@ -886,12 +837,10 @@ test("buildingCount: open spec:building specs", () => {
   assert.equal(buildingCount(undefined), 0);
 });
 
-test("commentSpecs: the morning specs, every open stuck spec, and the spec of every Review PR, each once", () => {
+test("commentSpecs: every open stuck spec and the spec of every Review PR, each once", () => {
   const issues = [
     issue(1, ["spec:in-review"], { updated: hoursAgo(1) }),
-    issue(2, ["spec:in-review"], { updated: hoursAgo(2) }),
-    issue(3, ["spec:in-review"], { updated: hoursAgo(3) }),
-    issue(4, ["spec:in-review"], { updated: hoursAgo(4) }), // past morningSpecs' three
+    issue(2, ["spec:in-review"], { updated: hoursAgo(2) }), // recent, but neither stuck nor a Review PR's
     stuckSpec(5, { updated: hoursAgo(24 * 30) }), // stuck a month: still read
     issue(7, ["spec:in-review"], { updated: hoursAgo(24 * 20) }),
     stuckSpec(8, { state: "CLOSED", updated: hoursAgo(24 * 20) }),
@@ -903,12 +852,10 @@ test("commentSpecs: the morning specs, every open stuck spec, and the spec of ev
     reviewPr(44, ["pr-reviewed", "ship"]), // not a Review PR
     reviewPr(45, ["pr-reviewed"], { headRepo: "evil/app" }), // a fork
   ];
-  assert.deepEqual(commentSpecs("acme/app", issues, prs, NOW), [
-    { number: 1, updated_at: hoursAgo(1) },
-    { number: 2, updated_at: hoursAgo(2) },
-    { number: 3, updated_at: hoursAgo(3) },
+  assert.deepEqual(commentSpecs("acme/app", issues, prs), [
     { number: 5, updated_at: hoursAgo(24 * 30) },
     { number: 7, updated_at: hoursAgo(24 * 20) },
+    { number: 1, updated_at: hoursAgo(1) },
     { number: 12, updated_at: hoursAgo(5) },
   ]);
 });
