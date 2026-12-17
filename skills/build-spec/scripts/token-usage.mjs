@@ -22,10 +22,20 @@
 //     A subagent goes to the spec of the mark its Agent call was made under,
 //     following nested subagents up; only when that gives none do its own branch
 //     and working directory decide. A session with no marks counts as above.
+//     `build-spec.mjs start <n>` and `build-spec.mjs finish <n>` are marks too, for
+//     the phases "start" and "finish".
+//     Phases: with marks, count also prints, per spec, "phases": {<phase>: {"tokens":
+//     {<model>: {...}}, "turns": <main-thread messages>, "cold_writes": <main-thread
+//     messages writing over 50k tokens to the cache, a cache that had expired>}} (a
+//     subagent's messages go to the phase of its Agent call), and "agents":
+//     {<agentType from the subagent's meta.json>: {<model>: {...}}}. A mark without a
+//     phase is the phase "work". Without marks both are {}.
 //
-//   mark <n>
-//     Run by a builder as it starts (or comes back to) spec <n>. Prints
-//     {"mark":"<n>"} and nothing else: count reads the call from the transcript.
+//   mark <n> [<phase>]
+//     Run by a builder as it starts (or comes back to) spec <n>, and at each phase of
+//     its work (build, check, review, fix-1, …: lowercase, digits and -, at most 20).
+//     Prints {"mark":"<n>"} (with "phase") and nothing else: count reads the call
+//     from the transcript.
 //
 //   rows --specs 650,657 [--repo <owner/repo>] [--from <dir>]
 //     Prints the array price reads, one row per spec,
@@ -100,12 +110,19 @@ function specOf(where, specs) {
   return null;
 }
 
-// A builder's `token-usage.mjs mark <n>`, as a Bash call anywhere in its command line.
-const MARK = /token-usage\.mjs["']?\s+mark\s+["']?#?(\d+)\b/g;
+// A builder's `token-usage.mjs mark <n> [<phase>]`, or `build-spec.mjs start|finish <n>`, as a Bash
+// call anywhere in its command line: {n, phase}.
+const MARK = /(?:token-usage\.mjs["']?\s+mark\s+["']?#?(\d+)\b["']?(?:[ \t]+["']?([a-z][a-z0-9-]{0,19})(?![\w-]))?|build-spec\.mjs["']?\s+(start|finish)\s+["']?#?(\d+)\b)/g;
+export const PHASE = /^[a-z][a-z0-9-]{0,19}$/;
 function markIn(block) {
   if (block?.type !== "tool_use" || block.name !== "Bash" || typeof block.input?.command !== "string") return null;
-  return [...block.input.command.matchAll(MARK)].at(-1)?.[1] ?? null;
+  const m = [...block.input.command.matchAll(MARK)].at(-1);
+  if (!m) return null;
+  return m[1] ? { n: m[1], phase: m[2] ?? "work" } : { n: m[4], phase: m[3] };
 }
+
+// A main-thread message whose cache write is this big rewrote an expired cache.
+const COLD_WRITE = 50_000;
 
 // One pass over every transcript. Keeps, per assistant message, only what the
 // count needs, and where each Agent call (by tool_use id) was made from.
@@ -116,7 +133,7 @@ function readTranscripts(main, files) {
   const spawnedFrom = new Map();
   let marked = false;
   for (const file of files) {
-    let mark;
+    let mark, phase;
     for (const line of readFileSync(file, "utf8").split("\n")) {
       if (!line.trim()) continue;
       let e;
@@ -126,11 +143,11 @@ function readTranscripts(main, files) {
       const blocks = Array.isArray(m.content) ? m.content : [];
       if (file === main) {
         for (const block of blocks) {
-          const n = markIn(block);
-          if (n) { mark = n; marked = true; }
+          const found = markIn(block);
+          if (found) { mark = found.n; phase = found.phase; marked = true; }
         }
       }
-      const where = { gitBranch: e.gitBranch, cwd: e.cwd, file, mark };
+      const where = { gitBranch: e.gitBranch, cwd: e.cwd, file, mark, phase };
       for (const block of blocks) {
         if (block?.type === "tool_use" && block.id) spawnedFrom.set(block.id, where);
       }
@@ -178,6 +195,34 @@ function parentSpecs(main, subagents, spawnedFrom, specs, marked) {
   return memo;
 }
 
+// The phase of the main-thread Agent call a subagent descends from, or null.
+function rootPhases(main, subagents, spawnedFrom) {
+  const memo = new Map();
+  const resolve = (file, seen = new Set()) => {
+    if (file === main) return null;
+    if (memo.has(file)) return memo.get(file);
+    if (seen.has(file)) return null;
+    seen.add(file);
+    let phase = null;
+    const meta = file.replace(/\.jsonl$/, ".meta.json");
+    if (existsSync(meta)) {
+      let toolUseId = null;
+      try { toolUseId = JSON.parse(readFileSync(meta, "utf8")).toolUseId; } catch {}
+      const parent = toolUseId && spawnedFrom.get(toolUseId);
+      if (parent) phase = parent.file === main ? parent.phase ?? null : resolve(parent.file, seen);
+    }
+    memo.set(file, phase);
+    return phase;
+  };
+  for (const file of subagents) resolve(file);
+  return memo;
+}
+
+// A subagent's type, from its meta.json ("unknown" without one).
+function agentTypeOf(file) {
+  try { return String(JSON.parse(readFileSync(file.replace(/\.jsonl$/, ".meta.json"), "utf8")).agentType ?? "unknown"); } catch { return "unknown"; }
+}
+
 function addUsage(bucket, model, u) {
   const t = (bucket[model] ??= Object.fromEntries(FIELDS.map((f) => [f, 0])));
   // Transcripts without the 5m/1h split count every cache write as 5-minute.
@@ -197,7 +242,7 @@ function specForMessage(msg, { main, marked, specs, fromParent }) {
   return fromParent.get(msg.file) ?? specOf(msg, specs);
 }
 
-function count(opts) {
+export function count(opts) {
   const specs = new Set(String(opts.specs ?? "").split(/[,\s#]+/).filter(Boolean));
   if (!specs.size) throw new Error("count needs --specs <n,n,...>");
   const session = opts.session ?? process.env.CLAUDE_CODE_SESSION_ID ?? null;
@@ -206,11 +251,23 @@ function count(opts) {
   const { messages, spawnedFrom, marked } = readTranscripts(main, [main, ...subagents]);
   const fromParent = parentSpecs(main, subagents, spawnedFrom, specs, marked);
 
-  const out = { session: session ?? basename(main, ".jsonl"), specs: {}, shared: {} };
+  const phaseOf = rootPhases(main, subagents, spawnedFrom);
+  const out = { session: session ?? basename(main, ".jsonl"), specs: {}, shared: {}, phases: {}, agents: {} };
   for (const n of specs) out.specs[n] = {};
   for (const msg of messages.values()) {
     const n = specForMessage(msg, { main, marked, specs, fromParent });
     addUsage(n ? out.specs[n] : out.shared, msg.model, msg.usage);
+    if (!n || !marked) continue;
+    const isMain = msg.file === main;
+    const phase = (isMain ? msg.phase : phaseOf.get(msg.file)) ?? "work";
+    const p = ((out.phases[n] ??= {})[phase] ??= { tokens: {}, turns: 0, cold_writes: 0 });
+    addUsage(p.tokens, msg.model, msg.usage);
+    if (isMain) {
+      p.turns += 1;
+      if ((msg.usage.cache_creation_input_tokens ?? 0) > COLD_WRITE) p.cold_writes += 1;
+    } else {
+      addUsage(((out.agents[n] ??= {})[agentTypeOf(msg.file)] ??= {}), msg.model, msg.usage);
+    }
   }
   // A spec no message counted toward is not reported, never $0: null, listed and warned about.
   out.unmatched = [...specs].filter((n) => !Object.keys(out.specs[n]).length);
@@ -223,7 +280,7 @@ function count(opts) {
 
 const emptyColumns = () => ({ usd: 0, out: 0, fresh_in: 0, cache_read: 0, unpriced: [] });
 
-function columns(byModel, prices) {
+export function columns(byModel, prices) {
   const c = emptyColumns();
   for (const [model, t] of Object.entries(byModel ?? {})) {
     c.out += t.out ?? 0;
@@ -249,9 +306,14 @@ function roundUsd(c) {
   if (c) c.usd = Math.round(c.usd * 1e4) / 1e4;
 }
 
-function price(opts) {
+// The price list: USD per million tokens, by model and field.
+export function loadPrices(file) {
   const here = dirname(fileURLToPath(import.meta.url));
-  const prices = JSON.parse(readFileSync(opts.prices ?? join(here, "prices.json"), "utf8")).models;
+  return JSON.parse(readFileSync(file ?? join(here, "prices.json"), "utf8")).models;
+}
+
+function price(opts) {
+  const prices = loadPrices(opts.prices);
   const rows = JSON.parse(readFileSync(0, "utf8"));
   if (!Array.isArray(rows)) throw new Error("price expects a JSON array of rows on stdin");
 
@@ -346,18 +408,21 @@ function rows(opts) {
 // Only validates and echoes: count finds the call itself in the transcript.
 function mark(opts) {
   const m = /^#?(\d+)$/.exec(opts._[1] ?? "");
-  if (!m || opts._.length !== 2) throw new Error("usage: token-usage.mjs mark <n>");
-  return { mark: m[1] };
+  const phase = opts._[2];
+  if (!m || opts._.length > 3 || (phase !== undefined && !PHASE.test(phase))) throw new Error("usage: token-usage.mjs mark <n> [<phase>]");
+  return phase ? { mark: m[1], phase } : { mark: m[1] };
 }
 
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
 const opts = args(process.argv.slice(2));
 const mode = opts._[0];
 try {
   const modes = { count, price, mark, rows };
   const result = Object.hasOwn(modes, mode) ? modes[mode](opts) : null;
-  if (!result) throw new Error("usage: token-usage.mjs count --specs <n,...> | mark <n> | rows --specs <n,...> | price < specs.json");
+  if (!result) throw new Error("usage: token-usage.mjs count --specs <n,...> | mark <n> [<phase>] | rows --specs <n,...> | price < specs.json");
   console.log(mode === "mark" ? JSON.stringify(result) : JSON.stringify(result, null, 2));
 } catch (err) {
   console.error(`token-usage: ${err.message}`);
   process.exit(1);
+}
 }

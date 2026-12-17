@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// The builder marker: the file that makes a Claude Code session a builder session, so the plugin's hooks
-// (hooks/hooks.json) act in it. Without it they do nothing, so the owner's other sessions are untouched.
+// The builder marker: the file that makes a Claude Code session a builder session, so the plugin's builder hooks
+// (hooks/hooks.json: builder-guard.mjs and builder-stop.mjs) act in it. Without it they do nothing, so the owner's
+// other sessions are untouched. The plugin's owner-session hooks act the other way round: only in a session with no
+// marker (and no CCR_TRIGGER_REPO).
 // build-spec writes it only in unattended runs.
 //
 //   builder-marker.mjs write --specs "<n> <n> …" [--mode build|resume|adjust] [--pr <n>] [--default <branch>]

@@ -1,5 +1,5 @@
 {
-  "description": "ship's builder hooks: they act only in a builder session (one with a builder marker, written by build-spec) and do nothing elsewhere.",
+  "description": "ship's hooks. The builder hooks (guard, Stop) act only in a builder session, one with a builder marker written by build-spec, and do nothing elsewhere. The SessionStart session check prints its context only in a build or land routine's session (CCR_TRIGGER_REPO set).",
   "hooks": {
     "PreToolUse": [
       {
@@ -19,6 +19,18 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-stop.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/shift/scripts/session-check.mjs\"",
             "timeout": 30
           }
         ]
