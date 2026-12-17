@@ -87,13 +87,13 @@ test("token: an unknown check keeps the last state and notifies nothing", () => 
   assert.deepEqual(tokenPlan({}, { state: "unknown", why: "offline" }, NOW).send, []);
 });
 
-test("token: a failing one holds the pass's starts: no dispatch, no relaunch, no copy, no recovery", () => {
+test("token: a failing one holds the pass's starts: no dispatch, no copy, no recovery", () => {
   const failing = { token: { state: "missing", since: ago(5), why: "no token" } };
   assert.equal(tokenFailing(failing), true);
   assert.equal(tokenFailing({ token: { state: "ok" } }), false);
   assert.equal(tokenFailing({}), false);
-  const plan = { cap: 4, inFlight: 1, dispatch: [{ repo: "a/b", number: 1 }], relaunch: [{ repo: "a/b", record: "r" }], uncommented: [], skipped: [] };
-  assert.deepEqual(holdForToken(plan, failing), { ...plan, dispatch: [], relaunch: [], token: "missing" });
+  const plan = { cap: 4, inFlight: 1, dispatch: [{ repo: "a/b", number: 1 }], uncommented: [], skipped: [] };
+  assert.deepEqual(holdForToken(plan, failing), { ...plan, dispatch: [], token: "missing" });
   assert.equal(holdForToken(plan, {}), plan);
   const copies = { prepare: [{ pr: 1 }], refresh: [{ pr: 2 }], remove: [{ pr: 3 }] };
   assert.deepEqual(holdForToken(copies, failing), { ...copies, prepare: [], refresh: [], token: "missing" });

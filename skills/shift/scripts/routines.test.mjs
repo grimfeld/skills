@@ -10,7 +10,7 @@ import { BUILDER_MODEL, bootstrapPrompt, routineBody, routineName, webhookBody }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SHIFT = join(HERE, "shift.mjs");
-const SHIPPING = "## Night builds\n\n- **Cloud environment:** `env_01Abc` (Default)\n";
+const SHIPPING = "## Shift\n\n- **Cloud environment:** `env_01Abc` (Default)\n";
 
 test("routines: a build routine runs the build prompt in the repo's cloud environment, with no connectors", () => {
   const b = routineBody({ repo: "acme/app", kind: "build", shipping: SHIPPING, uuid: "u-1" });

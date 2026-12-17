@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Telling the owner (spec #316, ticket #330): a desktop notification on the Mac when a crucial
 // decision waits for them or the shift's GitHub login fails, each once; a failing login also holds
-// every start of a pass (dispatch, relaunch, copies, recoveries) until it works again. The shift
+// every start of a pass (dispatch, copies, recoveries) until it works again. The shift
 // runs in the owner's own `/loop /ship:shift` session, so its GitHub access is the owner's `gh` login.
 // shift.mjs hands these command lines here.
 //
@@ -23,7 +23,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { trustedStatuses } from "../../day-shift/scripts/day-shift.mjs";
+import { trustedStatuses } from "./statuses.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { PRIVATE_FILE, isObject, isRepo, privateDirs, shiftDirs } from "./config.mjs";
 import { join } from "node:path";
@@ -62,13 +62,13 @@ export function tokenPlan(notified, check, now = new Date()) {
   return { send: [{ title: TOKEN_TITLE, message: tokenMessage(check) }], next: { ...prev, token: { state: check.state, since: now.toISOString(), why: check.why } } };
 }
 
-// A plan with nothing started while the owner's gh login fails: queue's dispatch and relaunch,
+// A plan with nothing started while the owner's gh login fails: queue's dispatch,
 // copies' prepare and refresh, recover's recoveries emptied, and `token` naming
 // the failure.
 export function holdForToken(plan, notified) {
   if (!tokenFailing(notified)) return plan;
   const held = { ...plan };
-  for (const k of ["dispatch", "relaunch", "prepare", "refresh", "recover"]) if (Array.isArray(held[k])) held[k] = [];
+  for (const k of ["dispatch", "prepare", "refresh", "recover"]) if (Array.isArray(held[k])) held[k] = [];
   return { ...held, token: notified.token.state };
 }
 

@@ -127,8 +127,7 @@ export function removeRepo(config, repo) {
   return { removed: repos.length !== config.repos.length, config: { ...config, repos } };
 }
 
-// Whether the shift manages the repo (GitHub names ignore letter case). night-shift and
-// day-shift refuse to dispatch for a managed repo.
+// Whether the shift manages the repo (GitHub names ignore letter case).
 export function isManaged(config, repo) {
   checkRepo(repo);
   return config.repos.some((r) => sameRepo(r, repo));
@@ -141,7 +140,18 @@ export function shiftPaused(shippingMd) {
   return !!m && m[1].toLowerCase() === "paused";
 }
 
-// --- files, under ~/.ship/shift ($SHIP_HOME overrides ~/.ship, as the Mac runner's shipDirs)
+// Whether a process with this pid runs (EPERM: it does, as another user).
+export function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+// --- files, under ~/.ship/shift ($SHIP_HOME overrides ~/.ship)
 
 export const PRIVATE_DIR = 0o700;
 export const PRIVATE_FILE = 0o600;

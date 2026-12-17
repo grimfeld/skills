@@ -3,29 +3,80 @@
 // docs/agents/shipping.md says it needs, before anything touches the spec.
 //
 //   environment-check.mjs run < shipping.md
-//       Reads the section with day-shift.mjs's parseBuildEnvironment, runs each Check command in bash
+//       Reads the section with parseBuildEnvironment below, runs each Check command in bash
 //       (in the current directory). When one fails, runs every Setup command once, in order, then every
 //       Check again. Prints:
 //         {"result": "passed"|"failed"|"skipped", "checks": [{command, ok}], "setup": [{command, ok}] | null,
 //          "failed": {tool, command, last} | null, "warnings": [...]}
 //       "skipped": the file has no Build environment section, and nothing ran. "last" is the failing check's
 //       last output line, scrubbed (see scrub). Exit 0 for passed or skipped, 1 for failed.
-//   environment-check.mjs comment [--host cloud|mac] [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json
+//   environment-check.mjs environment < shipping.md
+//       Prints the Build environment section as parseBuildEnvironment reads it: {declared, image, setup, check, warnings}.
+//   environment-check.mjs comment [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json
 //       Prints the spec's `environment` status comment for a failed result (the `run` output):
 //         <!-- night-shift {"status":"environment","mode":…,"host":…,"pr":…,"reason":"<tool>: <command> failed","tool":"<tool>","command":"<command>","output":"<last>","decisions":0,"rounds":0[,"adjust":<pr>]} -->
-//         night-shift: environment failure: `<command>` failed. Last output: <last>. <what happens next, by mode (a build's by host)>
+//         night-shift: environment failure: `<command>` failed. Last output: <last>. <what happens next, by mode>
 //       The JSON is built by JSON.stringify, with every `--` written `-\u002d`, so nothing in it can close the
-//       comment and JSON.parse still reads it back. `tool` and `command` repeat the reason's parts as fields, for
-//       day-shift.mjs's Stuck comment to read without parsing the reason. --host defaults to cloud; --mode to adjust with --adjust,
-//       else build.
+//       comment and JSON.parse still reads it back. `tool` and `command` repeat the reason's parts as fields. host is
+//       always cloud (builds run only in the cloud); --mode defaults to adjust with --adjust, else build.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseBuildEnvironment } from "../../day-shift/scripts/day-shift.mjs";
-
-const HOSTS = new Set(["cloud", "mac"]);
 const MAX = 200;
+
+// A `## <heading>` section of a Markdown body, without its heading, or null when there is none.
+export function section(body = "", heading) {
+  const lines = body.split("\n");
+  const start = lines.findIndex((l) => l.trim().toLowerCase() === `## ${heading}`.toLowerCase());
+  if (start < 0) return null;
+  const end = lines.findIndex((l, i) => i > start && /^##\s/.test(l));
+  return lines.slice(start + 1, end < 0 ? undefined : end).join("\n").trim();
+}
+
+// shipping.md's "## Build environment" section: what a build of the project needs.
+//   declared      whether the section is there; without it, no environment is declared.
+//   image         the container image Setup pulls, or null.
+//   setup, check  the commands that install the toolchains, and those that prove each works.
+// Lines are read only inside the section. A missing line, or "none", takes its default; an unreadable
+// one too, with a warning. Commands are the non-blank backticked spans of their line; when a line comes
+// twice, the last one with commands counts. Lines older templates wrote (Builds, Mac builds at once,
+// Mac only) are ignored.
+export const ENVIRONMENT_DEFAULTS = Object.freeze({ declared: false, image: null });
+
+// A Build environment line: an optional bullet, the label with optional bold around it or its colon,
+// then the value as written (so a "**" inside a command stays). The committed cloud-setup.sh reads
+// Image and Setup with the same grammar.
+const ENVIRONMENT_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?(Image|Setup|Check)(?:\*\*)?:(?:\*\*)?\s*(.*?)\s*$/i;
+// An Image cloud-setup.sh will pull: a name, never shell (setup-ship's detect.mjs proposes the same).
+const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
+
+const commands = (value) => [...value.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+const isNone = (value) => /^(none|-)?\.?$/i.test(value.trim());
+
+export function parseBuildEnvironment(shippingMd = "") {
+  const out = { ...ENVIRONMENT_DEFAULTS, setup: [], check: [], warnings: [] };
+  const body = section(shippingMd, "Build environment");
+  if (body === null) return out;
+  out.declared = true;
+  for (const raw of body.split("\n")) {
+    const m = raw.match(ENVIRONMENT_LINE);
+    if (!m) continue;
+    const [, name, value] = m;
+    const key = name.toLowerCase();
+    const unreadable = () => out.warnings.push(`unreadable "${name}" line (${raw.trim()}); using none`);
+    if (key === "image") {
+      const [image] = commands(value);
+      if (image && IMAGE_NAME.test(image)) out.image = image;
+      else if (image || !isNone(value)) unreadable();
+    } else {
+      const found = commands(value);
+      if (found.length) out[key] = found;
+      else if (!isNone(value)) unreadable();
+    }
+  }
+  return out;
+}
 
 // The program a command runs: its first word after env assignments, `sudo` and `env`, without its path.
 export function toolOf(command = "") {
@@ -41,8 +92,7 @@ export function lastLine(output) {
 }
 
 // Untrusted output made safe for a status comment: one line of at most about 200 characters, token- and
-// credential-shaped text replaced by [redacted], and `--` written `- -`. night-shift's not-started comment
-// names this function as its reference.
+// credential-shaped text replaced by [redacted], and `--` written `- -`.
 export function scrub(text = "") {
   let s = String(text)
     .replace(/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, "[redacted]")
@@ -63,14 +113,6 @@ export function scrub(text = "") {
   if (s.length > MAX) s = s.slice(0, MAX) + "…";
   while (s.includes("--")) s = s.replace(/--/g, "- -");
   return s;
-}
-
-// The host this build runs on, from the builder prompt's value: cloud or mac, cloud when absent.
-export function readHost(value) {
-  const v = String(value ?? "").trim().toLowerCase();
-  if (v === "" || v.includes("{{")) return "cloud";
-  if (!HOSTS.has(v)) throw new Error(`host must be cloud or mac, not "${value}"`);
-  return v;
 }
 
 // Runs the checks with run(command) -> {code, output}. env is parseBuildEnvironment's result.
@@ -94,29 +136,25 @@ export function checkEnvironment(env, run) {
   };
 }
 
-// What happens next, by mode; a build's depends on its host (day-shift.mjs's chooseHost: a cloud environment
-// failure rebuilds on the Mac, a Mac one is stuck).
+// What happens next, by mode. A build's spec goes to spec:stuck, not spec:ready: relabelling it spec:ready would
+// fire the build routine again into the same failure.
 const MODES = {
-  build: {
-    cloud: "Nothing was built; the spec is back to `spec:ready` and rebuilds on the Mac next.",
-    mac: "Nothing was built; the spec is back to `spec:ready`, and the next evening labels it `spec:stuck` with what to install on the Mac.",
-  },
+  build: "Nothing was built; the spec is now `spec:stuck`: fix the cloud environment's setup (or `shipping.md`'s Build environment), then relabel it `spec:ready`.",
   resume: "Nothing was changed; the spec stays `spec:stuck`, and the next resume retries once the environment has the tool.",
   adjust: "Nothing was changed; the PR keeps `changes-requested`, and the next adjust retries once the environment has the tool.",
 };
 
 // The spec's `environment` status comment for a failed check result. mode is the run's: build (the default),
 // resume or adjust (the default when adjust, the adjusted PR, is given).
-export function environmentComment(result, { host, pr = null, adjust, mode } = {}) {
+export function environmentComment(result, { pr = null, adjust, mode } = {}) {
   if (result?.result !== "failed" || !result.failed) throw new Error("environmentComment needs a failed result");
   mode ??= adjust != null ? "adjust" : "build";
   if (!Object.hasOwn(MODES, mode)) throw new Error(`mode must be build, resume or adjust, not "${mode}"`);
   if ((mode === "adjust") !== (adjust != null)) throw new Error("--adjust <pr> goes with mode adjust, and only with it");
   const { tool, command, last } = result.failed;
   const output = scrub(last);
-  const where = readHost(host);
-  const next = typeof MODES[mode] === "string" ? MODES[mode] : MODES[mode][where];
-  const json = { status: "environment", mode, host: where, pr: pr ?? null, reason: `${tool}: ${command} failed`, tool, command, output, decisions: 0, rounds: 0 };
+  const next = MODES[mode];
+  const json = { status: "environment", mode, host: "cloud", pr: pr ?? null, reason: `${tool}: ${command} failed`, tool, command, output, decisions: 0, rounds: 0 };
   if (adjust != null) json.adjust = adjust;
   const marker = JSON.stringify(json).replace(/--/g, "-\\u002d");
   const sentence = `night-shift: environment failure: \`${command.replace(/`/g, "'")}\` failed. Last output: ${output.replace(/`/g, "'")}. ${next}`;
@@ -147,11 +185,14 @@ function main([command, ...args]) {
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
     return result.result === "failed" ? 1 : 0;
   }
+  if (command === "environment") {
+    process.stdout.write(JSON.stringify(parseBuildEnvironment(stdin()), null, 2) + "\n");
+    return 0;
+  }
   if (command === "comment") {
     const result = JSON.parse(stdin());
     process.stdout.write(
       environmentComment(result, {
-        host: flag(args, "--host"),
         pr: number(flag(args, "--pr"), "--pr"),
         adjust: number(flag(args, "--adjust"), "--adjust"),
         mode: flag(args, "--mode"),
@@ -159,7 +200,7 @@ function main([command, ...args]) {
     );
     return 0;
   }
-  process.stderr.write("usage: environment-check.mjs run < shipping.md | comment [--host cloud|mac] [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json\n");
+  process.stderr.write("usage: environment-check.mjs run|environment < shipping.md | comment [--mode build|resume|adjust] [--pr <n>] [--adjust <n>] < result.json\n");
   return 2;
 }
 

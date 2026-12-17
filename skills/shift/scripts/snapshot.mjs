@@ -6,7 +6,7 @@
 //   snapshot < pass.json
 //     The document, as JSON on stdout, from what the pass gathered (pass.json, as classify and
 //     notify read it) and the shift's own files: last-pass.json, the config, notified.json,
-//     shift.log, the Mac runner's records and the copies' records. For each crucial decision
+//     shift.log and the copies' records. For each crucial decision
 //     waiting (notify.mjs's decisionWaits) it reads its PR's body itself with `gh api`, so no PR
 //     text reaches the pass, and parses the question from its Stuck section (stuckQuestion).
 //     The pass writes the file with the database tool; it never edits it.

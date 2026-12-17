@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Token usage for the night shift.
+// Token usage of ship's builds: what each spec cost.
 //
 //   count --specs 602,603 [--session <id>] [--projects <dir>]
 //     Run by a builder in its cloud session. Reads this session's transcript and
@@ -9,8 +9,8 @@
 //     A message counts toward a spec when its git branch is spec/<n>-… or its
 //     working directory names spec-<n>. A subagent's other messages count toward
 //     the spec its parent was on when it started it. Where a builder's subagents
-//     work, and how they link to their parent: night-shift's SKILL.md, "Where the
-//     work happens". Anything else is the session's shared bucket.
+//     work, and how they link to their parent: a subagent's transcript sits under
+//     <session>/subagents/, its meta.json naming the Agent call that started it. Anything else is the session's shared bucket.
 //     A spec no message counted toward is null (not reported, never $0) and is
 //     listed in "unmatched": [<n>, ...], with one stderr line each; count still
 //     exits 0 so the matched specs keep their numbers.
@@ -28,21 +28,21 @@
 //     {"mark":"<n>"} and nothing else: count reads the call from the transcript.
 //
 //   rows --specs 650,657 [--repo <owner/repo>] [--from <dir>]
-//     Run by the morning step: prints the array price reads, one row per spec,
+//     Prints the array price reads, one row per spec,
 //     from the spec issue's comments (gh api --paginate; --repo defaults to the
 //     clone's own; --from reads <dir>/<n>.json instead, an array of comments
 //     with id, created_at, author_association and body, as GitHub returns them).
 //     Only comments by an OWNER, MEMBER or COLLABORATOR count. The session is the
-//     newest `dispatched` night-shift comment's ("mac:<record id>" for a Mac one); tokens (and session_shared) come
+//     newest `dispatched` night-shift comment's ("mac:<record id>" for an older Mac one); tokens (and session_shared) come
 //     from the newest night-shift comment after it whose JSON has "tokens",
 //     passed through as written; none gives null. A spec whose newest night-shift
 //     comment since dispatched isn't a report (ready, stuck, environment or no-feedback,
-//     day-shift.mjs's REPORT_STATUSES) also gets
+//     REPORT_STATUSES) also gets
 //     "status": "building": no report yet. Comments can't tell a running
-//     session from one that crashed or stopped; the morning step decides that.
+//     session from one that crashed or stopped; the caller decides that.
 //
 //   price [--prices <file>] < specs.json
-//     Run by the morning step. stdin is an array of
+//     stdin is an array of
 //     {"spec": <n>, "session": "<id>", "tokens": {...} | null, "session_shared": {...}?,
 //      "status": "building"?} (status is ignored)
 //     and the output is, per spec, per session and for the night: usd, out,
@@ -55,7 +55,8 @@ import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { REPORT_STATUSES } from "../../day-shift/scripts/day-shift.mjs";
+// The statuses that end a build's work on an issue (the shift's statuses.mjs holds the same list).
+const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
 
 const FIELDS = ["in", "out", "cache_read", "cache_write_5m", "cache_write_1h"];
 
@@ -290,7 +291,7 @@ function nightShiftJson(body) {
 }
 
 // Anyone can comment on a public repo's issue: only a comment from someone with
-// write access counts, as the dashboard reads the morning-page comments.
+// write access counts.
 const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 // A spec's comments as [{id, created_at, author_association, body}].
@@ -312,7 +313,7 @@ function nightShiftNotes(n, opts) {
     .sort((a, b) => String(a.c.created_at).localeCompare(String(b.c.created_at)) || (a.c.id ?? 0) - (b.c.id ?? 0));
 }
 
-// The statuses that end a build, one list with day-shift's: anything else after a dispatch is still building.
+// The statuses that end a build: anything else after a dispatch is still building.
 const REPORTS = new Set(REPORT_STATUSES);
 
 // A cloud dispatch names its session; a Mac one ("host":"mac") names the runner's
