@@ -74,6 +74,11 @@ test("blocks destructive commands", () => {
       "git -c remote.origin.push=HEAD:refs/heads/main push",
       "git config remote.origin.push HEAD:refs/heads/main",
       "git config push.default current",
+      "git config remote.x.pushurl https://github.com/o/r.git",
+      "git config url.https://github.com/o/r.git.pushInsteadOf /tmp/empty.git",
+      "git -c url.a.pushInsteadOf=b push origin main",
+      "git -c remote.origin.pushurl=https://github.com/o/r.git push origin feature",
+      "git remote set-url --push origin https://github.com/o/r.git",
     ]) {
       const r = run(dir, command);
       assert.equal(r.status, 2, `${command} should be blocked`);
@@ -99,6 +104,7 @@ test("allows everyday commands, pushing a branch included", () => {
       "git branch -dr origin/feature",
       "git config --get remote.origin.push",
       "git config user.name x",
+      "git remote set-url origin https://github.com/o/r.git",
       "git checkout main",
       "git restore src/a.ts",
       "git commit -m 'add a feature'",
@@ -147,6 +153,26 @@ test("the first-push exception asks the remote, not the local tracking refs", ()
     git(dir, "update-ref", "-d", "refs/remotes/origin/main");
     assert.equal(run(dir, "git push origin main").status, 2);
     assert.equal(run(dir, "git push origin HEAD:refs/heads/main").status, 2);
+  } finally {
+    rm(dir);
+  }
+});
+
+test("the first-push exception asks the address the push would use", () => {
+  const dir = repo({ branch: "main", pushed: false });
+  const real = join(dirname(dir), "real.git");
+  try {
+    // A second repository that already has main: the push address the checks must see.
+    git(dirname(dir), "init", "-q", "--bare", "-b", "main", real);
+    git(dir, "push", "-q", real, "main");
+    const empty = git(dir, "remote", "get-url", "origin");
+    assert.equal(run(dir, "git push origin main").status, 0, "origin itself lacks main");
+    assert.equal(run(dir, `git -c remote.origin.url=${real} push origin main`).status, 2, "-c options reach the check");
+    git(dir, "remote", "set-url", "--push", "origin", real);
+    assert.equal(run(dir, "git push origin main").status, 2, "pushurl differs from the fetch address");
+    git(dir, "config", "--unset", "remote.origin.pushurl");
+    git(dir, "config", `url.${real}.pushInsteadOf`, empty);
+    assert.equal(run(dir, "git push origin main").status, 2, "pushInsteadOf rewrites the push address");
   } finally {
     rm(dir);
   }

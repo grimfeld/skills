@@ -9,9 +9,11 @@
 //   - --all, --mirror, --branches and delete pushes (--delete, -d alone or in a short-flag group, :<ref>)
 //   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it. The one
 //     exception is the very first push of a new repository: to a configured remote that doesn't have the default branch
-//     yet (`git ls-remote --heads` finds nothing). Pushing it to a URL or an unknown remote is blocked.
-//   - setting git's push configuration (remote.<name>.push, push.*, with `git config` or `git -c`): it can send a later
-//     push to the default branch
+//     yet at any address the push uses (`git remote get-url --push --all`, then `git ls-remote --heads`, finds nothing).
+//     Pushing it to a URL or an unknown remote is blocked.
+//   - setting git's push configuration (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and
+//     .pushInsteadOf, with `git config` or `git -c`; `git remote set-url --push`): it can send a push to the default
+//     branch
 //   - git reset --hard, git clean -f, git branch -D (or a delete with force: --delete --force, -df), git checkout .,
 //     git restore .
 //   - git commit --no-verify (or -n): it skips the commit hooks that enforce CONSTRAINTS.md
@@ -39,7 +41,7 @@ const REASONS = {
   branch: "git branch -D deletes a branch with unmerged work",
   discard: "checking out or restoring . discards every uncommitted change",
   noVerify: "git commit --no-verify skips the hooks that enforce CONSTRAINTS.md; fix what they report instead",
-  config: "setting git's push configuration (remote.<name>.push, push.*) can send a later push to the default branch; push with an explicit branch instead",
+  config: "setting git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf) can send a later push to the default branch; push with an explicit branch instead",
 };
 const block = (reason) => ({ reason: PREFIX + reason + SUFFIX });
 
@@ -58,22 +60,25 @@ export const realGit = {
     (branch && gitLine(dir, ["config", "--get", `branch.${branch}.remote`])) ||
     "origin",
   remotes: (dir) => (gitLine(dir, ["remote"]) ?? "").split("\n").filter(Boolean),
-  // Does the remote lack the branch? Asks the remote itself (local tracking refs can be deleted); an error or a
-  // timeout counts as "it has it", so the push stays blocked.
-  remoteLacks: (dir, remote, branch) => {
-    const r = spawnSync("git", ["-C", dir, "ls-remote", "--heads", remote, `refs/heads/${branch}`], {
-      encoding: "utf8",
-      timeout: 8000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  // Does the remote lack the branch at every address a push writes to? Asks each push address (pushurl and
+  // pushInsteadOf applied, with the call's own -c options; a remote can have several) rather than local tracking refs,
+  // which can be deleted. An error or a timeout counts as "it has it", so the push stays blocked.
+  remoteLacks: (dir, remote, branch, configs = []) => {
+    const opts = { encoding: "utf8", timeout: 8000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } };
+    const c = configs.flatMap((v) => ["-c", v]);
+    const urls = spawnSync("git", ["-C", dir, ...c, "remote", "get-url", "--push", "--all", remote], opts);
+    const addresses = urls.status === 0 ? urls.stdout.split("\n").filter(Boolean) : [];
+    return addresses.length > 0 && addresses.every((address) => {
+      const r = spawnSync("git", ["-C", dir, ...c, "ls-remote", "--heads", "--", address, `refs/heads/${branch}`], opts);
+      return r.status === 0 && r.stdout.trim() === "";
     });
-    return r.status === 0 && r.stdout.trim() === "";
   },
 };
 
 const isDelete = (a) => a === "--delete" || shortGroup(a, "d");
 const isForce = (a) => a === "--force" || shortGroup(a, "f");
 
-function checkPush(args, dir, git) {
+function checkPush(args, dir, git, configs) {
   const push = parsePush(args);
   if (push.force) return block(REASONS.force);
   if (push.everything || push.remove) return block(REASONS.everything);
@@ -82,7 +87,7 @@ function checkPush(args, dir, git) {
   if (!pushTargets(push.refspecs, current).includes(main)) return null;
   // The first push of a new repository's default branch: only to a configured remote that doesn't have it yet.
   const remote = push.remote ?? git.pushRemote(dir, current());
-  if (git.remotes(dir).includes(remote) && git.remoteLacks(dir, remote, main)) return null;
+  if (git.remotes(dir).includes(remote) && git.remoteLacks(dir, remote, main, configs)) return null;
   return block(REASONS.default(main));
 }
 
@@ -93,7 +98,7 @@ function checkGit(args, dir, git) {
   const { rest } = call;
   const has = (...flags) => rest.some((a) => flags.includes(a));
   switch (call.sub) {
-    case "push": return checkPush(rest, call.dir, git);
+    case "push": return checkPush(rest, call.dir, git, call.configs);
     case "reset": return has("--hard") ? block(REASONS.reset) : null;
     case "clean": return has("--force") || rest.some((a) => shortGroup(a, "f")) ? block(REASONS.clean) : null;
     case "branch":

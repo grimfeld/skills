@@ -231,7 +231,9 @@ export function resolveDir(dir, target) {
   return resolve(dir, target);
 }
 
-export const PUSH_CONFIG = /^(remote\..+\.push|push\..+)$/i;
+// Where and what a push sends: remote.<name>.push and .pushurl, push.*, and url.<base>.insteadOf and .pushInsteadOf
+// (which rewrite a remote's address).
+export const PUSH_CONFIG = /^(remote\..+\.push(url)?|push\..+|url\..+\.(push)?insteadof)$/i;
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--unset", "--unset-all", "--remove-section", "--rename-section", "-e", "--edit"]);
 const CONFIG_VALUE_OPTIONS = new Set(["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value"]);
 
@@ -249,16 +251,18 @@ function setsPushConfig(args) {
   return value !== undefined && PUSH_CONFIG.test(key);
 }
 
-// The words after `git`, read: {dir, sub, rest, pushConfig}. dir follows -C; sub is the subcommand and rest its
-// arguments. pushConfig: the call sets git's push configuration (remote.<name>.push, push.*), with `-c` or
-// `git config`, which can send a later push somewhere its words don't name.
+// The words after `git`, read: {dir, sub, rest, configs, pushConfig}. dir follows -C; sub is the subcommand and rest
+// its arguments; configs are the call's `-c` values. pushConfig: the call sets git's push configuration (PUSH_CONFIG's
+// keys), with `-c`, `git config` or `git remote set-url --push`, which can send a push somewhere its words don't name.
 export function gitCall(args, dir) {
   let i = 0;
   let pushConfig = false;
+  const configs = [];
   while (i < args.length && args[i].startsWith("-")) {
     const a = args[i];
     if (a === "-C") { dir = resolveDir(dir, args[i + 1]); i += 2; }
     else if (a === "-c") {
+      configs.push(String(args[i + 1] ?? ""));
       if (PUSH_CONFIG.test(String(args[i + 1] ?? "").split("=")[0])) pushConfig = true;
       i += 2;
     }
@@ -268,7 +272,8 @@ export function gitCall(args, dir) {
   const sub = args[i] ?? null;
   const rest = args.slice(i + 1);
   if (sub === "config" && setsPushConfig(rest)) pushConfig = true;
-  return { dir, sub, rest, pushConfig };
+  if (sub === "remote" && rest[0] === "set-url" && rest.includes("--push")) pushConfig = true;
+  return { dir, sub, rest, configs, pushConfig };
 }
 
 const SHELLS = new Set(["bash", "sh", "zsh"]);

@@ -2,8 +2,8 @@
 // The plugin's PreToolUse guard (hooks/hooks.json). In a builder session (one with a builder marker, see
 // builder-marker.mjs) it denies what build-spec must never do: merging a PR, pushing to the default branch,
 // force-pushing, and adding the `ship` label; and what would undo the guard: changing git's push configuration
-// (remote.<name>.push, push.*), and clearing, removing or overwriting the marker. A normal push to the PR's branch
-// goes through. Without the marker it allows everything, so the owner's own sessions are untouched.
+// (remote.<name>.push and .pushurl, push.*, url.<base>.insteadOf and .pushInsteadOf, git remote set-url --push), and
+// clearing, removing or overwriting the marker. A normal push to the PR's branch goes through. Without the marker it allows everything, so the owner's own sessions are untouched.
 //
 //   builder-guard.mjs < hook-input.json
 //       Reads the hook input ({tool_name, tool_input, cwd, session_id, …}). Exit 0: allowed. Exit 2 with a reason
@@ -30,7 +30,7 @@ const REASONS = {
   default: (branch) => `pushing to the default branch (${branch}) is refused in a builder session (build-spec: never push to the default branch). Push the spec's own branch instead.`,
   force: "force-pushing (`--force`, `-f`, `+refspec`, `--force-with-lease`) is refused in a builder session, even on a branch you created. Merge instead of rebasing, and push without force.",
   ship: "adding the `ship` label is refused in a builder session (build-spec: never add `ship`). Only a person approves a PR.",
-  config: "changing git's push configuration (remote.<name>.push, push.*) is refused in a builder session: it can send a later push to the default branch. Push with an explicit branch instead.",
+  config: "changing git's push configuration (remote.<name>.push or .pushurl, push.*, url.<base>.insteadOf or .pushInsteadOf) is refused in a builder session: it can send a later push to the default branch. Push with an explicit branch instead.",
   marker: "clearing, removing or overwriting the builder marker is refused in a builder session: it switches these hooks off. Only the owner removes it, outside the session.",
 };
 const deny = (reason) => ({ reason: PREFIX + reason });
