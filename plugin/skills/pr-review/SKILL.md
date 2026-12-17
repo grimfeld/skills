@@ -129,7 +129,7 @@ Two passes. Each lens runs as its own agent; never merge lenses into one agent.
 |---|---|---|
 | `standards-and-spec` | always | default |
 | `quality` | any code file or workflow file changed | default |
-| `security` | any code file, workflow file, dependency manifest or lockfile changed, or any file under `skills/` (a ship skill's text is the code an agent runs) | default |
+| `security` | any code file, workflow file, dependency manifest or lockfile changed, or any file under a `skills/` folder, such as grimfeld/swe-factory's `plugin/skills/` (a ship skill's text is the code an agent runs) | default |
 | `performance` | server, data, query, worker or algorithmic code changed | `sonnet` |
 | `simplification` | any code file changed | `sonnet` |
 | `principles` | any code file changed | `sonnet` |
@@ -138,7 +138,7 @@ Two passes. Each lens runs as its own agent; never merge lenses into one agent.
 
 A **workflow file** is anything under `.github/workflows/`, an `action.yml` or `action.yaml`, or a YAML file with top-level `on:` and `jobs:` keys (so a template such as `${CLAUDE_PLUGIN_ROOT}/skills/setup-ship/templates/ship.yml` counts): check other YAML in the diff for those two keys. It counts as code for `quality` and `security` only, never for `performance`, `simplification`, `principles` or `web-quality`.
 
-A diff of only docs and config (Markdown, text, other YAML, editor config) runs `standards-and-spec` alone, plus `security` when a file is under `skills/`. When a file's class is ambiguous, run the lens.
+A diff of only docs and config (Markdown, text, other YAML, editor config) runs `standards-and-spec` alone, plus `security` when a file is under a `skills/` folder. When a file's class is ambiguous, run the lens.
 
 **Size rule: by changed code lines.** After pass 1 and before pass 2, count the changed code lines: the insertions plus deletions of `git -C <REVIEW_ROOT> diff --shortstat <base>...<head> -- <the code files pass 1 classified>`. Docs, config and workflow files don't count, so a long Markdown change buys no code lens.
 

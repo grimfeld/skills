@@ -25,4 +25,4 @@ The rules marked **(unreviewed code)** apply to steps that write or push code wh
 
 ## For reviewers
 
-`pr-review`'s `security` lens checks a diff that changes a skill under `skills/` against these rules. A finding cites the rule it breaks by number and name (for example "rule 1, project GitHub reads with `--jq`") and quotes the skill line that breaks it. A skill step outside the unreviewed-code scope (such as `build-spec` reading its spec, or editing `.github/` because its spec asks) doesn't break rules 1, 2 or 6, or the unreviewed-code half of rule 5.
+`pr-review`'s `security` lens checks a diff that changes a skill under a `skills/` folder (`plugin/skills/` in grimfeld/swe-factory) against these rules. A finding cites the rule it breaks by number and name (for example "rule 1, project GitHub reads with `--jq`") and quotes the skill line that breaks it. A skill step outside the unreviewed-code scope (such as `build-spec` reading its spec, or editing `.github/` because its spec asks) doesn't break rules 1, 2 or 6, or the unreviewed-code half of rule 5.
