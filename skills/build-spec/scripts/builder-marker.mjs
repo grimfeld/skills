@@ -33,11 +33,15 @@
 // folder or belongs to another user, so nobody else can plant, read or delete markers. Keyed by session id, so one
 // session's marker never marks another. A marker left by a session that crashed marks nobody else; the OS clears /tmp.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync, renameSync, existsSync, lstatSync, chmodSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { privateDirProblem } from "../../../scripts/private-dir.mjs";
+
+// Re-exported for build-spec.mjs's /tmp/build-spec-<n>/ folders.
+export { privateDirProblem };
 
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
 export const DEFAULT_WAIT_MINUTES = 45;
@@ -47,25 +51,6 @@ export function markerDir(env = process.env) {
   if (env.SHIP_BUILDER_MARKERS) return env.SHIP_BUILDER_MARKERS;
   if (process.platform === "win32") return join(tmpdir(), "ship-builder");
   return `/tmp/ship-builder-${process.getuid()}`;
-}
-
-// Why the folder can't hold this user's files safely, or null once it exists as this user's own 0700 folder (made
-// 0700 when it is theirs and looser). Also build-spec.mjs's /tmp/build-spec-<n>/ folders.
-export function privateDirProblem(dir, { create }) {
-  try {
-    if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    else if (!existsSync(dir)) return `${dir} doesn't exist`;
-    const st = lstatSync(dir);
-    if (st.isSymbolicLink()) return `${dir} is a symlink`;
-    if (!st.isDirectory()) return `${dir} is not a folder`;
-    if (typeof process.getuid === "function") {
-      if (st.uid !== process.getuid()) return `${dir} is owned by uid ${st.uid}, not this user (${process.getuid()})`;
-      if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
-    }
-    return null;
-  } catch (error) {
-    return `${dir}: ${error.message}`;
-  }
 }
 
 // Why markers can't be written (making the folder if needed), or null.

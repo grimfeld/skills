@@ -56,6 +56,13 @@ test("a bare path passes in its own skill folder, from a nested file too", () =>
   assert.deepEqual(check(root), []);
 });
 
+test("a guides/ path is checked like lenses/", () => {
+  const ok = fixture({ ...base, "skills/demo/guides/g.md": "guide", "skills/demo/SKILL.md": "`${CLAUDE_SKILL_DIR}/guides/g.md`" });
+  assert.deepEqual(check(ok), []);
+  const bad = fixture({ ...base, "skills/demo/SKILL.md": "`${CLAUDE_SKILL_DIR}/guides/gone.md`" });
+  assert.match(check(bad)[0], /guides\/gone\.md: not found/);
+});
+
 test("a bare path that exists only at the plugin root fails with the prefix fix", () => {
   const root = fixture({ ...base, "skills/demo/templates/prompt.md": "line one\nas `references/github.md` says" });
   assert.deepEqual(check(root), ["skills/demo/templates/prompt.md:2: references/github.md: exists only at the plugin root: prefix with `${CLAUDE_PLUGIN_ROOT}/`"]);
