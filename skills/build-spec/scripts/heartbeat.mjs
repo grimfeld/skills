@@ -134,14 +134,16 @@ export function alive(pid) {
   }
 }
 
+// The loop names its repository itself, so it runs from / : a checkout removed meanwhile can't stop it starting.
 function spawnLoop(state, env) {
-  const child = spawn(process.execPath, [join(HERE, "heartbeat.mjs"), "run"], { cwd: state.cwd, env, detached: true, stdio: "ignore" });
+  const child = spawn(process.execPath, [join(HERE, "heartbeat.mjs"), "run"], { cwd: "/", env, detached: true, stdio: "ignore" });
+  child.on("error", () => {}); // a loop that can't start is restarted by the next ensure
   child.unref();
-  return child.pid;
+  return child.pid ?? null;
 }
 
 // Records the run and starts its loop. → {heartbeat: path|null, reason?}.
-export function startHeartbeat({ specs, repo, session = process.env.CLAUDE_CODE_SESSION_ID, cwd = process.cwd(), env = process.env, launch = spawnLoop }) {
+export function startHeartbeat({ specs, repo, session = process.env.CLAUDE_CODE_SESSION_ID, env = process.env, launch = spawnLoop }) {
   if (env.SHIP_HEARTBEAT === "off") return { heartbeat: null, reason: "SHIP_HEARTBEAT=off" };
   const path = statePath(session, env);
   if (!path) return { heartbeat: null, reason: "no session id (CLAUDE_CODE_SESSION_ID unset)" };
@@ -153,7 +155,7 @@ export function startHeartbeat({ specs, repo, session = process.env.CLAUDE_CODE_
   const known = Array.isArray(old?.specs) && !old.ended ? old.specs : [];
   const state = writeState(session, (s) => {
     for (const k of Object.keys(s)) delete s[k];
-    Object.assign(s, { session, repo, specs: [...new Set([...known, ...specs])], cwd, started_at: new Date().toISOString(), pid: running, beat_at: null, ended: null });
+    Object.assign(s, { session, repo, specs: [...new Set([...known, ...specs])], started_at: new Date().toISOString(), pid: running, beat_at: null, ended: null });
   }, env);
   if (running) return { heartbeat: path }; // the running loop reads the new specs at its next beat
   const pid = launch(state, env);
