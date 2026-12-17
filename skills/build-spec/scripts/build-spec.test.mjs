@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   slugOf, startVerdict, waitReason, environmentNotes, spliceBlock, removeStuck, setStuck, addCloses, closesLines,
   deferredBoxes, addDeferred, reviewedHead, tryItRecipe, safePreview, renderTryIt, statusComment, statusJson,
-  withStatusJson, latestStatus, parseCost, renderCost, costEntry, shareOf, carriedCost, latestRuns, parseArgs, ciExcerpt, CI_LOG_MAX_LINES,
+  withStatusJson, latestStatus, parseCost, renderCost, costEntry, shareOf, carriedCost, findPr, latestRuns, parseArgs, ciExcerpt, CI_LOG_MAX_LINES,
 } from "./build-spec.mjs";
 import { writeMarker, recordWait, readMarker } from "./builder-marker.mjs";
 import { stuckQuestion } from "../../shift/scripts/snapshot.mjs";
@@ -182,6 +182,15 @@ test("shareOf and carriedCost: a part's share of the split, and costs recorded b
   assert.deepEqual(carried.map((e) => [e.session, e.usd, e.share ?? null]), [["s1", 0.1, null], ["s0", 0.3, { of: 3, parts: 3 }]]);
   assert.match(renderCost(carried), /- \*\*Total:\*\* \$0\.40 over 2 sessions\n- build, 2026-12-15: \$0\.10\n- build, 2026-12-16, 1\/3 of the session that split #3: \$0\.30 \(start \$0\.30\)\n  - agent ship:implementer: \$0\.10/);
   assert.deepEqual(carriedCost({ n: 5, comments: [], parent: null, parentComments }), []);
+  const unrecorded = carriedCost({ n: 6, parent: 3, parentComments: [c({ status: "not-started", parts: [5, 6] })] });
+  assert.match(renderCost(unrecorded), /- build, 1\/2 of the session that split #3: cost not reported \(splitting session's cost not recorded\)/);
+});
+
+test("findPr: the one open PR on spec/<n>- or fix/<n>-, never a longer number's", () => {
+  const prs = [{ number: 1, head: "spec/5-a" }, { number: 2, head: "spec/50-b" }, { number: 3, head: "fix/7-c" }, { number: 4, head: "fix/7-d" }];
+  assert.equal(findPr(prs, 5), 1);
+  assert.equal(findPr(prs, 7), null);
+  assert.equal(findPr(prs, 8), null);
 });
 
 test("latestRuns: each check by its latest run, with its Actions ids", () => {
@@ -554,7 +563,7 @@ test("cli cost: tokens into the status comment and the session into the PR's Bui
     "GET user": { login: "builder" },
     [`GET ${R}/issues/5/comments?per_page=100`]: [report, others],
     [`PATCH ${R}/issues/comments/90`]: { id: 90 },
-    [`GET ${R}/pulls?state=open&per_page=100`]: [{ number: 20 }],
+    [`GET ${R}/pulls?state=open&per_page=100`]: [{ number: 20, head: "spec/5-save" }, { number: 22, head: "spec/50-other" }],
     [`GET ${R}/pulls/20`]: { number: 20, body },
     [`PATCH ${R}/pulls/20`]: { id: 20 },
   });
@@ -637,4 +646,47 @@ test("cli open-pr: the PR starts with the cost of the sessions before it, and it
   assert.equal(r.status, 0, r.stderr);
   const body = gh.writes().find((c) => c.key === `POST ${R}/pulls`).file;
   assert.match(body, /<!-- build:notes:end -->\n\n<!-- build:cost:start -->\n## Build cost\n- \*\*Total:\*\* \$0\.10 over 2 sessions \(1 not reported\)\n- build, 2026-12-15: \$0\.10\n- build, 2026-12-14, 1\/2 of the session that split #3: cost not reported \(token count failed: x\)/);
+});
+
+test("cli cost: the session that split a spec gives each part's open PR its share, replacing the not-recorded line", () => {
+  const projects = mkdtempSync(join(tmpdir(), "build-spec-projects-"));
+  mkdirSync(join(projects, "-repo"));
+  const use = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1e6, cache_creation_input_tokens: 0 };
+  writeFileSync(join(projects, "-repo", "sess-s.jsonl"), JSON.stringify({ type: "assistant", gitBranch: "main", cwd: "/r", message: { id: "a", model: "claude-opus-5-5", usage: use, content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "node /x/build-spec.mjs start 3 --mode build" } }] } }));
+  const split = { id: 93, created_at: "2026-12-17T00:00:00Z", author_association: "OWNER", login: "builder", body: statusComment({ status: "not-started", reason: "split by slice into #6 #7", parts: [6, 7] }, "split.") };
+  const placeholder = renderCost(carriedCost({ n: 6, parent: 3, parentComments: [{ author_association: "OWNER", body: split.body }] }));
+  const gh = fakeGh({
+    "GET user": { login: "builder" },
+    [`GET ${R}/issues/3/comments?per_page=100`]: [split],
+    [`PATCH ${R}/issues/comments/93`]: { id: 93 },
+    [`GET ${R}/pulls?state=open&per_page=100`]: [{ number: 40, head: "spec/6-part" }],
+    [`GET ${R}/pulls/40`]: { number: 40, body: `Closes #6\n\n<!-- build:notes:start -->\n## Environment notes\n<!-- build:notes:end -->\n\n${placeholder}\n` },
+    [`PATCH ${R}/pulls/40`]: { id: 40 },
+  });
+  const r = runCli(gh, tmpdir(), ["cost", "--specs", "3", "--session", "sess-s", "--projects", projects, "--repo", "acme/app"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.json.specs["3"].errors, []);
+  const json = statusJson(JSON.parse(gh.writes().find((w) => w.key.endsWith("comments/93")).input).body);
+  assert.equal(json.cost.usd, 0.2);
+  const body = JSON.parse(gh.writes().find((w) => w.key === `PATCH ${R}/pulls/40`).input).body;
+  assert.equal(body.match(/## Build cost/g).length, 1);
+  assert.match(body, /- \*\*Total:\*\* \$0\.10 over 1 session\n- build, \d{4}-\d\d-\d\d, 1\/2 of the session that split #3: \$0\.10/);
+  assert.doesNotMatch(body, /not recorded/);
+});
+
+test("cli open-pr: no earlier sessions, no Build cost; comments it can't read, a not-reported line", () => {
+  const summary = join(mkdtempSync(join(tmpdir(), "build-spec-sum-")), "summary.md");
+  writeFileSync(summary, "What it does.\n");
+  const base = {
+    [`GET ${R}/issues/5`]: { number: 5, title: "Spec", pr: false, body: SPEC_BODY, labels: ["spec:building"], parent_url: null },
+    [`GET ${R}/issues/5/sub_issues`]: [],
+    [`POST ${R}/pulls`]: { number: 41, url: "u" },
+  };
+  const opened = (gh) => gh.writes().find((c) => c.key === `POST ${R}/pulls`).file;
+  const none = fakeGh({ ...base, [`GET ${R}/issues/5/comments?per_page=100`]: [] });
+  assert.equal(runCli(none, tmpdir(), ["open-pr", "5", "--branch", "spec/5-spec", "--base", "main", "--summary", summary, "--repo", "acme/app"]).status, 0);
+  assert.doesNotMatch(opened(none), /Build cost/);
+  const unread = fakeGh(base);
+  assert.equal(runCli(unread, tmpdir(), ["open-pr", "5", "--branch", "spec/5-spec", "--base", "main", "--summary", summary, "--repo", "acme/app"]).status, 0);
+  assert.match(opened(unread), /- build: cost not reported \(earlier sessions' cost unread: gh api repos\/acme\/app\/issues\/5\/comments\?per_page=100: HTTP 404/);
 });

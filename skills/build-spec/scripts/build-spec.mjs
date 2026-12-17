@@ -40,8 +40,9 @@
 //     spec, each of its sub-issues and each absorbed spec, the summary file's paragraph, an empty
 //     build:decisions section and a build:notes section with the notes file's lines, then a build:cost section
 //     when sessions worked on the spec before it had a PR (carriedCost: the `cost` entries on its trusted status
-//     comments without a PR, and 1/<parts> of the entry on its parent's split status, whose `parts` name it; a
-//     read that fails is a "cost not reported" line). Prints {pr, url}.
+//     comments without a PR, and 1/<parts> of the entry on its parent's split status, whose `parts` name it, or
+//     "cost not reported (splitting session's cost not recorded)" while that status has none; a read that fails
+//     is a "cost not reported" line). Prints {pr, url}.
 //
 //   finish <n> --status ready|stuck|no-feedback --mode build|resume|adjust [--pr <pr>] [--reason <text>]
 //          [--stuck <file>] [--steps <file>] [--rounds <k>] [--sentence <text>] [--preview <url>]
@@ -82,7 +83,8 @@
 //     latest trusted status comment written by this gh login, never another author's: a report, or the
 //     `not-started` of a spec that waits or was split (latestStatus). It adds "tokens", "session_shared",
 //     "phases" ({phase: {usd, turns, cold_writes}}) and "agents" ({agentType: {usd, tokens}}), and, when the
-//     status names no PR, "cost": the session's entry, which open-pr carries into the PR opened later. It puts
+//     status names no PR, "cost": the session's entry, which open-pr carries into the PR opened later. On a split
+//     status (its "parts"), each part's open PR gets its share now, replacing any earlier one for that split. It puts
 //     the session in the PR's build:cost section: one line per session (replaced when the same session runs cost
 //     again), a line per agent type under it, and the running total. A count that fails, or a spec no message
 //     matched, is "cost not reported (<why>)" in both. Without --pr it finds the open PR whose head is
@@ -99,7 +101,7 @@ import { check as waitingCheck, promote as waitingPromote } from "./waiting.mjs"
 import { clearWait, originHead, parseSpecs, privateDirProblem } from "./builder-marker.mjs";
 import { listFolders, prune as prunePrs } from "./ship-media.mjs";
 import { count as countTokens, columns, loadPrices } from "./token-usage.mjs";
-import { NIGHT_SHIFT_MARK, TRUSTED_AUTHORS, reportOf, statusJson } from "../../shift/scripts/statuses.mjs";
+import { NIGHT_SHIFT_MARK, SHIFT_ENDING_STATUSES, TRUSTED_AUTHORS, statusJson } from "../../shift/scripts/statuses.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..", "..");
@@ -311,10 +313,10 @@ export function withStatusJson(body, json) {
 }
 
 // The latest trusted status a build session ends a spec with, among its comments [{id, created_at,
-// author_association, body}]: a report (reportOf), or the `not-started` of a spec that waits or was split. Never a
-// dispatch. Or null.
+// author_association, body}]: one of SHIFT_ENDING_STATUSES (a report, or the `not-started` of a spec that waits or
+// was split). Never a dispatch. Or null.
 export function latestStatus(comments) {
-  const ends = (c) => reportOf(c) !== null || (TRUSTED_AUTHORS.has(c?.author_association) && statusJson(c.body)?.status === "not-started");
+  const ends = (c) => TRUSTED_AUTHORS.has(c?.author_association) && SHIFT_ENDING_STATUSES.includes(statusJson(c.body)?.status);
   return [...(comments ?? [])]
     .filter(ends)
     .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || (a.id ?? 0) - (b.id ?? 0))
@@ -402,18 +404,27 @@ export function shareOf(entry, of, parts) {
 // The cost entries a spec's new PR starts with: what sessions recorded on its status comments while it had no
 // PR (it waited, or ended stuck before one), and its share of the session that split its parent. Comments are
 // [{author_association, body}] (the first line is enough); only trusted authors' `night-shift` markers count.
+// A split status whose cost isn't recorded yet gives a "not reported" line, which the splitting session's `cost`
+// replaces with the share once it records it (splitShare).
 export function carriedCost({ n, comments = [], parent = null, parentComments = [] }) {
-  const trusted = (cs) => cs.filter((c) => TRUSTED_AUTHORS.has(c?.author_association)).map((c) => statusJson(c.body)).filter((j) => j?.cost && typeof j.cost.session === "string");
+  const trusted = (cs) => cs.filter((c) => TRUSTED_AUTHORS.has(c?.author_association)).map((c) => statusJson(c.body)).filter(Boolean);
+  const hasCost = (j) => j.cost && typeof j.cost.session === "string";
   const bySession = new Map();
-  for (const j of trusted(comments)) if (!Number.isInteger(j.pr)) bySession.set(j.cost.session, j.cost);
+  for (const j of trusted(comments)) if (hasCost(j) && !Number.isInteger(j.pr)) bySession.set(j.cost.session, j.cost);
   if (isCount(parent)) {
     for (const j of trusted(parentComments)) {
       const parts = Array.isArray(j.parts) ? j.parts.filter(isCount) : [];
-      if (parts.includes(n)) bySession.set(`${j.cost.session}:split-${parent}`, shareOf(j.cost, parent, parts.length));
+      if (parts.includes(n)) bySession.set(`split-${parent}`, splitShare(hasCost(j) ? j.cost : null, parent, parts.length));
     }
   }
   return [...bySession.values()];
 }
+
+// A part's entry for the session that split spec `of`: its share, or "not reported" while that cost isn't recorded.
+export function splitShare(entry, of, parts) {
+  return entry ? shareOf(entry, of, parts) : { session: `split-${of}`, mode: "build", share: { of, parts }, usd: null, reason: SPLIT_UNRECORDED };
+}
+export const SPLIT_UNRECORDED = "splitting session's cost not recorded";
 
 // ---- GitHub and git.
 
@@ -859,6 +870,8 @@ function cost(o) {
   const session = counted?.session ?? o.session ?? process.env.CLAUDE_CODE_SESSION_ID ?? "unknown";
   let me = null;
   try { me = ghJson(["api", "user", "--jq", "{login}"]).login; } catch { /* edit no comment */ }
+  let prs = null;
+  const openPrs = () => (prs ??= listOpenPrs(repo));
   const out = { specs: {} };
   for (const n of specs) {
     const work = workDir(n);
@@ -879,6 +892,16 @@ function cost(o) {
         // A status with no PR (a spec that waits, was split, or stuck before its PR) keeps the session's entry:
         // open-pr starts the spec's PR, or its parts' PRs, with it.
         if (!Number.isInteger(json.pr)) json.cost = entry;
+        // A split: each part's PR already open gets its share now (one opened later carries it, open-pr).
+        const parts = Array.isArray(json.parts) ? json.parts.filter(isCount) : [];
+        for (const p of parts) {
+          try {
+            const partPr = findPr(openPrs(), p);
+            if (partPr) setCost(repo, partPr, (sessions) => [...sessions.filter((s) => s.share?.of !== n), shareOf(entry, n, parts.length)]);
+          } catch (e) {
+            res.errors.push(`part #${p}'s PR: ${e.message}`);
+          }
+        }
         let body = withStatusJson(report.body, json);
         const why = `tokens not reported: ${entry.reason}`;
         if (entry.usd === null && !body.includes(why)) body = `${body.replace(/\s*$/, "")}\n${why}\n`;
@@ -889,15 +912,10 @@ function cost(o) {
       res.errors.push(`status comment: ${e.message}`);
     }
     try {
-      const prNumber = o.pr ? specNumber(o.pr) : findPr(repo, n);
+      const prNumber = o.pr ? specNumber(o.pr) : findPr(openPrs(), n);
       if (prNumber) {
-        const pr = readPr(repo, prNumber);
-        const sessions = parseCost(pr.body).filter((s) => s.session !== entry.session.replace(/[^A-Za-z0-9_:-]/g, "").slice(0, 80));
-        const block = renderCost([...sessions, entry]);
-        const hasNotes = String(pr.body ?? "").includes("<!-- build:notes:end -->");
-        const body = spliceBlock(pr.body ?? "", "build:cost", block, hasNotes ? { after: "<!-- build:notes:end -->" } : { before: "<!-- pr-review:start -->" });
-        writeFileSync(join(work, "cost.md"), block);
-        if (body !== pr.body) patchJson(`repos/${repo}/pulls/${prNumber}`, { body });
+        const key = entry.session.replace(/[^A-Za-z0-9_:-]/g, "").slice(0, 80);
+        writeFileSync(join(work, "cost.md"), setCost(repo, prNumber, (sessions) => [...sessions.filter((s) => s.session !== key), entry]));
         res.pr = prNumber;
       }
     } catch (e) {
@@ -908,10 +926,23 @@ function cost(o) {
   return out;
 }
 
-// The open PR of this repository whose head is spec/<n>- or fix/<n>-, or null (none, or several).
-function findPr(repo, n) {
-  const prs = ghLines(["api", "--paginate", `repos/${repo}/pulls?state=open&per_page=100`, "--jq", `.[] | select(.head.repo.full_name == "${repo}" and ((.head.ref | startswith("spec/${n}-")) or (.head.ref | startswith("fix/${n}-")))) | {number} | @json`]);
-  return prs.length === 1 ? prs[0].number : null;
+// The PR's build:cost section rewritten from its sessions by `update`; returns the block.
+function setCost(repo, prNumber, update) {
+  const pr = readPr(repo, prNumber);
+  const block = renderCost(update(parseCost(pr.body)));
+  const hasNotes = String(pr.body ?? "").includes("<!-- build:notes:end -->");
+  const body = spliceBlock(pr.body ?? "", "build:cost", block, hasNotes ? { after: "<!-- build:notes:end -->" } : { before: "<!-- pr-review:start -->" });
+  if (body !== pr.body) patchJson(`repos/${repo}/pulls/${prNumber}`, { body });
+  return block;
+}
+
+// This repository's open PRs, read once per cost run: [{number, head}], forks' left out.
+const listOpenPrs = (repo) => ghLines(["api", "--paginate", `repos/${repo}/pulls?state=open&per_page=100`, "--jq", `.[] | select(.head.repo.full_name == "${repo}") | {number, head: .head.ref} | @json`]);
+
+// The open PR whose head is spec/<n>- or fix/<n>-, or null (none, or several).
+export function findPr(prs, n) {
+  const mine = prs.filter((p) => typeof p.head === "string" && (p.head.startsWith(`spec/${n}-`) || p.head.startsWith(`fix/${n}-`)));
+  return mine.length === 1 ? mine[0].number : null;
 }
 
 // ---- CLI
