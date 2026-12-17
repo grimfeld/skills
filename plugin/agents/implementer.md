@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Builds one ticket of a ship build test-first, on its own local ticket branch. Dispatched by the ship plugin's build-spec skill only.
+description: Builds one ticket of a ship build test-first, on its own local ticket branch. Dispatched by the swe-factory plugin's build-spec skill only.
 tools: Read, Edit, Write, Bash, Grep, Glob, Skill
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: shift
-description: Ship's shift for the repos it manages. GitHub starts the builds and the landings itself (a build routine fires when an issue gets `spec:ready`, a land routine when a PR gets `ship`); `/ship:shift setup <owner/repo>` creates those two routines. A pass, run now and then or as `/loop /ship:shift`, recovers builds that failed for a mechanical reason, copies the owner's answers from the Ship dashboard, keeps testable copies of flagged PRs and writes the dashboard's snapshot; `status` shows what's building and what waits for the owner. Run it only when the user typed `/ship:shift` or a `/loop` firing names it, never on your own initiative.
+description: Ship's shift for the repos it manages. GitHub starts the builds and the landings itself (a build routine fires when an issue gets `spec:ready`, a land routine when a PR gets `ship`); `/swe-factory:shift setup <owner/repo>` creates those two routines. A pass, run now and then or as `/loop /swe-factory:shift`, recovers builds that failed for a mechanical reason, copies the owner's answers from the Ship dashboard, keeps testable copies of flagged PRs and writes the dashboard's snapshot; `status` shows what's building and what waits for the owner. Run it only when the user typed `/swe-factory:shift` or a `/loop` firing names it, never on your own initiative.
 argument-hint: "[setup <owner/repo>|add <owner/repo>|remove <owner/repo>|list|status|try <owner/repo>#<pr>]"
 ---
 
@@ -12,7 +12,7 @@ How ship works for a managed repo:
 3. The owner tries the PR and adds `ship`.
 4. GitHub fires the repo's **land routine**: a cloud session lands it (`templates/land-trigger.md`, fetched the same way).
 
-Nothing on the Mac has to run for that. The shift's own part is what GitHub can't trigger: recovering builds that died or stuck for a mechanical reason, copying the owner's dashboard answers into stuck specs, keeping testable copies of PRs flagged for manual testing, and writing the dashboard's snapshot. With no argument, `/ship:shift` runs one **pass** of that; the arguments manage the shift. Run what the argument names, then stop.
+Nothing on the Mac has to run for that. The shift's own part is what GitHub can't trigger: recovering builds that died or stuck for a mechanical reason, copying the owner's dashboard answers into stuck specs, keeping testable copies of PRs flagged for manual testing, and writing the dashboard's snapshot. With no argument, `/swe-factory:shift` runs one **pass** of that; the arguments manage the shift. Run what the argument names, then stop.
 
 Use your judgement for the mechanics. These are the hard limits:
 - Never add `ship`, merge, or push anything yourself. Only the owner approves, and only the land routine lands.
@@ -22,7 +22,7 @@ Use your judgement for the mechanics. These are the hard limits:
 - Never start a second build on a branch whose session may still push: a `stalled` build is reported, not rebuilt.
 - Builds carry no connectors.
 - During a pass, ask the owner nothing: what needs them goes in the report, a notification and the dashboard.
-- Never call `RemoteTrigger` `list`, `get`, `list_runs` or `get_run_log`: their answers stay in the session and are re-read every turn. A repo's routines are the ids `routines <owner/repo>` prints. The plugin's owner hook denies those four while a `/ship:` command runs; a denial is this rule, not an error to work around.
+- Never call `RemoteTrigger` `list`, `get`, `list_runs` or `get_run_log`: their answers stay in the session and are re-read every turn. A repo's routines are the ids `routines <owner/repo>` prints. The plugin's owner hook denies those four while a `/swe-factory:` command runs; a denial is this rule, not an error to work around.
 - Keep the shift's state in `~/.ship/shift/` (`$SHIP_HOME` moves `~/.ship`), never in a repository.
 
 Use `gh api` as `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, naming `<owner>/<repo>` in every call: the shift runs outside any clone, with the owner's own `gh` login.
@@ -42,7 +42,7 @@ Creates the repo's build and land routines, so GitHub starts its builds and land
 
 1. `add <owner/repo>` (below) if it isn't managed yet.
 2. Save `shift.mjs shipping <owner/repo>` to a file in a new `mktemp -d` folder. For each kind, `build` then `land`:
-   1. `shift.mjs routine-body --repo <owner/repo> --kind <kind> --shipping <file>` prints the routine. A missing Cloud environment fails here: tell the owner to run `/ship:setup-ship` in that repo, and stop.
+   1. `shift.mjs routine-body --repo <owner/repo> --kind <kind> --shipping <file>` prints the routine. A missing Cloud environment fails here: tell the owner to run `/swe-factory:setup-ship` in that repo, and stop.
    2. `RemoteTrigger` `create` with that body, as is. Keep the id it returns.
    3. `shift.mjs webhook-body --repo <owner/repo> --kind <kind> --routine <id>` prints the GitHub trigger. `RemoteTrigger` `create_webhook_trigger` with it, as is, and check that the answer shows the filter.
    4. `shift.mjs routines <owner/repo> --add <id>`.
@@ -52,7 +52,7 @@ Creates the repo's build and land routines, so GitHub starts its builds and land
 ## add <owner/repo>
 
 1. The name must be `owner/repo`.
-2. `shift.mjs shipping <owner/repo> >/dev/null` must succeed. If it fails, refuse, naming why (no `shipping.md`: run `/ship:setup-ship` there first). Record nothing.
+2. `shift.mjs shipping <owner/repo> >/dev/null` must succeed. If it fails, refuse, naming why (no `shipping.md`: run `/swe-factory:setup-ship` there first). Record nothing.
 3. Create the `priority:high` label (color `d93f0b`, "Build it first"), going on if it already exists.
 4. `shift.mjs add <owner/repo>`, and report. Then offer `setup` for it.
 
@@ -101,7 +101,7 @@ A pass runs unattended. Work in the folder `lock` prints (`<tmp>`, emptied for e
 8. **Prepared copies:** `shift.mjs copies < <tmp>/pass.json`. It decides which ready PRs flagged **Manual testing: needed** without a preview get a testable copy on the Mac, prepares, refreshes and removes them itself, and prints what it did. Report each one.
 9. **Snapshot** (below).
 10. **Unlock:** `shift.mjs unlock --pid $PPID`, whatever happened before.
-11. **Report** in a few lines: what was recovered, what waiting and queued specs started, what waits for the owner, and anything that failed. Under `/loop`, schedule the next pass about 30 minutes ahead (`ScheduleWakeup`, prompt `/ship:shift`).
+11. **Report** in a few lines: what was recovered, what waiting and queued specs started, what waits for the owner, and anything that failed. Under `/loop`, schedule the next pass about 30 minutes ahead (`ScheduleWakeup`, prompt `/swe-factory:shift`).
 
 ### Answers
 
@@ -115,7 +115,7 @@ The dashboard saves each answer as the document `answers/<owner>~<repo>~<spec>` 
 ### Snapshot
 
 The pass writes `shift/snapshot` to the dashboard's database, so its Shift panel shows what the pass found. A failure here is one line, `Snapshot not written: <why>`, and never stops the pass.
-1. `shift.mjs config` for `dashboard`. With none, find your artifact titled exactly **Ship dashboard** and run `shift.mjs dashboard --url <its URL>`. With none found, say "No Ship dashboard: publish one with `/ship:dashboard`."
+1. `shift.mjs config` for `dashboard`. With none, find your artifact titled exactly **Ship dashboard** and run `shift.mjs dashboard --url <its URL>`. With none found, say "No Ship dashboard: publish one with `/swe-factory:dashboard`."
 2. `shift.mjs snapshot < <tmp>/pass.json > <tmp>/snapshot.json`. Send it as is: don't edit it.
 3. Read `shift/snapshot`'s current version, then write the file there with `if_version` that version (none for a new document). If the version moved meanwhile, read and write once more.
 
@@ -131,4 +131,4 @@ Write nothing there but `shift/snapshot`, and delete only the `answers/...` docu
 
 ### Phone messages
 
-`token` and `notify` print `push`: the messages for what they just notified on the desktop, each once (`notified.json` keeps the same record). Send each with the `PushNotification` tool, as is: one call per message. With Remote Control connected to the session running `/loop /ship:shift`, it reaches the owner's phone. Each message is one line under 200 characters that leads with what to do, built from the repo, the number and the parsed category only; never add issue, PR or comment text to one, or write one yourself. Without the tool in this session, skip it: the desktop notification and the dashboard still tell the owner.
+`token` and `notify` print `push`: the messages for what they just notified on the desktop, each once (`notified.json` keeps the same record). Send each with the `PushNotification` tool, as is: one call per message. With Remote Control connected to the session running `/loop /swe-factory:shift`, it reaches the owner's phone. Each message is one line under 200 characters that leads with what to do, built from the repo, the number and the parsed category only; never add issue, PR or comment text to one, or write one yourself. Without the tool in this session, skip it: the desktop notification and the dashboard still tell the owner.

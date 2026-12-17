@@ -150,8 +150,8 @@ test("paused: running, a missing line, another value or no file is running", () 
 
 // --- list
 
-test("list: no repos says to run /ship:shift add", () => {
-  assert.equal(listLines(config([]), {}), "No repos yet: run `/ship:shift add <owner/repo>`\n");
+test("list: no repos says to run /swe-factory:shift add", () => {
+  assert.equal(listLines(config([]), {}), "No repos yet: run `/swe-factory:shift add <owner/repo>`\n");
 });
 
 test("list: one line per repo, flagging the ones your gh login can't reach and the paused ones", () => {
@@ -260,7 +260,7 @@ test("cli: add, list, remove keep the config in SHIP_HOME/shift, private", () =>
   const home = join(mkdtempSync(join(tmpdir(), "shift-")), "ship");
   let out = cli(home, "list");
   assert.equal(out.status, 0, out.stderr);
-  assert.equal(out.stdout, "No repos yet: run `/ship:shift add <owner/repo>`\n");
+  assert.equal(out.stdout, "No repos yet: run `/swe-factory:shift add <owner/repo>`\n");
 
   out = cli(home, "add", "acme/app");
   assert.equal(out.status, 0, out.stderr);

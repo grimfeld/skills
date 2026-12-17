@@ -34,7 +34,7 @@ export { segments };
 
 const PREFIX = "ship builder guard: ";
 const REASONS = {
-  merge: "merging a PR is refused in a builder session (build-spec: never merge a PR). Leave it to the owner: a person adds `ship`, and /ship:land merges.",
+  merge: "merging a PR is refused in a builder session (build-spec: never merge a PR). Leave it to the owner: a person adds `ship`, and /swe-factory:land merges.",
   default: (branch) => `pushing to the default branch (${branch}) is refused in a builder session (build-spec: never push to the default branch). Push the spec's own branch instead.`,
   force: "force-pushing (`--force`, `-f`, `+refspec`, `--force-with-lease`) is refused in a builder session, even on a branch you created. Merge instead of rebasing, and push without force.",
   ship: "adding the `ship` label is refused in a builder session (build-spec: never add `ship`). Only a person approves a PR.",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prepared copies of flagged PRs (spec #318), and `/ship:shift try`: a testable copy on the Mac of
+// Prepared copies of flagged PRs (spec #318), and `/swe-factory:shift try`: a testable copy on the Mac of
 // each ready PR whose spec says Manual testing: needed and that has no preview. shift.mjs hands
 // these command lines here.
 //
@@ -36,7 +36,7 @@
 //     to ~/.ship/shift/copies/<owner>-<repo>-<n>.log.
 //
 //   try <owner/repo>#<pr>
-//     The answer for /ship:shift try, by tryAnswer below, from the PR and the default branch's
+//     The answer for /swe-factory:shift try, by tryAnswer below, from the PR and the default branch's
 //     shipping.md it reads itself: {ready: true, path, command, stale, message} (the copy's folder
 //     and the Run a branch command to start there), or {ready: false, why: unmanaged|closed|
 //     not-ready|fork|branch|no-spec|unknown|unflagged|previewed|not-prepared|preparing|failed,
@@ -323,14 +323,14 @@ export function copyEnv(env = process.env) {
 
 // --- try
 
-// `/ship:shift try`'s argument: <owner/repo>#<pr>.
+// `/swe-factory:shift try`'s argument: <owner/repo>#<pr>.
 export function parseTryTarget(arg) {
   const m = String(arg ?? "").match(/^([^#\s]+)#(\d+)$/);
   if (!m || !isRepo(m[1]) || !PR_NUMBER.test(m[2])) throw new Error(`try takes <owner/repo>#<pr>: ${JSON.stringify(arg ?? null)}`);
   return { repo: m[1], pr: Number(m[2]) };
 }
 
-// The answer to `/ship:shift try <repo>#<pr>`. gathered: the PR as gatherPr returns it (null: no
+// The answer to `/swe-factory:shift try <repo>#<pr>`. gathered: the PR as gatherPr returns it (null: no
 // such PR); copy: its record or null; shipping: the default branch's shipping.md; managed: whether
 // the shift looks after the repo. The path given is the copy's own (copyPath), never the record's:
 // the record sits where the copy's build can write it, and the path goes into a `cd` in the owner's
@@ -338,7 +338,7 @@ export function parseTryTarget(arg) {
 // in the copy, or null for none), stale, message} or {ready: false, why, message}.
 export function tryAnswer({ repo, pr, gathered, copy, shipping, managed = true, alive = pidAlive, env = process.env }) {
   const no = (why, message) => ({ ready: false, why, message: `${repo}#${pr}: no prepared copy: ${message}` });
-  if (!managed) return no("unmanaged", `the shift doesn't look after ${repo} (\`/ship:shift add ${repo}\`)`);
+  if (!managed) return no("unmanaged", `the shift doesn't look after ${repo} (\`/swe-factory:shift add ${repo}\`)`);
   if (!gathered) return no("closed", "it isn't an open PR");
   const e = copyEligibility(repo, gathered);
   if (!e.eligible) {

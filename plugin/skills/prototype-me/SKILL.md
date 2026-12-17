@@ -127,4 +127,4 @@ row.
 
 ## 10. Hand back
 
-Never set `spec:ready`. End by pointing to `/ship:spec-me #<n>`, which resumes the grilling at UI states.
+Never set `spec:ready`. End by pointing to `/swe-factory:spec-me #<n>`, which resumes the grilling at UI states.

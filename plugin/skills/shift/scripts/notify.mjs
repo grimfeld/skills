@@ -2,7 +2,7 @@
 // Telling the owner (spec #316, ticket #330): a desktop notification on the Mac when a crucial
 // decision waits for them or the shift's GitHub login fails, each once; a failing login also holds
 // every start of a pass (dispatch, copies, recoveries) until it works again. The shift
-// runs in the owner's own `/loop /ship:shift` session, so its GitHub access is the owner's `gh` login.
+// runs in the owner's own `/loop /swe-factory:shift` session, so its GitHub access is the owner's `gh` login.
 // Each notification also comes with a phone message in `push`, which the pass sends with Claude
 // Code's PushNotification tool (it reaches the phone when the session has Remote Control): one
 // line under 200 characters, leading with what to do, built from the repo, the number and the
@@ -114,7 +114,7 @@ export const isDecision = (reason) => typeof reason === "string" && stuckCause(r
 
 // The decisions waiting, from each repo's spec:stuck issues: the latest trusted stuck status of
 // each, when its reason is a decision. A later environment status replaces it: that spec waits on
-// its environment, which /ship:shift status names, not on the decision. → [{key, repo, number, at, why}].
+// its environment, which /swe-factory:shift status names, not on the decision. → [{key, repo, number, at, why}].
 export function decisionWaits(repos) {
   const out = [];
   for (const r of repos ?? []) {

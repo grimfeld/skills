@@ -155,7 +155,7 @@ export function pidAlive(pid) {
 
 export const PRIVATE_DIR = 0o700;
 export const PRIVATE_FILE = 0o600;
-// The `/loop /ship:shift` session runs a pass about every INTERVAL seconds.
+// The `/loop /swe-factory:shift` session runs a pass about every INTERVAL seconds.
 export const INTERVAL = 600;
 
 export function shiftDirs(env = process.env) {

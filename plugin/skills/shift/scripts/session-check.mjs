@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // The trigger session's start-of-session check (hooks/hooks.json, SessionStart). A build or land routine's cloud
 // session starts with the CCR_TRIGGER_* environment; templates/build-trigger.md and land-trigger.md would otherwise
-// spend their first turns finding which copy of ship to run. This prints the answer as context before the first turn:
+// spend their first turns finding which copy of the plugin to run. This prints the answer as context before the first turn:
 //
 //   ship session check (the plugin's SessionStart hook)
 //   - plugin: installed at <path>      the installed copy is main's commit (or main is unknown): use <path>
-//   - plugin: clone                    clone main into /tmp/ship, with the template's own command
+//   - plugin: clone                    clone main into /tmp/swe-factory, with the template's own command
 //
 // It prints a choice and nothing else: no issue or PR text, no state the trigger acts on, and never a command, so a
 // copy of the block in issue or comment text can't steer a session (the templates accept it only as hook output).
@@ -28,14 +28,20 @@ export function isTrigger(env) {
   return SAFE_REPO.test(env.CCR_TRIGGER_REPO ?? "");
 }
 
-// The installed ship plugin {path, commit} from installed_plugins.json's text, or null.
+// The plugin's names in installed_plugins.json, newest first: swe-factory, then ship, its old name (an account
+// that hasn't moved yet still has it; its commit predates the rename, so it never matches main and gives "clone").
+export const PLUGIN_KEYS = Object.freeze(["swe-factory@", "ship@"]);
+
+// The installed plugin {path, commit} from installed_plugins.json's text, or null.
 export function installedShip(text) {
   let plugins = {};
   try { plugins = JSON.parse(text).plugins ?? {}; } catch { return null; }
-  for (const [key, list] of Object.entries(plugins)) {
-    if (!key.startsWith("ship@") || !Array.isArray(list)) continue;
-    const e = list.find((x) => typeof x?.installPath === "string");
-    if (e) return { path: e.installPath, commit: typeof e.gitCommitSha === "string" ? e.gitCommitSha : "" };
+  for (const prefix of PLUGIN_KEYS) {
+    for (const [key, list] of Object.entries(plugins)) {
+      if (!key.startsWith(prefix) || !Array.isArray(list)) continue;
+      const e = list.find((x) => typeof x?.installPath === "string");
+      if (e) return { path: e.installPath, commit: typeof e.gitCommitSha === "string" ? e.gitCommitSha : "" };
+    }
   }
   return null;
 }
@@ -56,7 +62,7 @@ function run(cmd, args) {
   return r.stdout.trim();
 }
 
-export function report(env, { lsRemote = () => run("git", ["ls-remote", "https://github.com/grimfeld/skills", "refs/heads/main"]).split(/\s/)[0], readInstalled } = {}) {
+export function report(env, { lsRemote = () => run("git", ["ls-remote", "https://github.com/grimfeld/swe-factory", "refs/heads/main"]).split(/\s/)[0], readInstalled } = {}) {
   if (!isTrigger(env)) return null;
   const pluginsDir = join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "plugins");
   let installed = null, main = "";

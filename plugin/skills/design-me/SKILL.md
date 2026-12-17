@@ -9,7 +9,7 @@ argument-hint: "<claude.ai artifact link> | #<design issue>"
 
 A **design** is a Claude Design artifact the user has marked done: a GitHub issue labelled `design:ready` that
 carries the artifact's link. You turn it into **specs** an agent can build unattended with nobody to ask, the same
-specs `/ship:spec-me` writes, each carrying a frozen copy of the **handoff**.
+specs `/swe-factory:spec-me` writes, each carrying a frozen copy of the **handoff**.
 
 The session ends one of two ways:
 
@@ -36,7 +36,7 @@ Read first:
 - `${CLAUDE_PLUGIN_ROOT}/references/github.md`, for every GitHub call.
 
 **Prerequisite:** `docs/agents/shipping.md` exists and the repository has the labels `design:ready` and `design:specced` (the "Read a label" row of `${CLAUDE_PLUGIN_ROOT}/references/github.md`).
-If either is missing, stop and tell the user to run `/ship:setup-ship` (again, if it ran before the design labels
+If either is missing, stop and tell the user to run `/swe-factory:setup-ship` (again, if it ran before the design labels
 existed).
 
 **Find the design issue:**
@@ -121,7 +121,7 @@ The design tree holds, and nothing else:
 Read the handoff's behaviour changes (the "differs from the app today" section) as decisions to confirm, each
 with its ADR and its user-guide change. The ADRs and glossary entries `domain-modeling` writes go into the
 Decision records of the spec they belong to, never into a commit or PR of their own. Write them unnumbered, as
-`/ship:spec-me`'s Decision records rule says; the build numbers them.
+`/swe-factory:spec-me`'s Decision records rule says; the build numbers them.
 
 Before the yes, run spec-me's pre-build sweep (`${CLAUDE_PLUGIN_ROOT}/skills/spec-me/SKILL.md`, "The pre-build
 sweep") on each spec of the plan, with one code-reading subagent for the whole plan; its questions join this tree.
@@ -130,7 +130,7 @@ A design with nothing open, and no question from the sweep, asks nothing: show t
 
 ## 6. The spec plan
 
-Cut along the design's own lines, then let `/ship:slice` size each spec later:
+Cut along the design's own lines, then let `/swe-factory:slice` size each spec later:
 
 1. **Foundation**, when the design brings looks or themes and no ADR records a mechanism for them yet: how a module
    scopes its tokens, where the choice is stored, font loading, the module's Settings place. When an ADR already
@@ -158,7 +158,7 @@ Every spec follows the spec template, with one more section after Solution:
 ```
 
 Its acceptance criteria come from the handoff's "Done when", narrowed to this spec. Its Out of scope holds the
-handoff's "Do not copy" and "Left as it is". Its Depends on line is set by the plan above; `/ship:slice` and the build respect it.
+handoff's "Do not copy" and "Left as it is". Its Depends on line is set by the plan above; `/swe-factory:slice` and the build respect it.
 
 ## 7. Write
 

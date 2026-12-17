@@ -9,21 +9,21 @@
 //     for each one that won't resolve, and exits 1 when there is any.
 //
 // Where a path resolves:
-//   ${CLAUDE_PLUGIN_ROOT}/…, /tmp/ship/… and <root>/… (the build routine's plugin root):
+//   ${CLAUDE_PLUGIN_ROOT}/…, /tmp/swe-factory/plugin/… and <root>/… (the build routine's plugin root):
 //     from the plugin root.
 //   ${CLAUDE_SKILL_DIR}/… and a bare path: in the citing file's own skill folder. A bare
 //     path that exists only at the repo root fails: the skill runs inside another project.
 // A bare word that is only a folder name (`skills/`) names a kind of file, not one to open, and is skipped.
 // A segment holding <…> or {{…}} is a placeholder: only the directory before it is checked.
 // A segment holding * is a glob: it passes when it matches at least one entry.
-// Paths starting with ~, / (other than /tmp/ship/), docs/, .github/ or http point into the
+// Paths starting with ~, / (other than /tmp/swe-factory/plugin/), docs/, .github/ or http point into the
 // user's project or machine and are ignored.
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const ROOT_PREFIXES = ["${CLAUDE_PLUGIN_ROOT}/", "/tmp/ship/", "<root>/"];
+const ROOT_PREFIXES = ["${CLAUDE_PLUGIN_ROOT}/", "/tmp/swe-factory/plugin/", "<root>/"];
 const SKILL_PREFIX = "${CLAUDE_SKILL_DIR}/";
 const CITED_DIRS = ["references/", "skills/", "lenses/", "guides/", "scripts/", "templates/"];
 const PLACEHOLDER = /<[^>]*>|\{\{[^}]*\}\}/;

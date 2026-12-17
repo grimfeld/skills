@@ -107,7 +107,7 @@ test("mark validates and echoes the spec number on one line", () => {
 });
 
 const bash = (command, id = `tu-${command.length}-${Math.random()}`) => [{ type: "tool_use", id, name: "Bash", input: { command } }];
-const tu = "node /tmp/ship/skills/build-spec/scripts/token-usage.mjs";
+const tu = "node /tmp/swe-factory/plugin/skills/build-spec/scripts/token-usage.mjs";
 
 function markedFixture() {
   const projects = mkdtempSync(join(tmpdir(), "token-usage-marks-"));
@@ -274,7 +274,7 @@ test("count splits a marked spec by phase, with turns, cold cache writes and sub
   const dir = join(projects, "-home-user-repo");
   const subs = join(dir, "s3", "subagents");
   mkdirSync(subs, { recursive: true });
-  const bs = "node /tmp/ship/skills/build-spec/scripts/build-spec.mjs";
+  const bs = "node /tmp/swe-factory/plugin/skills/build-spec/scripts/build-spec.mjs";
   const cold = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 60000 };
   writeFileSync(join(dir, "s3.jsonl"), [
     msg("p1", "main", "/repo", { content: bash(`${bs} start 602 --mode build`) }),
@@ -286,7 +286,7 @@ test("count splits a marked spec by phase, with turns, cold cache writes and sub
     msg("p7", "main", "/repo", { content: bash(`${tu} mark 602`) }),
   ].join("\n"));
   writeFileSync(join(subs, "agent-i.jsonl"), [msg("i1", "ticket/1", "/wt"), msg("i2", "ticket/1", "/wt", { model: "claude-sonnet-5-5" })].join("\n"));
-  writeFileSync(join(subs, "agent-i.meta.json"), JSON.stringify({ toolUseId: "tu-i", agentType: "ship:implementer" }));
+  writeFileSync(join(subs, "agent-i.meta.json"), JSON.stringify({ toolUseId: "tu-i", agentType: "swe-factory:implementer" }));
   const out = run(["count", "--specs", "602", "--session", "s3", "--projects", projects]);
   const p = out.phases["602"];
   assert.deepEqual(Object.keys(p).sort(), ["build", "finish", "fix-1", "start", "work"]);
@@ -297,7 +297,7 @@ test("count splits a marked spec by phase, with turns, cold cache writes and sub
   assert.equal(p["fix-1"].turns, 1);
   assert.equal(p.finish.turns, 1);
   assert.equal(p.work.turns, 1);
-  assert.deepEqual(out.agents["602"], { "ship:implementer": { "claude-opus-5-5": one, "claude-sonnet-5-5": one } });
+  assert.deepEqual(out.agents["602"], { "swe-factory:implementer": { "claude-opus-5-5": one, "claude-sonnet-5-5": one } });
 });
 
 test("count without marks has no phases", () => {

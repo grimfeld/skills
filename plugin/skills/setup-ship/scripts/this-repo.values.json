@@ -5,22 +5,22 @@
     "check"
   ],
   "LOCAL_CHECKS": [
-    "node --test skills/*/scripts/*.test.mjs",
-    "find skills -path '*/scripts/test_*.py' -execdir python3 -m unittest {} +",
-    "printf '%s\\0' skills/*/scripts/*.mjs | xargs -0 -n1 node --check",
-    "python3 -m py_compile skills/*/scripts/*.py",
-    "printf '%s\\0' skills/*/scripts/*.sh | xargs -0 -n1 bash -n",
+    "node --test plugin/skills/*/scripts/*.test.mjs plugin/scripts/*.test.mjs",
+    "find plugin/skills -path '*/scripts/test_*.py' -execdir python3 -m unittest {} +",
+    "printf '%s\\0' plugin/skills/*/scripts/*.mjs plugin/scripts/*.mjs | xargs -0 -n1 node --check",
+    "python3 -m py_compile plugin/skills/*/scripts/*.py",
+    "printf '%s\\0' plugin/skills/*/scripts/*.sh | xargs -0 -n1 bash -n",
     "actionlint .github/workflows/*.yml",
     "! grep -rn '__[A-Z_]*__' .github/workflows docs/agents",
     "node --test scripts/*.test.mjs && node scripts/check-paths.mjs",
-    "claude plugin validate ."
+    "claude plugin validate . && claude plugin validate plugin"
   ],
   "CD_SUMMARY": "Nothing deploys on merge. Plugin users pick up `main` through the `grimfeld` marketplace on their next plugin update.",
   "SCREENS": "none",
   "BOOKKEEPING_FILES": ["README.md"],
   "CLOUD_ENVIRONMENT": "`env_01Muin97QuFfZsc1eidb2f4F` (Default)",
   "TRY_PREVIEWS": "none",
-  "TRY_RUN": "`git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>`",
+  "TRY_RUN": "`git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>/plugin`",
   "TRY_SERVE": "none",
   "BUILD_IMAGE": "none",
   "BUILD_SETUP": [

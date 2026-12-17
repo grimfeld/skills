@@ -31,7 +31,7 @@ test("startVerdict: labels, Problem, Slicing", () => {
   assert.equal(startVerdict({ labels: ["spec:in-review"], body, n: 5 }).reason, "#5 is `spec:in-review`, not `spec:ready`");
   assert.match(startVerdict({ labels: ["spec:ready"], body: "## Slicing", n: 5 }).reason, /no Problem section/);
   assert.equal(startVerdict({ labels: ["spec:ready"], body: "## Problem", n: 5, unattended: true }).next, "slice");
-  assert.match(startVerdict({ labels: ["spec:building"], body: "## Problem", n: 5 }).reason, /\/ship:slice #5/);
+  assert.match(startVerdict({ labels: ["spec:building"], body: "## Problem", n: 5 }).reason, /\/swe-factory:slice #5/);
 });
 
 test("waitReason: unbuilt dependencies, or two ready ones", () => {
@@ -106,7 +106,7 @@ test("tryItRecipe, safePreview and renderTryIt", () => {
     "- **Preview:** Preview not found yet: see the PR's deployments",
     "- **Run this branch:** `git worktree add ../try-spec/5-x spec/5-x`",
     "- **Manual testing:** needed (audio)",
-    "- **Try it on the Mac:** `/ship:shift try acme/app#9`",
+    "- **Try it on the Mac:** `/swe-factory:shift try acme/app#9`",
     "", "1. Open it. It opens.", "<!-- build:try-it:end -->",
   ].join("\n"));
   const none = renderTryIt({ recipe: { previews: "none", run: "none" }, branch: "bad name", manual: { needed: false }, steps: "" });
@@ -157,18 +157,18 @@ test("costEntry prices a spec and its phases; renderCost and parseCost keep one 
 });
 
 test("costEntry and renderCost: one line per agent type under its session", () => {
-  const counted = { session: "s1", specs: { 5: { "claude-opus-5-5": { ...mtok, cache_read: 3e6 } } }, phases: { 5: { build: { tokens: { "claude-opus-5-5": { ...mtok, cache_read: 3e6 } }, turns: 4, cold_writes: 0 } } }, agents: { 5: { "ship:implementer": { "claude-opus-5-5": { ...mtok, cache_read: 2e6 } }, "ship:fixer": { "claude-opus-5-5": mtok } } } };
+  const counted = { session: "s1", specs: { 5: { "claude-opus-5-5": { ...mtok, cache_read: 3e6 } } }, phases: { 5: { build: { tokens: { "claude-opus-5-5": { ...mtok, cache_read: 3e6 } }, turns: 4, cold_writes: 0 } } }, agents: { 5: { "swe-factory:implementer": { "claude-opus-5-5": { ...mtok, cache_read: 2e6 } }, "swe-factory:fixer": { "claude-opus-5-5": mtok } } } };
   const a = costEntry({ session: "s1", mode: "build", date: "2026-12-17", counted, n: "5", prices });
-  assert.deepEqual(a.agents, { "ship:implementer": { usd: 0.4 }, "ship:fixer": { usd: 0.2 } });
+  assert.deepEqual(a.agents, { "swe-factory:implementer": { usd: 0.4 }, "swe-factory:fixer": { usd: 0.2 } });
   const section = renderCost([a, { ...a, session: "s2", agents: { "bad type!": { usd: 1 }, "<x>": { usd: 1 } } }]);
-  assert.match(section, /- build, 2026-12-17: \$0\.60 · 4 turns \(build \$0\.60\)\n  - agent ship:implementer: \$0\.40\n  - agent ship:fixer: \$0\.20\n- build/);
+  assert.match(section, /- build, 2026-12-17: \$0\.60 · 4 turns \(build \$0\.60\)\n  - agent swe-factory:implementer: \$0\.40\n  - agent swe-factory:fixer: \$0\.20\n- build/);
   assert.doesNotMatch(section, /bad type|<x>/);
-  assert.deepEqual(parseCost(section)[0].agents, { "ship:implementer": { usd: 0.4 }, "ship:fixer": { usd: 0.2 } });
+  assert.deepEqual(parseCost(section)[0].agents, { "swe-factory:implementer": { usd: 0.4 }, "swe-factory:fixer": { usd: 0.2 } });
 });
 
 test("shareOf and carriedCost: a part's share of the split, and costs recorded before the spec had a PR", () => {
-  const entry = { session: "s0", mode: "build", date: "2026-12-16", usd: 0.9, turns: 9, cold_writes: 1, phases: { start: { usd: 0.9, turns: 9, cold_writes: 1 } }, agents: { "ship:implementer": { usd: 0.3 } } };
-  assert.deepEqual(shareOf(entry, 3, 3), { session: "s0", mode: "build", date: "2026-12-16", share: { of: 3, parts: 3 }, usd: 0.3, turns: null, cold_writes: null, phases: { start: { usd: 0.3 } }, agents: { "ship:implementer": { usd: 0.1 } } });
+  const entry = { session: "s0", mode: "build", date: "2026-12-16", usd: 0.9, turns: 9, cold_writes: 1, phases: { start: { usd: 0.9, turns: 9, cold_writes: 1 } }, agents: { "swe-factory:implementer": { usd: 0.3 } } };
+  assert.deepEqual(shareOf(entry, 3, 3), { session: "s0", mode: "build", date: "2026-12-16", share: { of: 3, parts: 3 }, usd: 0.3, turns: null, cold_writes: null, phases: { start: { usd: 0.3 } }, agents: { "swe-factory:implementer": { usd: 0.1 } } });
   assert.deepEqual(shareOf({ session: "s0", usd: null, reason: "no transcript" }, 3, 2), { session: "s0", mode: undefined, date: undefined, share: { of: 3, parts: 2 }, usd: null, reason: "no transcript" });
   const c = (json, a = "OWNER") => ({ author_association: a, body: statusComment(json, "x").split("\n")[0] });
   const waited = { session: "s1", mode: "build", date: "2026-12-15", usd: 0.1, phases: {} };
@@ -180,7 +180,7 @@ test("shareOf and carriedCost: a part's share of the split, and costs recorded b
   const parentComments = [c({ status: "not-started", reason: "split by slice into #5 #6 #7", parts: [5, 6, 7], cost: entry }), c({ status: "not-started", parts: [8], cost: { session: "s7", usd: 1 } })];
   const carried = carriedCost({ n: 5, comments, parent: 3, parentComments });
   assert.deepEqual(carried.map((e) => [e.session, e.usd, e.share ?? null]), [["s1", 0.1, null], ["s0", 0.3, { of: 3, parts: 3 }]]);
-  assert.match(renderCost(carried), /- \*\*Total:\*\* \$0\.40 over 2 sessions\n- build, 2026-12-15: \$0\.10\n- build, 2026-12-16, 1\/3 of the session that split #3: \$0\.30 \(start \$0\.30\)\n  - agent ship:implementer: \$0\.10/);
+  assert.match(renderCost(carried), /- \*\*Total:\*\* \$0\.40 over 2 sessions\n- build, 2026-12-15: \$0\.10\n- build, 2026-12-16, 1\/3 of the session that split #3: \$0\.30 \(start \$0\.30\)\n  - agent swe-factory:implementer: \$0\.10/);
   assert.deepEqual(carriedCost({ n: 5, comments: [], parent: null, parentComments }), []);
   const unrecorded = carriedCost({ n: 6, parent: 3, parentComments: [c({ status: "not-started", parts: [5, 6] })] });
   assert.match(renderCost(unrecorded), /- build, 1\/2 of the session that split #3: cost not reported \(splitting session's cost not recorded\)/);

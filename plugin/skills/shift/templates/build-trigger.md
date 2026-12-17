@@ -19,9 +19,9 @@ Build only when it is an open issue (not a PR) carrying `spec:ready`, without `s
 ## 2. Check the session
 
 - **No connectors.** List your loaded tools whose names start with `mcp__`. The cloud platform's own `mcp__Claude_Code_Remote__` tools don't count. If any other is loaded, post the comment below on the issue (`<what>`: `connectors loaded: <names>`), relabel it `spec:ready` → `spec:stuck`, and stop.
-- **Ship from main.** Find the plugin root `<root>`. The session check's `installed at <path>` makes `<path>` the root; its `clone` means run the clone command below and use `/tmp/ship`. Otherwise:
-  `I=$(node -e 'const f=require("path").join(process.env.CLAUDE_CONFIG_DIR||require("os").homedir()+"/.claude","plugins/installed_plugins.json");let p={};try{p=JSON.parse(require("fs").readFileSync(f,"utf8")).plugins||{}}catch{}const e=Object.entries(p).find(([k,v])=>k.startsWith("ship@")&&Array.isArray(v)&&v.some(x=>typeof x?.installPath==="string"));if(e){const x=e[1].find(x=>typeof x?.installPath==="string");console.log(x.installPath+" "+(x.gitCommitSha||""))}'); M=$(git ls-remote https://github.com/grimfeld/skills refs/heads/main | cut -f1); echo "installed: ${I:-none}"; echo "main: ${M:-unknown}"`
-  Use the installed path when its commit equals `main:` (or `main:` is `unknown`). Otherwise `rm -rf /tmp/ship && git clone --depth 1 https://github.com/grimfeld/skills /tmp/ship` and use `/tmp/ship`.
+- **The plugin from main.** Find the plugin root `<root>` (the plugin is `swe-factory`, once called `ship`). The session check's `installed at <path>` makes `<path>` the root; its `clone` means run the clone command below and use `/tmp/swe-factory/plugin`. Otherwise:
+  `I=$(node -e 'const f=require("path").join(process.env.CLAUDE_CONFIG_DIR||require("os").homedir()+"/.claude","plugins/installed_plugins.json");let p={};try{p=JSON.parse(require("fs").readFileSync(f,"utf8")).plugins||{}}catch{}const e=["swe-factory@","ship@"].map(n=>Object.entries(p).find(([k,v])=>k.startsWith(n)&&Array.isArray(v)&&v.some(x=>typeof x?.installPath==="string"))).find(Boolean);if(e){const x=e[1].find(x=>typeof x?.installPath==="string");console.log(x.installPath+" "+(x.gitCommitSha||""))}'); M=$(git ls-remote https://github.com/grimfeld/swe-factory refs/heads/main | cut -f1); echo "installed: ${I:-none}"; echo "main: ${M:-unknown}"`
+  Use the installed path when its commit equals `main:` (or `main:` is `unknown`). Otherwise `rm -rf /tmp/swe-factory && git clone --depth 1 https://github.com/grimfeld/swe-factory /tmp/swe-factory` and use `/tmp/swe-factory/plugin`.
 
   The stuck comment, for any check that fails:
 
@@ -53,7 +53,7 @@ It prints `admitted`. `true`: build. `false`: it has posted the spec's `not-star
 
 ## 5. Build
 
-Ship skills can't be called with the Skill tool: read the skill's `SKILL.md` under `<root>/skills/` and follow it, with `<root>` as the plugin root, as `<root>/references/running-skills.md` says.
+The plugin's skills can't be called with the Skill tool here: read the skill's `SKILL.md` under `<root>/skills/` and follow it, with `<root>` as the plugin root, as `<root>/references/running-skills.md` says.
 
 - **A bug** (labelled `bug` and not `bug:specced`): `fix-me` with `#<n> unattended`.
 - **A resume**, when either holds:
@@ -63,7 +63,7 @@ Ship skills can't be called with the Skill tool: read the skill's `SKILL.md` und
   Relabel `spec:ready` → `spec:stuck`, then `build-spec` with `#<n> resume unattended`.
 - **Otherwise:** `build-spec` with `#<n> unattended`. It slices the spec itself when it has no Slicing section.
 
-Follow the skill to its end. Then, under the PR's **Environment notes** section, say where ship came from: "installed copy at <commit>" or "ran from a clone of main at <main> (installed: <commit or none>)".
+Follow the skill to its end. Then, under the PR's **Environment notes** section, say where the plugin came from: "installed copy at <commit>" or "ran from a clone of main at <main> (installed: <commit or none>)".
 
 ## 6. Count what it cost
 

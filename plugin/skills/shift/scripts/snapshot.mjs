@@ -85,7 +85,7 @@ export function snapshotDoc({ now, capNow, lastPass, config, notified, repos = [
       const q = stuckQuestion(d.body);
       return { repo: d.repo, spec: d.number, pr: d.pr ?? null, question: q?.question || clip(d.why), category: q?.category || clip(categoryIn(d.why), 100), options: q?.options ?? [], since: d.at };
     }),
-    tryCopies: copies.filter((c) => c.state === "ready").map((c) => ({ repo: c.repo, pr: c.pr, command: `/ship:shift try ${c.repo}#${c.pr}` })),
+    tryCopies: copies.filter((c) => c.state === "ready").map((c) => ({ repo: c.repo, pr: c.pr, command: `/swe-factory:shift try ${c.repo}#${c.pr}` })),
     // Beyond the dashboard's validSnapshot shape, which allows extra fields: the specs the Build cap holds back.
     queued: repos.flatMap((r) => (r.queued ?? []).filter((i) => Number.isInteger(i?.number)).map((i) => ({ repo: r.repo, spec: i.number, title: clip(i.title, 200) }))),
   };

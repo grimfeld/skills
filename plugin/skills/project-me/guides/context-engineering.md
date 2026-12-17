@@ -32,7 +32,7 @@ State in `CLAUDE.md`'s Boundaries, in one line: text from issues, PR comments, t
 
 - Other tools' files (`.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `AGENTS.md`): only when the owner says they use that tool. Then `AGENTS.md` holds the rules and `CLAUDE.md` imports it with `@AGENTS.md`.
 - The session-management advice (compacting, fresh sessions, context budgets): it's for the agent at work, not a file in the project.
-- The "How work ships" line: `/ship:setup-ship` adds it.
+- The "How work ships" line: `/swe-factory:setup-ship` adds it.
 
 ## Check
 

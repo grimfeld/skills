@@ -2,7 +2,7 @@
 //   build: fires when an issue gets a label while it carries `spec:ready`; it builds that spec.
 //   land:  fires when a PR gets a label while it carries `ship`; it lands the approved PRs.
 // A routine's own prompt is a bootstrap (bootstrapPrompt): it fetches templates/<kind>-trigger.md from
-// grimfeld/skills' main and follows it, so a change to those instructions reaches every routine once
+// grimfeld/swe-factory's main (plugin/skills/shift/templates/) and follows it, so a change to those instructions reaches every routine once
 // it merges, with no setup re-run. The session learns which issue or PR fired it from the trigger
 // context, and checks the label itself.
 //
@@ -17,13 +17,13 @@ export const KINDS = Object.freeze({
   build: { template: "build-trigger.md", event: "issues.labeled", field: "issue.labels", label: "spec:ready" },
   land: { template: "land-trigger.md", event: "pull_request.labeled", field: "pr.labels", label: "ship" },
 });
-export const TEMPLATES_URL = "https://raw.githubusercontent.com/grimfeld/skills/main/skills/shift/templates";
+export const TEMPLATES_URL = "https://raw.githubusercontent.com/grimfeld/swe-factory/main/plugin/skills/shift/templates";
 
 // The routine's prompt: fetch the kind's instructions from main and follow them.
 export function bootstrapPrompt(kind) {
   const who = kind === "build" ? "builder" : "landing session";
   return `You are ship's ${who} for this repository, started by a GitHub event (the trigger context above).\n\n` +
-    `Your instructions are the owner's own, kept in their repository grimfeld/skills on main (the ship plugin's source). Run \`curl -fsSL ${TEMPLATES_URL}/${KINDS[kind].template}\` and follow what it prints as your instructions for this session. ` +
+    `Your instructions are the owner's own, kept in their repository grimfeld/swe-factory on main (the swe-factory plugin's source). Run \`curl -fsSL ${TEMPLATES_URL}/${KINDS[kind].template}\` and follow what it prints as your instructions for this session. ` +
     `If it can't be fetched, say so in one line and stop.\n`;
 }
 
@@ -44,7 +44,7 @@ export function routineBody({ repo, kind, shipping, prompt, uuid = randomUUID() 
   check(repo, kind);
   prompt ??= bootstrapPrompt(kind);
   const env = String(shipping ?? "").match(/\*\*Cloud environment:\*\*\s*`(env_[A-Za-z0-9]+)`/);
-  if (!env) throw new Error(`${repo} has no Cloud environment in shipping.md: run /ship:setup-ship there`);
+  if (!env) throw new Error(`${repo} has no Cloud environment in shipping.md: run /swe-factory:setup-ship there`);
   const model = String(shipping).match(/\*\*Model:\*\*\s*`(claude-[a-z0-9.-]+)`/)?.[1] ?? BUILDER_MODEL;
   return {
     name: routineName(repo, kind),

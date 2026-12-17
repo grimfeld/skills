@@ -137,7 +137,7 @@ export function startVerdict({ labels = [], body = "", unattended = false, n }) 
   }
   if (!hasHeading(body, "Problem")) return { next: "stuck", reason: "spec body has no Problem section; restore it from the issue's edit history" };
   if (!hasHeading(body, "Slicing")) {
-    return unattended ? { next: "slice", reason: null } : { next: "stuck", reason: `#${n} has no Slicing section: slice it with \`/ship:slice #${n}\`` };
+    return unattended ? { next: "slice", reason: null } : { next: "stuck", reason: `#${n} has no Slicing section: slice it with \`/swe-factory:slice #${n}\`` };
   }
   return { next: "build", reason: null };
 }
@@ -300,7 +300,7 @@ export function renderTryIt({ recipe, preview, branch, manual, mac, repo, pr, st
     lines.push(safe ? `- **Check it out:** \`git fetch origin ${branch} && git switch --detach FETCH_HEAD\`` : "- **Check it out:** the branch name isn't shell-safe: check it out by hand");
   }
   lines.push(manual.needed ? `- **Manual testing:** needed${manual.reason ? ` (${manual.reason})` : ""}` : "- **Manual testing:** not needed");
-  if (mac) lines.push(`- **Try it on the Mac:** \`/ship:shift try ${repo}#${pr}\``);
+  if (mac) lines.push(`- **Try it on the Mac:** \`/swe-factory:shift try ${repo}#${pr}\``);
   const list = String(steps ?? "").trim();
   lines.push("", list || "Nothing to check by hand: the tests cover this spec.", "<!-- build:try-it:end -->");
   return lines.join("\n");
@@ -337,7 +337,7 @@ const money = (usd) => `$${cents(usd).toFixed(2)}`;
 const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
 const isCount = (x) => Number.isInteger(x) && x > 0;
 const cents = (usd) => Math.round(usd * 100) / 100;
-// A subagent's type as the Build cost shows it (meta.json's agentType: ship:fixer, general-purpose, …).
+// A subagent's type as the Build cost shows it (meta.json's agentType: swe-factory:fixer, general-purpose, …).
 const AGENT_TYPE = /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,59}$/;
 
 export function parseCost(body) {

@@ -7,7 +7,7 @@ If `gh` isn't installed or isn't authenticated, use the GitHub MCP tools instead
 **Naming the repository.** `gh api` fills `{owner}/{repo}` only while the shell's working directory is inside the clone. A skill that may have moved its shell (to the scratchpad, a worktree outside the repository, `/tmp`) takes `<owner>/<repo>` once, while still in the clone, and writes it out in every later call:
 
 ```sh
-REPO=$(git remote get-url origin | sed -E 's#(\.git)?/?$##; s#.*[/:]([^/:]+/[^/:]+)$#\1#')   # e.g. grimfeld/skills, also through a proxy remote
+REPO=$(git remote get-url origin | sed -E 's#(\.git)?/?$##; s#.*[/:]([^/:]+/[^/:]+)$#\1#')   # e.g. grimfeld/swe-factory, also through a proxy remote
 gh api "repos/$REPO/issues/<n>"
 ```
 

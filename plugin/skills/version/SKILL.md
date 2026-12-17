@@ -1,11 +1,11 @@
 ---
 name: version
-description: Say which version (commit) of the ship plugin is installed, where it was loaded from, and whether main has moved on since. Use when the user asks which ship version they have, whether it's up to date, or before reporting a ship bug.
+description: Say which version (commit) of the swe-factory plugin (once called ship) is installed, where it was loaded from, and whether main has moved on since. Use when the user asks which swe-factory or ship version they have, whether it's up to date, or before reporting a bug in it.
 ---
 
 # Version
 
-`plugin.json` sets no `version`, so a ship version is the commit of `grimfeld/skills` it was installed from.
+`plugin.json` sets no `version`, so a swe-factory version is the commit of `grimfeld/swe-factory` it was installed from.
 
 Run `node ${CLAUDE_PLUGIN_ROOT}/skills/version/scripts/version.mjs "${CLAUDE_PLUGIN_ROOT}"` and show its output to the user as it is. It prints:
 

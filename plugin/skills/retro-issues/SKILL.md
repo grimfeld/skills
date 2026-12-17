@@ -79,7 +79,7 @@ Show, for every picked new item, its acceptance criteria and Touches; for every 
 
 - **New, ship-pipeline repo:** the body is `${CLAUDE_PLUGIN_ROOT}/skills/spec-me/templates/spec.md`, every section filled. Problem carries the session evidence.
   - Labels: `retro` + `spec:ready`.
-  - Items the user stopped grilling before settling: `retro` + `spec:draft`, their remaining decisions under Open questions, so `/ship:spec-me #<n>` resumes them.
+  - Items the user stopped grilling before settling: `retro` + `spec:draft`, their remaining decisions under Open questions, so `/swe-factory:spec-me #<n>` resumes them.
   - Title: what the spec delivers, in the project's words.
 - **New, other repo:** a plain issue labelled `retro`, with this body:
 

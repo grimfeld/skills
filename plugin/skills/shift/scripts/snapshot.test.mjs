@@ -90,7 +90,7 @@ test("snapshotDoc: every field of the dashboard's contract, and the dashboard re
     options: [{ key: "a", text: "Migrate them: keeps every row", recommended: true }, { key: "b", text: "Drop them: faster", recommended: false }],
     since: ago(3),
   }]);
-  assert.deepEqual(doc.tryCopies, [{ repo: "o/a", pr: 9, command: "/ship:shift try o/a#9" }]);
+  assert.deepEqual(doc.tryCopies, [{ repo: "o/a", pr: 9, command: "/swe-factory:shift try o/a#9" }]);
 });
 
 test("snapshotDoc: a decision without a readable Stuck section is its status reason, with no options", () => {

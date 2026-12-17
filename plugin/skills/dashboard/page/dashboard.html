@@ -671,7 +671,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     $("addrepo-go").disabled = true;
     note(`Checking ${full} for docs/agents/shipping.md…`);
     try {
-      if (!(await hasShipping(full))) return note(`${full} isn't set up for ship: it has no docs/agents/shipping.md on its default branch, or GitHub can't find it. Run /ship:setup-ship in it first.`, true);
+      if (!(await hasShipping(full))) return note(`${full} isn't set up for ship: it has no docs/agents/shipping.md on its default branch, or GitHub can't find it. Run /swe-factory:setup-ship in it first.`, true);
       store.set("added", mergeProjects(store.get("added", []), [full]));
       input.value = "";
       note(`Added ${full}.`);
@@ -765,7 +765,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     readShip(load);
   }
 
-  // ---- The ship.yml gate: actions need version 3 or later on the default branch, as /ship:land does.
+  // ---- The ship.yml gate: actions need version 3 or later on the default branch, as /swe-factory:land does.
   // Read once per project load, and again on Refresh, so a just-merged upgrade counts.
   const SHIP_YML = ".github/workflows/ship.yml";
   function readShip(load) {
@@ -786,7 +786,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     if (ship.phase === "failed") return { ok: false, note: [`Couldn't read ship.yml (${ship.code}): Refresh to try again.`] };
     if (!actionsEnabled(ship.version)) {
       const what = ship.version == null ? `No ship.yml version ${MIN_SHIP_VERSION} or later on the default branch` : `ship.yml is version ${ship.version}`;
-      return { ok: false, note: [`${what}: run `, el("code", { text: "/ship:setup-ship" }), " to upgrade."] };
+      return { ok: false, note: [`${what}: run `, el("code", { text: "/swe-factory:setup-ship" }), " to upgrade."] };
     }
     return { ok: true };
   }
@@ -900,7 +900,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   }
 
   const LABEL_ACTION = {
-    approve: { idle: "Approve", running: "Approving…", hint: "Adds ship: it lands with the next /ship:land" },
+    approve: { idle: "Approve", running: "Approving…", hint: "Adds ship: it lands with the next /swe-factory:land" },
     "review-first": { idle: "Approve", running: "Approving…", hint: "" },
     unapprove: { idle: "Un-approve", running: "Un-approving…", hint: "Removes ship: it won't land until approved again" },
   };
@@ -1132,7 +1132,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
 
   // A Your move row's run-a-skill button, Continue or Start (actionButton, so a pointer click just after
   // the rows moved is held back like Approve's), starting the row's own command (board.mjs's yourMove:
-  // /ship:spec-me #n, /ship:design-me #n); once started, the "Open session" link in its place. Hidden
+  // /swe-factory:spec-me #n, /swe-factory:design-me #n); once started, the "Open session" link in its place. Hidden
   // without Claude Code Remote's session tools or a command. prefix gives its nodes their data-keys,
   // label its button's words.
   function renderSkill(row, prefix, label) {
@@ -1157,7 +1157,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
   let focusNext = null; // a data-key to focus after the next paint (Cancel hands focus back to Land)
 
   // A project row's Land and the line under it: the question, the gate, the error, or the stored
-  // environment. Land starts /ship:land in a Claude cloud session on the repo (board.mjs's landFor,
+  // environment. Land starts /swe-factory:land in a Claude cloud session on the repo (board.mjs's landFor,
   // through skillAction, as a row's Continue does), and once started links the session in its
   // place. Hidden without Claude Code Remote's session tools; off until ship.yml is version 3 or later
   // and while no PR of the project carries ship (landFor). pipe: the project's pipeline (pipelineOf), or null.
@@ -1172,7 +1172,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const land = gate.ok ? landFor(pipe?.prs, loads.get(full)?.ship?.version) : null;
     let off = gate.ok ? null : gate.note;
     if (land?.off === "no-ship") off = ["No PR here carries ship: approve one first."];
-    else if (land?.off) off = [`Needs ship.yml version ${MIN_SHIP_VERSION} or later: run /ship:setup-ship to upgrade.`];
+    else if (land?.off) off = [`Needs ship.yml version ${MIN_SHIP_VERSION} or later: run /swe-factory:setup-ship to upgrade.`];
     const running = act?.status === "running";
     const waiting = choosing.holder() !== null && choosing.holder() !== key;
     if (off || running || waiting) confirming.delete(full);
@@ -1433,7 +1433,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
       el("p", { class: "sr-only", role: "status", text: "Loading the shift's report" })],
     // No database here, no snapshot yet, or a read that failed (its code on hover).
     unreported: ({ code }) => [el("p", { class: "shift-off", ...(code ? { title: `Couldn't read the shift's snapshot (${code})` } : {}) },
-      "The shift hasn't reported. Is ", el("code", { text: "/loop /ship:shift" }), " running?")],
+      "The shift hasn't reported. Is ", el("code", { text: "/loop /swe-factory:shift" }), " running?")],
     malformed: () => [el("p", { class: "shift-off", text: "shift: no data" })],
     reported: ({ snapshot }) => renderSnapshot(snapshot),
   };
@@ -1609,11 +1609,11 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     decide: (row) => (row.ask ? answerButtons(row) : [openLink(row, { preferPr: true })]),
     // Approve: the PR's one action state, its error under the button.
     review: (row) => renderLabelAction(row, "move-act"),
-    // Continue: the item's run-a-skill button (/ship:spec-me #n), under the row's words and keys;
+    // Continue: the item's run-a-skill button (/swe-factory:spec-me #n), under the row's words and keys;
     // without Claude Code Remote's session tools, the spec on GitHub.
     finish: (row) => runSkill(row, "Continue", "Open spec"),
     unblock: (row) => [moveLink(`move-open:${row.project}#${row.number}`, row.url, "Open PR", `PR #${row.number}`)],
-    // Start: /ship:design-me #n, as Continue; else the design issue on GitHub.
+    // Start: /swe-factory:design-me #n, as Continue; else the design issue on GitHub.
     turn: (row) => runSkill(row, "Start", "Open design issue"),
   };
 
@@ -1739,7 +1739,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const running = bulkApprove?.status === "running";
     const chosen = [...approveSelection].filter((k) => picks.has(k)).length;
     const [button, off] = actionButton({ key: "move-bulk:review", text: running ? bulkApprove.text : `Approve selected${chosen ? ` (${chosen})` : ""}`,
-      hint: "Approves each checked PR in turn; /ship:land lands them", primary: true, busy: running,
+      hint: "Approves each checked PR in turn; /swe-factory:land lands them", primary: true, busy: running,
       off: running || chosen ? null : ["Check the PRs to approve."], onClick: () => approveSelected(rows) });
     const outcome = bulkApprove && !running
       ? [el("p", { class: bulkApprove.status === "done" ? "act-done" : "act-error", text: bulkApprove.text }),
@@ -1932,7 +1932,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
     const box = $("projects");
     box.replaceChildren(el("h2", { text: "Projects" }));
     if (!list.length) {
-      box.append(el("p", { class: "empty" }, "No repo set up for ship yet: run ", el("code", { text: "/ship:setup-ship" }), " in one."));
+      box.append(el("p", { class: "empty" }, "No repo set up for ship yet: run ", el("code", { text: "/swe-factory:setup-ship" }), " in one."));
       renderRepoPills([], null);
       renderPipeline(joinPipelines([]), { loading: false, repos: [] });
       $("groups").replaceChildren(el("p", { class: "clear", text: "Nothing to show yet: add a repo set up for ship." }));

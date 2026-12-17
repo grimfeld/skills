@@ -1,5 +1,5 @@
 // node version.mjs <plugin root>
-// Says which commit of the ship plugin is loaded from <plugin root>, and whether main has moved on.
+// Says which commit of the swe-factory plugin is loaded from <plugin root>, and whether main has moved on.
 // SHIP_REMOTE overrides the repository compared against (tests use a local one).
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -26,10 +26,10 @@ function readRegistry(config) {
   } catch { return { path, unreadable: true }; }
 }
 
-// ship@* registry entries installed at root; entries that aren't arrays or lack a string installPath are skipped.
+// swe-factory@* (or ship@*, its old name) registry entries installed at root; entries that aren't arrays or lack a string installPath are skipped.
 function registryHits(plugins, root) {
   return Object.entries(plugins)
-    .filter(([key, entries]) => key.startsWith("ship@") && Array.isArray(entries))
+    .filter(([key, entries]) => (key.startsWith("swe-factory@") || key.startsWith("ship@")) && Array.isArray(entries))
     .flatMap(([key, entries]) => entries.map((e) => ({ key, ...e })))
     .filter((e) => typeof e.installPath === "string" && real(e.installPath) === real(root));
 }
@@ -38,7 +38,7 @@ function registryHits(plugins, root) {
 function describeInstalled(hits) {
   const e = hits[0];
   const sha = e.gitCommitSha || null;
-  const lines = [`ship ${e.version || "(no version)"}: ${e.key}, installed ${hits.map((h) => h.scope + (h.projectPath ? ` (${h.projectPath})` : "")).join(", ")}`];
+  const lines = [`swe-factory ${e.version || "(no version)"}: ${e.key}, installed ${hits.map((h) => h.scope + (h.projectPath ? ` (${h.projectPath})` : "")).join(", ")}`];
   if (sha) lines.push(`Commit: ${sha}`);
   lines.push(`Updated: ${e.lastUpdated || e.installedAt || "unknown"}`);
   return { lines, sha, key: e.key };
@@ -47,14 +47,16 @@ function describeInstalled(hits) {
 // Describe a --plugin-dir working copy: { lines, sha, key: null, root }, root being the checkout compare looks in.
 function describeWorkingCopy(root) {
   try {
-    // git climbs to a parent repo; only a checkout whose top level is root itself counts.
-    if (real(git("-C", root, "rev-parse", "--show-toplevel")) !== real(root)) throw new Error("not the top level");
+    // git climbs to a parent repo; only a checkout whose top level is root itself, or whose plugin/ folder it is
+    // (this repo's layout), counts.
+    const top = real(git("-C", root, "rev-parse", "--show-toplevel"));
+    if (top !== real(root) && join(top, "plugin") !== real(root)) throw new Error("not the top level");
     const sha = git("-C", root, "rev-parse", "HEAD");
     const branch = git("-C", root, "rev-parse", "--abbrev-ref", "HEAD");
     const dirty = git("-C", root, "status", "--porcelain") ? ", with uncommitted changes" : "";
-    return { lines: [`ship working copy at ${root}: ${branch} @ ${short(sha)}${dirty}`], sha, key: null, root };
+    return { lines: [`swe-factory working copy at ${root}: ${branch} @ ${short(sha)}${dirty}`], sha, key: null, root };
   } catch {
-    return { lines: [`ship at ${root}: not in the plugin registry and not a git checkout, so the version can't be told.`], sha: null, key: null };
+    return { lines: [`swe-factory at ${root}: not in the plugin registry and not a git checkout, so the version can't be told.`], sha: null, key: null };
   }
 }
 
@@ -95,7 +97,7 @@ function mainOn(remote) {
 }
 
 function main() {
-  const remote = process.env.SHIP_REMOTE || "https://github.com/grimfeld/skills";
+  const remote = process.env.SHIP_REMOTE || "https://github.com/grimfeld/swe-factory";
   const root = process.argv[2];
   if (!root) {
     console.log("Plugin root unknown: not loaded as a plugin (copied skills, or run outside Claude Code). The version can't be told.");

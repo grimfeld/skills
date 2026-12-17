@@ -1,21 +1,21 @@
 ---
 name: setup-ship
-description: Set up a repository so reviewed PRs ship with one command. A `ship` label approves a PR, and `/ship:land` lands every approved PR, stacked ones after their parents. A required status and a ruleset keep unlabelled PRs off the default branch. Run once per project, or again to update or upgrade it.
+description: Set up a repository so reviewed PRs ship with one command. A `ship` label approves a PR, and `/swe-factory:land` lands every approved PR, stacked ones after their parents. A required status and a ruleset keep unlabelled PRs off the default branch. Run once per project, or again to update or upgrade it.
 disable-model-invocation: true
 argument-hint: "[owner/repo] (default: the current repository)"
 ---
 
 # Setup ship
 
-After this runs, a person reviews a PR and approves it with the **`ship`** label, then runs `/ship:land`. The label
-alone lands nothing, so a batch can be approved PR by PR. `/ship:land` is an agent: it merges the default branch
+After this runs, a person reviews a PR and approves it with the **`ship`** label, then runs `/swe-factory:land`. The label
+alone lands nothing, so a batch can be approved PR by PR. `/swe-factory:land` is an agent: it merges the default branch
 into each approved PR, waits for its CI and merges it, parents before the PRs stacked on them.
 
 The repository does the rest:
 
 - a required `ship` commit status keeps every unlabelled PR off the default branch
-- Dependabot patch and GitHub Actions updates get `ship` on their own, and land with the next `/ship:land`
-- labels track specs through the `ship` plugin's pipeline
+- Dependabot patch and GitHub Actions updates get `ship` on their own, and land with the next `/swe-factory:land`
+- labels track specs through the `swe-factory` plugin's pipeline
 - `docs/agents/shipping.md` writes the rules down for people and for the other `ship` skills
 
 Nothing in the repository merges on its own: no auto-merge, no scheduled landing run.
@@ -28,7 +28,7 @@ Files, in `${CLAUDE_SKILL_DIR}`:
 - `scripts/cloud-setup.sh`: the setup script, committed into the project as `.claude/hooks/ship-cloud-setup.sh` (step 3). In a cloud session it pulls the Build environment's Image and runs its Setup commands; it needs nothing from the plugin.
 - `${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/environment-check.mjs`: its `environment` command reads a `shipping.md`'s Build environment section (step 4.2).
 - `scripts/detect.mjs`: proposes the Build environment lines from the repo's files (step 1.10). Its test is `scripts/detect.test.mjs`.
-- `scripts/render.mjs`: renders the current templates from a values file (step 4). Its test, `scripts/render.test.mjs`, also checks that this plugin's own repository matches the render with `scripts/this-repo.values.json`: a change to a template, or to grimfeld/skills' `ship.yml` or `shipping.md`, updates the others in the same PR.
+- `scripts/render.mjs`: renders the current templates from a values file (step 4). Its test, `scripts/render.test.mjs`, also checks that this plugin's own repository matches the render with `scripts/this-repo.values.json`: a change to a template, or to grimfeld/swe-factory' `ship.yml` or `shipping.md`, updates the others in the same PR.
 
 Changes to GitHub settings reach outside the repository, so show them all first and apply them only after a yes.
 File changes go through a PR like any other change.
@@ -80,7 +80,7 @@ Ask only for values the newer template adds that can't be derived from those (th
 
 Otherwise, ask the user the open choices in one `AskUserQuestion` round, giving your recommendation for each:
 
-- **Merge method:** what the project's history uses (merge, squash or rebase), or what its docs require. `/ship:land` merges with it.
+- **Merge method:** what the project's history uses (merge, squash or rebase), or what its docs require. `/swe-factory:land` merges with it.
 - **Required checks:** from step 1.3.
 - **Local checks:** the commands from step 1.5.
 - **Bookkeeping files:** the candidates from step 1.7, as globs. A conflict only in these files is mechanical to resolve.
@@ -110,8 +110,8 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
   - `.github/workflows/ship.yml` from the template.
   - `docs/agents/shipping.md` from the template.
   - `.claude/settings.json`:
-    - add `extraKnownMarketplaces.grimfeld` (`{"source": {"source": "github", "repo": "grimfeld/skills"}}`)
-    - add `enabledPlugins["ship@grimfeld"] = true`
+    - add `extraKnownMarketplaces.grimfeld` (`{"source": {"source": "github", "repo": "grimfeld/swe-factory"}}`); one already there whose `repo` is `grimfeld/skills` (the repository's old name) gets `grimfeld/swe-factory`
+    - add `enabledPlugins["swe-factory@grimfeld"] = true`; an `enabledPlugins["ship@grimfeld"]` (the plugin's old name) is replaced by it, keeping its value
     - add a `SessionStart` hook that runs the setup script in cloud sessions: append `{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ship-cloud-setup.sh\"", "timeout": 600}]}` to `hooks.SessionStart`. Skip it when a `SessionStart` hook's command already names `.claude/hooks/ship-cloud-setup.sh`, so a re-run adds no second one.
     - keep everything already there: every other key, and every other hook, `SessionStart` ones included
   - `.claude/hooks/ship-cloud-setup.sh`: a copy of `${CLAUDE_SKILL_DIR}/scripts/cloud-setup.sh`, replacing any older copy. It does nothing outside a cloud session (`CLAUDE_CODE_REMOTE` not `true`) or without a Build environment section; in one, it pulls the Image, runs each Setup command, prints the ones that fail and exits 0, so the session starts and the builder's Check decides. Say plainly in the plan what the yes allows: at every cloud session start and resume, this hook runs the Build environment's Setup commands as shell, as root in cloud sessions.
@@ -119,8 +119,8 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
 - **Repository settings**, applied after the PR merges:
   - Upgrade only: the upgrade steps.
   - Labels:
-    - `ship`: "Reviewed and approved: lands with the next /ship:land"
-    - `pr-reviewed`: "Reviewed by /ship:pr-review"
+    - `ship`: "Reviewed and approved: lands with the next /swe-factory:land"
+    - `pr-reviewed`: "Reviewed by /swe-factory:pr-review"
     - `spec:draft`
     - `spec:ready`
     - `spec:waiting`: "Waits for a spec it depends on: its build starts on its own" (color `c5def5`)
@@ -129,11 +129,11 @@ The user's part is the to-dos the "Versions" list gives for each version passed.
     - `spec:in-review`
     - `spec:stuck`
     - `design:ready`: "A Claude Design artifact, marked done"
-    - `design:specced`: "Turned into specs by /ship:design-me"
-    - `changes-requested`: "Feedback on the PR to adjust: /ship:build-spec #<pr> adjust"
-    - `retro`: "Filed by /ship:retro-issues from a session retro"
-    - `bug`: "A bug: fixed by /ship:fix-me" (color `d73a4a`)
-    - `bug:specced`: "A bug too big for /ship:fix-me: built as a spec" (color `fbca04`)
+    - `design:specced`: "Turned into specs by /swe-factory:design-me"
+    - `changes-requested`: "Feedback on the PR to adjust: /swe-factory:build-spec #<pr> adjust"
+    - `retro`: "Filed by /swe-factory:retro-issues from a session retro"
+    - `bug`: "A bug: fixed by /swe-factory:fix-me" (color `d73a4a`)
+    - `bug:specced`: "A bug too big for /swe-factory:fix-me: built as a spec" (color `fbca04`)
     - `priority:high`: "The shift builds it first" (color `d93f0b`)
 
     Create them with `gh label create --force`, which keeps a label's other PRs and issues. On an upgrade or a re-run, also create any label of this list that step 1.6 didn't find, even when no version in the "Versions" list adds it: `bug` and `bug:specced` came without a version bump.
@@ -183,7 +183,7 @@ Work in a branch, through a worktree if the project's docs say so.
    - For a version 7 to 9 *base* only: `BUILDS` and `MAC_BUILDS_AT_ONCE` (strings) and `BUILD_MAC_ONLY` (a list), as the installed file has them.
 
    A list is formatted for you (each item in backticks; "no CI checks", "- none" for the bookkeeping files, "none" for the others, when empty). A string goes in as it is, for wording a list can't give.
-2. **Render.** For each of `ship.yml` and `shipping.md`, run `node ${CLAUDE_SKILL_DIR}/scripts/render.mjs ${CLAUDE_SKILL_DIR}/templates/<file> <values.json>`. It prints the file, keeping `ship.yml`'s first line, `# ship.yml version: <n>`, as it is: `/ship:land` and later runs of this skill read it. It exits non-zero, printing nothing, when a placeholder has no value or one is left over; fix the values and run it again.
+2. **Render.** For each of `ship.yml` and `shipping.md`, run `node ${CLAUDE_SKILL_DIR}/scripts/render.mjs ${CLAUDE_SKILL_DIR}/templates/<file> <values.json>`. It prints the file, keeping `ship.yml`'s first line, `# ship.yml version: <n>`, as it is: `/swe-factory:land` and later runs of this skill read it. It exits non-zero, printing nothing, when a placeholder has no value or one is left over; fix the values and run it again.
    - On a fresh install, write the output to `.github/workflows/ship.yml` and `docs/agents/shipping.md`. On an upgrade, it is *theirs* in step 0's merge.
    - On a re-run, keep any section the project has added to `shipping.md`. On an upgrade, step 0's merge does this.
    - Pin any `uses:` in `ship.yml` the way the repo's other workflows do. If they pin to commit SHAs, pin these too (`actions/checkout@<sha> # vX.Y.Z`): a repo that requires SHAs fails the whole workflow at startup over one tag.
@@ -206,14 +206,14 @@ Re-read each setting to confirm it took:
 ## 6. Verify and hand off
 
 1. Open any PR, or use the next one, and check its `ship` status reads "Waiting for review".
-   - Adding `ship` turns it green and starts nothing else: nothing merges until someone runs `/ship:land`.
+   - Adding `ship` turns it green and starts nothing else: nothing merges until someone runs `/swe-factory:land`.
 2. Report:
    - what changed
    - what was verified
    - what's still on the user's list (the `SHIP_TOKEN` Dependabot secret and the to-dos of each version passed)
    - the CD finding from step 1.4
    - with Previews "none": that the project has no preview deploys, so a build PR's Try it section has no preview link, and that turning them on in the project's CD (Vercel or Netlify preview deployments, or a workflow that deploys each PR) would give one. Change nothing to make them.
-   - that `/ship:land` lands the approved PRs
+   - that `/swe-factory:land` lands the approved PRs
    - after a Repository group: that the files already in the folder are uncommitted, for the user to commit in a PR now that the gate is on
 3. **`SHIP_TOKEN`.** When the user says the secret is set, check it exists: `gh secret list --app dependabot --repo <owner>/<repo>` lists `SHIP_TOKEN`. Say whether it does. The list shows names only: never read, print or ask for its value.
 
@@ -239,18 +239,18 @@ Each entry also gives what rendering that version needs beyond the current rules
 
 - **1:** the first release (no version line). Adding `ship` lands a PR at once.
   - Rendering: it has no `# >>> auto-merge mode` blocks, and fills `__AUTOMERGE_CONDITION__`: `contains(github.event.pull_request.labels.*.name, 'ship')` in `auto-merge` mode, `startsWith(github.head_ref, '<prefix>')` in `command` mode. The rest is version 2's rendering, below.
-- **2:** `ship` approves; a landing run (`/ship:land`'s dispatch, the `command`-mode cron, or a merge) lands. Stacked PRs move onto the default branch when their parent merges. The label approves the PR, not a commit: pushes after it keep `ship`.
+- **2:** `ship` approves; a landing run (`/swe-factory:land`'s dispatch, the `command`-mode cron, or a merge) lands. Stacked PRs move onto the default branch when their parent merges. The label approves the PR, not a commit: pushes after it keep `ship`.
   - Rendering (version 1's base uses it too): the mode is `command` if the installed `ship.yml` has a `LAND_BRANCH_PREFIX`, `auto-merge` otherwise. In `ship.yml`, delete every block of the other mode (`# >>> <mode> mode` … `# <<< <mode> mode`, markers included) and drop only the marker lines of the installed mode's blocks. Fill `__MERGE_METHOD__`, and in `command` mode `__SETUP_STEPS__` (YAML steps indented six spaces), `__LAND_COMMAND__`, `__LAND_CRON__`, `__LAND_BRANCH_PREFIX__` and `__COMMIT_EMAIL__`. Its `shipping.md` fills `__LAND_MODE__`, `__LANDING_SUMMARY__` (one sentence), `__LAND_SCHEDULE__` (in `command` mode ` and on the landing schedule (<cron, in words>)`, otherwise empty) and `__LAND_DETAILS__` (in `command` mode the command, schedule, prefix and contract; otherwise "Merged by GitHub auto-merge when the required checks pass."). Take each value from the installed files. Nothing new to ask: the merge method is read back from the installed `shipping.md`.
   - New label `changes-requested`. Ruleset change: pin the `ship` status to GitHub Actions (`integration_id` 15368). Nothing new to ask: `__LAND_SCHEDULE__` comes from the cron.
   - User to-do: add Workflows read/write to `SHIP_TOKEN`, in both the Actions and the Dependabot secret, so the cascade can push merges that bring in workflow changes.
   - Upgrade step: in `auto-merge` mode, version 1 turned on GitHub auto-merge for every labelled PR, stacked ones included, and version 2 doesn't. List the open PRs with auto-merge on (`gh pr list --state open --limit 1000 --json number,autoMergeRequest`) and turn it off on each (`gh pr merge <n> --disable-auto`), so none lands outside a landing run.
-- **3:** `ship.yml` lands nothing. `/ship:land` is an agent that merges every `ship` PR itself: it merges the default branch in, waits for CI and merges, parents before their stacked children. `ship.yml` keeps `gate` and `dependabot`, which labels and no longer merges. Removed: the `queue`, `land` and `automerge` jobs, command mode, auto-merge, the stacked-PR cascade, the `conflicts` label and `/ship:resolve-conflicts`.
+- **3:** `ship.yml` lands nothing. `/swe-factory:land` is an agent that merges every `ship` PR itself: it merges the default branch in, waits for CI and merges, parents before their stacked children. `ship.yml` keeps `gate` and `dependabot`, which labels and no longer merges. Removed: the `queue`, `land` and `automerge` jobs, command mode, auto-merge, the stacked-PR cascade, the `conflicts` label and `/ship:resolve-conflicts`.
   - Upgrade steps: turn auto-merge off on every open PR that has it (`gh pr list --state open --limit 1000 --json number,autoMergeRequest`, then `gh pr merge <n> --disable-auto`); turn off the repository's auto-merge (`gh api -X PATCH repos/{owner}/{repo} -F allow_auto_merge=false`); put `ship` back on each open PR labelled `conflicts` that the user confirmed in the plan, then delete the `conflicts` label (`gh label delete conflicts --yes`). Update the `ship` and `changes-requested` labels' descriptions (`gh label create <name> --force`, with the descriptions above). In `command` mode, list the open PRs whose head branch starts with the installed `LAND_BRANCH_PREFIX` (landing batches): nothing merges them any more, and the PRs they batch land one by one, so close each one the user agrees to in the plan (`gh pr close <n> --comment ...`). Keep the ruleset's required `ship` status.
   - User to-do: `SHIP_TOKEN` now needs only Pull requests read/write, as the Dependabot secret. Delete the Actions secret (`gh secret delete SHIP_TOKEN --repo <owner>/<repo>`), save a new token with only Pull requests read/write as the Dependabot secret (`gh secret set SHIP_TOKEN --app dependabot --repo <owner>/<repo>`), and revoke the old one, which could also write contents and workflows. Run both in a separate terminal, not with `!` in the Claude session (`gh secret set` can't prompt there and saves an empty value), or use `https://github.com/<owner>/<repo>/settings/secrets/dependabot`. Remove any hourly `/ship:resolve-conflicts` routine.
 - **4:** `shipping.md` names the cloud environment builds run in (its "Night builds" section, `__CLOUD_ENVIRONMENT__`). `ship.yml` changes only its version line.
   - Rendering: version 3's base renders with the current rules (`scripts/render.mjs`); it has no `__CLOUD_ENVIRONMENT__`.
   - Ask only for the cloud environment (step 1.8), recommending the one named like the repository. Nothing else changes: no labels, ruleset changes, upgrade steps or user to-dos.
-- **5:** `shipping.md` has a `## Try it` section: where previews come from (`__TRY_PREVIEWS__`) and the command that runs a branch (`__TRY_RUN__`). `/ship:build-spec` fills each build PR's "Try it" section from them. Its "Spec labels" section says a PR sent back with `changes-requested` is adjusted on its own branch, and a full rebuild is closing the PR and relabelling the spec `spec:ready`. `ship.yml` changes only its version line.
+- **5:** `shipping.md` has a `## Try it` section: where previews come from (`__TRY_PREVIEWS__`) and the command that runs a branch (`__TRY_RUN__`). `/swe-factory:build-spec` fills each build PR's "Try it" section from them. Its "Spec labels" section says a PR sent back with `changes-requested` is adjusted on its own branch, and a full rebuild is closing the PR and relabelling the spec `spec:ready`. `ship.yml` changes only its version line.
   - Rendering: version 4's base renders with the current rules (`scripts/render.mjs`); it has no `__TRY_PREVIEWS__` or `__TRY_RUN__`.
   - Ask only for the two Try it values (step 1.4's Previews and Run a branch findings), each with your proposal. No new labels, ruleset changes or user to-dos.
   - Upgrade step: update the `changes-requested` label's description (`gh label create changes-requested --force`, with the description above).
@@ -262,17 +262,23 @@ Each entry also gives what rendering that version needs beyond the current rules
   - Ask only for the Build environment values (step 2), with step 1.10's proposal for each. No new labels, ruleset changes or upgrade steps.
   - Files: the upgrade also adds the `SessionStart` hook to `.claude/settings.json` and commits `.claude/hooks/ship-cloud-setup.sh`, both as step 3's Files list says, in the upgrade's PR.
   - User to-do: cloud sessions now install the project's toolchains from the hook. If the cloud environment's setup script installs them too, remove those lines from it; the hook doesn't run in multi-repo sessions, where the builder's own check runs Setup instead.
-- **8:** `shipping.md`'s Try it gains **Serve** (`__TRY_SERVE__`): the command that starts the app locally and the URL it serves, which `/ship:build-spec` reads to open the app for its screenshots when there is no preview. `ship.yml` changes only its version line.
+- **8:** `shipping.md`'s Try it gains **Serve** (`__TRY_SERVE__`): the command that starts the app locally and the URL it serves, which `/swe-factory:build-spec` reads to open the app for its screenshots when there is no preview. `ship.yml` changes only its version line.
   - Rendering: version 7's base renders with the current rules (`scripts/render.mjs`); it has no `__TRY_SERVE__`.
   - Ask only for the Serve value (step 1.4's Serve finding), with your proposal. For a project with UI, the upgrade also offers the Playwright Setup and Check lines and the ffmpeg Setup line step 1.10's detection proposes that the installed Build environment doesn't already have, appended to its Setup and Check and written only when accepted. No new labels, ruleset changes, upgrade steps or user to-dos.
-- **9:** `shipping.md` gains a "Shift" section with the line `- **Shift:** running`, written as is (no placeholder). `/ship:shift` skips a repository whose line reads `paused`; the owner edits it by hand, and an upgrade keeps that edit like any other. `ship.yml` changes only its version line.
+- **9:** `shipping.md` gains a "Shift" section with the line `- **Shift:** running`, written as is (no placeholder). `/swe-factory:shift` skips a repository whose line reads `paused`; the owner edits it by hand, and an upgrade keeps that edit like any other. `ship.yml` changes only its version line.
   - Rendering: version 8's base renders with the current rules (`scripts/render.mjs`); it has no Shift section.
   - New label `priority:high`. (Version 9 also added `build:mac` and `build:cloud`; version 10 drops them, so don't create them.)
   - Ask for nothing, except the one ffmpeg line step 0's Current branch offers (a web UI project whose Setup lacks it), asked the same way: an upgrade from version 8 writes the line as `running`. No ruleset changes, upgrade steps or user to-dos.
-- **10:** builds run only in the cloud, started by GitHub (`/ship:shift setup`). `shipping.md` drops the "Night builds" and "Day builds" sections and the Build environment's Builds, Mac builds at once and Mac only lines; the "Cloud environment" line moves under the Shift section. Its Spec labels section says a `changes-requested` PR is adjusted by running `/ship:build-spec #<pr> adjust`. `ship.yml` changes only its version line.
+- **10:** builds run only in the cloud, started by GitHub (`/swe-factory:shift setup`). `shipping.md` drops the "Night builds" and "Day builds" sections and the Build environment's Builds, Mac builds at once and Mac only lines; the "Cloud environment" line moves under the Shift section. Its Spec labels section says a `changes-requested` PR is adjusted by running `/swe-factory:build-spec #<pr> adjust`. `ship.yml` changes only its version line.
   - Rendering: version 9's base renders with the current rules (`scripts/render.mjs`), plus its `BUILDS`, `MAC_BUILDS_AT_ONCE` and `BUILD_MAC_ONLY` values read back from the installed file.
   - Ask for nothing. A project's edits to the dropped sections or lines are listed as dropped (step 4.0). No new labels or ruleset changes.
   - User to-do: delete the `build:mac` and `build:cloud` labels if the repository has them (`gh label delete build:mac --yes`, `gh label delete build:cloud --yes`); nothing reads them any more.
-- **11:** the `ship` label approves a PR as it was when it was added: `/ship:land` refuses a PR with commits pushed after it (other than its own merges and fixes), removing `ship` with a comment. `shipping.md`'s rule text and Landing section say so; its Shift section gains the line `- **Build cap:** 3`, written as is (no placeholder), with a paragraph on it, and its Spec labels section names `spec:waiting` and `spec:queued`. A build over the cap relabels its spec `spec:queued`, and a build that ends starts the next. `ship.yml` changes only its version line.
+- **11:** the `ship` label approves a PR as it was when it was added: `/swe-factory:land` refuses a PR with commits pushed after it (other than its own merges and fixes), removing `ship` with a comment. `shipping.md`'s rule text and Landing section say so; its Shift section gains the line `- **Build cap:** 3`, written as is (no placeholder), with a paragraph on it, and its Spec labels section names `spec:waiting` and `spec:queued`. A build over the cap relabels its spec `spec:queued`, and a build that ends starts the next. `ship.yml` changes only its version line.
   - Rendering: version 10's base renders with the current rules (`scripts/render.mjs`); it has no Build cap line.
   - New label `spec:queued`. Ask for nothing: the owner edits the Build cap line by hand (a whole number, or `none`), and an upgrade keeps that edit like any other. No ruleset changes, upgrade steps or user to-dos.
+- **12:** the plugin is renamed `ship` → `swe-factory`, and its repository `grimfeld/skills` → `grimfeld/swe-factory`. Its commands become `/swe-factory:<name>`. `ship.yml`'s comments and `shipping.md`'s text name them so; nothing else in either changes. The labels, the `ship` status, the comment markers and the files' names stay.
+  - Rendering: version 11's base renders with the current rules (`scripts/render.mjs`).
+  - Ask for nothing. A project edit that names a `/ship:` command (in `shipping.md`, a `Crucial decisions also:` line say) keeps its wording, with `/ship:` rewritten to `/swe-factory:`: list each such rewrite in step 3.
+  - Files: `.claude/settings.json`'s `ship@grimfeld` and its marketplace's `grimfeld/skills` are rewritten as step 3's Files list says, and `.claude/hooks/ship-cloud-setup.sh` is copied again. Also rewrite `/ship:` to `/swe-factory:` in the project's `CLAUDE.md` (or `AGENTS.md`) and in any other file under `docs/agents/`, and show each line changed in step 3.
+  - Upgrade step: update the descriptions of the labels that name a command (`ship`, `pr-reviewed`, `design:specced`, `changes-requested`, `retro`, `bug`, `bug:specced`) with `gh label create <name> --force`, with the descriptions above. Their names stay.
+  - User to-do, once per machine, not per project: install `swe-factory` in place of `ship` (`claude plugin marketplace update grimfeld`, `claude plugin uninstall ship@grimfeld`, `claude plugin install swe-factory@grimfeld`), and in claude.ai's plugin settings do the same for cloud sessions. Then re-run `/swe-factory:shift setup <owner>/<repo>` for this repository, so its routines fetch their instructions from `grimfeld/swe-factory`.

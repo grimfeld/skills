@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// ship's owner-session hooks (hooks/hooks.json). They act in the owner's own sessions while a `/ship:` command runs,
+// ship's owner-session hooks (hooks/hooks.json). They act in the owner's own sessions while a `/swe-factory:` command runs,
 // and do nothing in a builder session (one with a builder marker, or started by a GitHub trigger), where the builder
 // hooks rule. Neither ever blocks a prompt.
 //
 //   owner-hooks.mjs prompt < hook-input.json
 //       UserPromptSubmit and UserPromptExpansion. Records which command the session is running, in
-//       <dir>/<session id>.json: a `/ship:<name>` prompt (or the expansion of `ship:<name>`) makes it `ship:<name>`;
+//       <dir>/<session id>.json: a `/swe-factory:<name>` prompt (or the expansion of `swe-factory:<name>`) makes it `swe-factory:<name>`, and
+//       the same with `ship:`, the old name;
 //       any other slash command (`/name` or `/plugin:name`, then a space or the end) clears it; plain text, a prompt
 //       starting with a path (`/tmp/x is full`) and notifications leave it as it is. When a ship command starts
 //       and the session's context is already over the threshold, it prints, once per session, a `systemMessage`
@@ -13,8 +14,8 @@
 //   owner-hooks.mjs remote-trigger < hook-input.json
 //       PreToolUse on RemoteTrigger. While a ship command is the session's current command, it denies the read-only
 //       actions whose answers bloat a session (`list`, `get`, `list_runs`, `get_run_log`), with a reason. A stored
-//       command that isn't `ship:<lowercase name>` counts as none, so nothing else from the file reaches the reason.
-//       `create`, `create_webhook_trigger`, `update` and `run` (what `/ship:shift setup` uses) always go through, and
+//       command that isn't `swe-factory:` or `ship:` and a lowercase name counts as none, so nothing else from the file reaches the reason.
+//       `create`, `create_webhook_trigger`, `update` and `run` (what `/swe-factory:shift setup` uses) always go through, and
 //       so does everything outside a ship command, e.g. the owner's own `/schedule list`.
 //
 // Context size: the hooks get no token count, so it is read from the transcript (transcript_path): the last main-thread
@@ -35,8 +36,9 @@ import { privateDirProblem } from "./private-dir.mjs";
 
 export const DEFAULT_THRESHOLD = 150000;
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
-// A ship command's name, as stored and as shown in the refusal: `ship:` and a lowercase skill name.
-export const SHIP_COMMAND = /^ship:[a-z0-9][a-z0-9-]{0,63}$/;
+// A ship command's name, as stored and as shown in the refusal: `swe-factory:` (or `ship:`, the plugin's old name, still
+// installed in some sessions) and a lowercase skill name.
+export const SHIP_COMMAND = /^(?:swe-factory|ship):[a-z0-9][a-z0-9-]{0,63}$/;
 // A slash command as Claude Code reads one: `/name` or `/plugin:name`, then a space or the end. A path such as
 // `/tmp/x is full` isn't one.
 const SLASH_COMMAND = /^\/([A-Za-z0-9][\w-]*(?::[A-Za-z0-9][\w-]*)?)(?=\s|$)/;

@@ -106,7 +106,7 @@ export function prFacts(project, pr, openPrs) {
   return { review, action: prAction(pr, review), landsAfter: isOpenPr(pr) ? landsAfter(project, pr, openPrs) : null };
 }
 
-// The label step a PR offers, the two /ship:land takes (skills/land/SKILL.md): Approve on an open,
+// The label step a PR offers, the two /swe-factory:land takes (skills/land/SKILL.md): Approve on an open,
 // ready PR with `pr-reviewed` and without `ship`, and not one already sent back (changes-requested);
 // Un-approve on an open PR carrying `ship`. Approve also needs a
 // review the page believes (review: trustedReview's answer): without one, or with one of an older
@@ -261,7 +261,7 @@ export function designLink(body) {
 }
 
 // The specs a spec waits for: its Slicing section's "- **Depends on:** #<spec>[, #<spec>]" line, as
-// /ship:slice writes it (skills/slice/SKILL.md, "Write it down"), "none" when it waits for nothing.
+// /swe-factory:slice writes it (skills/slice/SKILL.md, "Write it down"), "none" when it waits for nothing.
 // → the spec numbers, in order; [] for "none", no such line, or a line that isn't one of those.
 export function dependsOn(body) {
   const line = (section(body, /^##\s+Slicing\b/i) ?? []).find((l) => /^\s*[-*]\s+\*\*Depends on:\*\*/i.test(l));
@@ -355,7 +355,7 @@ const MANUAL_NEEDED = /^\s*[-*]\s+\*\*Manual testing:\*\*\s*needed\b/i;
 // project and number, never copied from the snapshot: the snapshot only says a copy is ready.
 function tryCommand(project, number, snapshot) {
   const ready = (snapshot?.tryCopies ?? []).some((c) => c.pr === number && String(c.repo).toLowerCase() === project.toLowerCase());
-  return ready ? `/ship:shift try ${project}#${number}` : null;
+  return ready ? `/swe-factory:shift try ${project}#${number}` : null;
 }
 
 // Where each part is read: GitHub anchors a heading in a PR description by its slug, so a link goes
@@ -381,7 +381,7 @@ function evidenceLinks(project, number, body) {
 //   media: "demo", "screens" or "none" (reviewMedia)
 //   manualTesting: true when the Try it section says manual testing is needed
 //   tryIt: whether the body has a Try it section
-//   tryCommand: "/ship:shift try <project>#<n>" when the snapshot lists a prepared copy, else null
+//   tryCommand: "/swe-factory:shift try <project>#<n>" when the snapshot lists a prepared copy, else null
 //   links: { decisions, tryIt, review }, each a URL or null (evidenceLinks)
 export function reviewEvidence(project, pr, status, snapshot) {
   const body = isOwnPr(project, pr) ? pr.body : "";
@@ -401,7 +401,7 @@ export function reviewEvidence(project, pr, status, snapshot) {
 // An item lands in one group at most: the first rule, in MOVE_RULES order, that matches it.
 export const YOUR_MOVE = [
   { id: "decide", title: "Decide", tone: "stuck", hint: "builds wait on these" },
-  { id: "review", title: "Review", tone: "review", hint: "then approve; /ship:land lands it" },
+  { id: "review", title: "Review", tone: "review", hint: "then approve; /swe-factory:land lands it" },
   { id: "finish", title: "Finish a spec", tone: "draft", hint: "only ready specs are built" },
   { id: "unblock", title: "Unblock", tone: "warn", hint: "builds can't land until fixed" },
   { id: "turn", title: "Turn into specs", tone: "needs", hint: "designs waiting for specs" },
@@ -460,7 +460,7 @@ function reviewRow(project, pr, { prs, comments, now, snapshot }) {
 }
 
 // Finish a spec: a draft. Its open question count (openQuestions), and the command its Continue starts
-// (/ship:spec-me #n).
+// (/swe-factory:spec-me #n).
 function finishRow(project, issue, { now }) {
   const count = openQuestions(issue.body);
   const what = count ? `Finish the spec: ${plural(count, "open question")}` : "Finish the spec";
@@ -468,7 +468,7 @@ function finishRow(project, issue, { now }) {
 }
 
 // Turn into specs: a design ready to become specs. Its design (designLink) and the command its Start
-// starts (/ship:design-me #n).
+// starts (/swe-factory:design-me #n).
 function turnRow(project, issue, { now }) {
   return { ...moveRow("turn", "design", project, issue, `Turn into specs: ${issue.title}`, issue.updated_at, now), designUrl: designLink(issue.body), command: SKILL_COMMAND.designMe(issue.number) };
 }
@@ -518,9 +518,9 @@ const MOVE_RULES = {
 //     (blockedSpecs': [{ number, url }] of the open specs waiting on it), and, only
 //     when the snapshot has a question for the spec, ask (decisionFor's, without its pr)
 //   review: decisions (a count or null), evidence (reviewEvidence's), and prFacts' review, action and landsAfter
-//   finish: openQuestions (a count, or null without the section), command (/ship:spec-me #n)
+//   finish: openQuestions (a count, or null without the section), command (/swe-factory:spec-me #n)
 //   unblock: check ({ name, cause } or null), conflict ({ base } or null): at least one is set
-//   turn: designUrl (claude.ai, or null), command (/ship:design-me #n)
+//   turn: designUrl (claude.ai, or null), command (/swe-factory:design-me #n)
 export function yourMove(project, issues, prs, checks, comments, now, snapshot = null) {
   const ctx = { project, issues: issues ?? [], prs: prs ?? [], checks: checks ?? {}, comments: comments ?? {}, now, snapshot: validSnapshot(snapshot) };
   const place = (rules, item) => { const rule = rules.find((r) => r.when(item, ctx)); return rule ? rule.row(project, item, ctx) : null; };
@@ -986,8 +986,8 @@ export function answerWriteError(e) {
 // What was answered, in words: the option's text (its key when the snapshot no longer lists it), or the free text.
 export const answeredText = (answer, ask) => answer.text ?? ask?.options.find((o) => o.key === answer.option)?.text ?? answer.option;
 
-// ---- Actions: Approve (the label step /ship:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,
-// which starts /ship:land itself.
+// ---- Actions: Approve (the label step /swe-factory:land <pr> takes, skills/land/SKILL.md), Un-approve, and Land,
+// which starts /swe-factory:land itself.
 
 // setup-ship's .github/workflows/ship.yml (skills/setup-ship/templates/ship.yml): its first line is
 // "# ship.yml version: N". text: the file, or null when it is missing.
@@ -998,20 +998,20 @@ export function shipYml(text) {
   return { version: version ? Number(version[1]) : null };
 }
 
-// Version 3 is the first where nothing in the repository lands a PR: /ship:land merges every `ship` PR
-// itself. On version 2, Approve's `ship` would land through auto-merge, and /ship:land refuses to run.
-// So every action needs 3 or later, as /ship:land does.
+// Version 3 is the first where nothing in the repository lands a PR: /swe-factory:land merges every `ship` PR
+// itself. On version 2, Approve's `ship` would land through auto-merge, and /swe-factory:land refuses to run.
+// So every action needs 3 or later, as /swe-factory:land does.
 export const MIN_SHIP_VERSION = 3;
 export const actionsEnabled = (version) => Number.isInteger(version) && version >= MIN_SHIP_VERSION;
 
-// Land: a project row's button starts a Claude cloud session on the repo running /ship:land, which
+// Land: a project row's button starts a Claude cloud session on the repo running /swe-factory:land, which
 // lands every PR carrying `ship` (no arguments: it adds `ship` to none), resolving conflicts and
 // merge-caused red checks itself. stages: the project's pipeline prs; Land's PRs are the Approved stage's
 // plus the Blocked stage's that carry ship (action "unapprove": PR_STAGE puts Blocked first, so a ship
 // PR that conflicts or fails is there). Drafts and forks are in no stage, so out. version: shipYml's.
 // → { label, command, prs (their numbers, in order) }, or { off: "version" } below MIN_SHIP_VERSION,
 // or { off: "no-ship" } when no such PR exists.
-export const LAND = { label: "Land", command: "/ship:land" };
+export const LAND = { label: "Land", command: "/swe-factory:land" };
 export function landFor(stages, version) {
   if (!actionsEnabled(version)) return { off: "version" };
   const items = [...(stages?.approved ?? []), ...(stages?.blocked ?? []).filter((i) => i.action === "unapprove")];
@@ -1051,7 +1051,7 @@ export const WRITE_DEFINITE = new Map([
   ["approval_required", (v, m, w) => `${w} needs your approval to ${v}. ${v[0].toUpperCase()}${v.slice(1)} again to be asked.`],
   ["consent_required", (v, m, w) => `${w} needs your approval to ${v}. ${v[0].toUpperCase()}${v.slice(1)} again to be asked.`],
   ["not_granted", (v) => `This page wasn't allowed to ${v}: ${v} again and allow it when asked.`],
-  ["not_in_manifest", (v, m, w) => `This page isn't allowed to ${v}: turn the ${w} connector's tool on in Permissions, or rerun /ship:dashboard.`],
+  ["not_in_manifest", (v, m, w) => `This page isn't allowed to ${v}: turn the ${w} connector's tool on in Permissions, or rerun /swe-factory:dashboard.`],
   ["capability_disabled", (v) => `Connector calls are turned off for this page, so it can't ${v}.`],
   ["blocked_by_policy", (v) => `Your organization's policy doesn't let this page ${v}.`],
   ["server_not_connected", (v, m, w) => `${w} isn't connected: connect it in claude.ai Settings → Connectors, then try again.`],
@@ -1090,9 +1090,9 @@ export function fileText(result) {
 
 // ---- Run a skill: a Your move row that needs a ship skill (Finish a spec's Continue, Turn into specs'
 // Start) starts a Claude cloud session on its repo with the row's command as its first message. The
-// commands are the skills' own (skills/<name>/SKILL.md argument-hint). No "Send back": /ship:land
+// commands are the skills' own (skills/<name>/SKILL.md argument-hint). No "Send back": /swe-factory:land
 // approves every PR it is given, so there is no command that sends one PR back.
-const SKILL_COMMAND = { specMe: (n) => `/ship:spec-me #${n}`, designMe: (n) => `/ship:design-me #${n}` };
+const SKILL_COMMAND = { specMe: (n) => `/swe-factory:spec-me #${n}`, designMe: (n) => `/swe-factory:design-me #${n}` };
 
 // The environment a project's sessions run in, before the viewer picks: the one whose name equals the
 // repo's name (case-insensitive), else the first cloud environment listed, else the first listed. A

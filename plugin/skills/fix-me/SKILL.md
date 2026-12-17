@@ -11,9 +11,9 @@ A **bug** is a GitHub issue labelled `bug` that moves through the spec labels: `
 
 Arguments:
 
-- **A description** (`/ship:fix-me the save button does nothing on phone`) or **`#<n>`**, an existing issue.
+- **A description** (`/swe-factory:fix-me the save button does nothing on phone`) or **`#<n>`**, an existing issue.
 - **`later`:** file the bugs for the build routine instead of fixing them (step "Later"). One bug per line of the description.
-- **`unattended`:** nobody can answer (the build routine runs `/ship:fix-me #<n> unattended`). Where a step says ask, the bug is stuck instead, as step "Unattended" says.
+- **`unattended`:** nobody can answer (the build routine runs `/swe-factory:fix-me #<n> unattended`). Where a step says ask, the bug is stuck instead, as step "Unattended" says.
 - **`base=<branch>`:** the branch to build on and open the PR against. Default: the default branch.
 
 You must never:
@@ -30,7 +30,7 @@ Read first:
 
 **Check for the Agent tool,** as `build-spec` does: if `Agent` isn't among your tools (ToolSearch `select:Agent` finds nothing), you can't review. "Later" then reads the code inline, and step 3 stops after its Check with the PR a draft, the issue `spec:building`, no `night-shift` comment, and the line "review pending: run fix-me steps 3.4–4 from a session with the Agent tool".
 
-**The labels:** check `bug` and `bug:specced` exist (the "Read a label" row). Create a missing one (the "Create a label" row): `bug`, "A bug: fixed by /ship:fix-me", color `d73a4a`; `bug:specced`, "A bug too big for /ship:fix-me: built as a spec", color `fbca04`. `/ship:setup-ship` creates them too.
+**The labels:** check `bug` and `bug:specced` exist (the "Read a label" row). Create a missing one (the "Create a label" row): `bug`, "A bug: fixed by /swe-factory:fix-me", color `d73a4a`; `bug:specced`, "A bug too big for /swe-factory:fix-me: built as a spec", color `fbca04`. `/swe-factory:setup-ship` creates them too.
 
 ## Later
 
@@ -52,14 +52,14 @@ With `later`, fix nothing. Every line of the description is one bug (a single li
 
 - <best guess from the subagent> (best guess, not checked)
 
-<!-- Filed by /ship:fix-me later. The build routine runs /ship:fix-me #<n> unattended. -->
+<!-- Filed by /swe-factory:fix-me later. The build routine runs /swe-factory:fix-me #<n> unattended. -->
 ```
 
-Done when every line has its issue. End with one line per issue (number, title, link) and "The build routine builds them; `/ship:fix-me #<n>` fixes one now." Open no branch and no PR.
+Done when every line has its issue. End with one line per issue (number, title, link) and "The build routine builds them; `/swe-factory:fix-me #<n>` fixes one now." Open no branch and no PR.
 
 ## 1. The issue
 
-- **`#<n>`:** read the issue (body, comments and labels). Add `bug` if it's missing. If it is `spec:in-review`, `spec:draft`, or closed, stop and say why: it's already reviewed, being specced, or done. If it carries `bug:specced`, stop: it is a spec now, sliced and built like one (`/ship:slice #<n>`).
+- **`#<n>`:** read the issue (body, comments and labels). Add `bug` if it's missing. If it is `spec:in-review`, `spec:draft`, or closed, stop and say why: it's already reviewed, being specced, or done. If it carries `bug:specced`, stop: it is a spec now, sliced and built like one (`/swe-factory:slice #<n>`).
 - **A description:** search the open `bug` issues for one with the same symptom (the "Search issues" row). Found: say so and use it, as with `#<n>`. Otherwise create it with the "Create an issue" row, labelled `bug`, with the body template from "Later" (Repro and Touches "Not known yet").
 
 Relabel it `spec:building`, removing `spec:ready` or `spec:stuck`. With `unattended`, start the build's heartbeat (`node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/heartbeat.mjs start --specs "<n>"`: it refreshes a time in this session's `dispatched` comment in the background, so the shift can tell a crashed session; never run, stop or edit it after that), and, if the builder hasn't marked this bug yet, run `node ${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/token-usage.mjs mark <n> start`, so the build's token count lands on it, and mark each later phase as `build-spec`'s "Marks" says: join `token-usage.mjs mark <n> <phase> &&` to the first command of step 2 (`diagnose`), step 3.3 (`check`), step 3.4 (`review`) and each fix round (`fix-<k>`).
@@ -104,7 +104,7 @@ Closes #<n>
    Keep the Decisions section current as `build-spec` step 2 does: `uv run --no-project python ${CLAUDE_PLUGIN_ROOT}/skills/pr-review/scripts/update-pr-body.py --markers build:decisions <pr> <decisions.md>`, or the "Splice a section into a PR body" row where `gh` can't edit the PR. With `base` other than the default branch, add the line "Stacked on <base>'s PR; lands after it." under the root cause.
 3. **Check**, as `build-spec` step 3 says: the local checks `docs/agents/shipping.md` lists, then the project's pre-push checks, fixing what your change broke and recording failures also present on the base under Decisions. Push, then wait for CI as `build-spec`'s Waiting says: `build-spec.mjs ci-wait <pr>` in the background, one wake-up per push and no PR subscription, and a red check's log cut by `build-spec.mjs ci-log <job id> --spec <n>`: you read only its excerpt, and hand the fixer the excerpt and the saved log's path.
 4. **Review:** run `pr-review` with `<pr>` (`<pr> unattended` with `unattended`), as `${CLAUDE_PLUGIN_ROOT}/references/running-skills.md` says.
-5. **Fix rounds, at most two,** exactly as `build-spec` step 5 says (`${CLAUDE_PLUGIN_ROOT}/skills/build-spec/SKILL.md`), with the issue in place of the spec, its fixes made by `ship:fixer` as it says ("Ship's agents" there): property findings get a seeded property test first, `needs-person` findings and fixes that would contradict the issue are recorded and not fixed, and anything still blocking after the rounds is asked about (or, with `unattended`, makes the bug stuck).
+5. **Fix rounds, at most two,** exactly as `build-spec` step 5 says (`${CLAUDE_PLUGIN_ROOT}/skills/build-spec/SKILL.md`), with the issue in place of the spec, its fixes made by `swe-factory:fixer` as it says ("Ship's agents" there): property findings get a seeded property test first, `needs-person` findings and fixes that would contradict the issue are recorded and not fixed, and anything still blocking after the rounds is asked about (or, with `unattended`, makes the bug stuck).
 
 ## 4. Finish
 
@@ -115,9 +115,9 @@ Closes #<n>
 
 The PR waits for a person's `ship` label like every PR.
 
-**Too big:** convert the same issue into a spec, so `/ship:spec-me #<n>` resumes it.
+**Too big:** convert the same issue into a spec, so `/swe-factory:spec-me #<n>` resumes it.
 - Rewrite its body from `${CLAUDE_PLUGIN_ROOT}/skills/spec-me/templates/spec.md`: Problem from the symptom, the repro and root cause found so far under Problem (or Implementation decisions, for the root cause), Touches from what you read, every other section `_Open_`, and Open questions naming what makes it too big (the product decision, the migration, the size).
-- Relabel it `spec:building` → `spec:draft`, keeping `bug`, and add `bug:specced`. `slice`, the build routine and `fix-me` read that label: from then on the issue is a spec that still carries `bug`, sliced and built by `build-spec` once `/ship:spec-me #<n>` makes it `spec:ready`. A label survives spec-me's body rewrites, and only someone with triage access can add one.
+- Relabel it `spec:building` → `spec:draft`, keeping `bug`, and add `bug:specced`. `slice`, the build routine and `fix-me` read that label: from then on the issue is a spec that still carries `bug`, sliced and built by `build-spec` once `/swe-factory:spec-me #<n>` makes it `spec:ready`. A label survives spec-me's body rewrites, and only someone with triage access can add one.
 - Commit nothing more; leave any branch you pushed, and close no PR you opened: name them in the issue.
 
 **Can't reproduce** (step 5 "stuck", with no PR):

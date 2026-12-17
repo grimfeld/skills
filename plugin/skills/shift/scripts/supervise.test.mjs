@@ -253,13 +253,13 @@ test("status: the next pass is the last one plus the loop's interval; overdue sa
 });
 
 test("status: with no repos it says to run add, and nothing else", () => {
-  assert.equal(renderStatus({ repos: [], now: NOW }), "No repos yet: run `/ship:shift add <owner/repo>`\n");
+  assert.equal(renderStatus({ repos: [], now: NOW }), "No repos yet: run `/swe-factory:shift add <owner/repo>`\n");
 });
 
-test("status: with no pass yet it says to start the `/loop /ship:shift` session first, then the repos", () => {
+test("status: with no pass yet it says to start the `/loop /swe-factory:shift` session first, then the repos", () => {
   const text = renderStatus({ repos: [{ repo: "acme/app", builds: [], waits: [] }], now: NOW });
   const lines = text.split("\n");
-  assert.equal(lines[0], "No pass has run yet: start the shift with `/loop /ship:shift` in a session of its own.");
+  assert.equal(lines[0], "No pass has run yet: start the shift with `/loop /swe-factory:shift` in a session of its own.");
   assert.ok(lines.includes("acme/app: nothing building, nothing waits for you."));
   assert.doesNotMatch(text, /install/);
 });
@@ -290,7 +290,7 @@ test("status: per repo, the builds (host, since when, state) and what waits for 
 
 test("status: an overdue pass and an unreachable repo are said", () => {
   const text = renderStatus({ repos: [{ repo: "acme/app", reachable: false, builds: [], waits: [] }], lastPass: { at: ago(40) }, now: NOW });
-  assert.match(text, /^Last pass 11:20; a pass is overdue: is the `\/loop \/ship:shift` session still running, and the Mac awake\?\n/);
+  assert.match(text, /^Last pass 11:20; a pass is overdue: is the `\/loop \/swe-factory:shift` session still running, and the Mac awake\?\n/);
   assert.match(text, /^acme\/app: your gh login can't reach it$/m);
   assert.match(renderStatus({ repos: [{ repo: "a/b", builds: [], waits: [] }], now: NOW }), /^No pass has run yet/);
 });
@@ -340,7 +340,7 @@ test("cli: classify prints the pass's builds; status prints the text, with no re
 
   const s = spawnSync(process.execPath, [script, "status", "--status", passFile], { env, encoding: "utf8" });
   assert.equal(s.status, 0, s.stderr);
-  assert.equal(s.stdout, "No repos yet: run `/ship:shift add <owner/repo>`\n");
+  assert.equal(s.stdout, "No repos yet: run `/swe-factory:shift add <owner/repo>`\n");
 
   spawnSync(process.execPath, [script, "add", "acme/app"], { env });
   const lock = spawnSync(process.execPath, [script, "lock", "--pid", String(process.pid)], { env, encoding: "utf8" });

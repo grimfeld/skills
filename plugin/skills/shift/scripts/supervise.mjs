@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Supervising the builds in flight (spec #316): each pass classifies every build in flight, and
-// `/ship:shift status` shows them. shift.mjs hands these command
+// `/swe-factory:shift status` shows them. shift.mjs hands these command
 // lines here. Recovering a build (#328) builds on classifyBuild and renderStatus below; notifying
 // the owner is notify.mjs's.
 //
@@ -13,7 +13,7 @@
 //     source, session, pr, state, phase?, why, reset?, reportedAt?, checked}]}.
 //
 //   status --status <file>
-//     The text of /ship:shift status, by renderStatus below. <file> holds what the skill gathered,
+//     The text of /swe-factory:shift status, by renderStatus below. <file> holds what the skill gathered,
 //     as classify's input, with each repo's `reachable`. Reads the config, the last pass's time (last-pass.json, written by `shift.mjs lock`), the token's
 //     last check (notified.json, written by `shift.mjs token`) and shift.log.
 //
@@ -217,7 +217,7 @@ export function ownerWaits({ stuck = [], prs = [] } = {}) {
   return out;
 }
 
-// When the next pass runs: the `/loop /ship:shift` session wakes about every `interval` seconds,
+// When the next pass runs: the `/loop /swe-factory:shift` session wakes about every `interval` seconds,
 // so about one interval after the last pass started. overdue: more than one interval later than
 // that (the session stopped, or the Mac asleep). → {at, overdue} or null with no pass recorded.
 export function nextPass(lastPass, now = new Date(), interval = INTERVAL) {
@@ -281,9 +281,9 @@ export function tokenLines(token, now = new Date()) {
 
 function passLine({ lastPass, now, interval }) {
   const next = nextPass(lastPass, now, interval);
-  if (!next) return ["No pass has run yet: start the shift with `/loop /ship:shift` in a session of its own."];
+  if (!next) return ["No pass has run yet: start the shift with `/loop /swe-factory:shift` in a session of its own."];
   const last = `Last pass ${clock(lastPass.at, now)}`;
-  if (next.overdue) return [`${last}; a pass is overdue: is the \`/loop /ship:shift\` session still running, and the Mac awake?`];
+  if (next.overdue) return [`${last}; a pass is overdue: is the \`/loop /swe-factory:shift\` session still running, and the Mac awake?`];
   if (Date.parse(next.at) <= now.getTime()) return [`${last}; next pass due now.`];
   return [`${last}; next pass about ${clock(next.at, now)}.`];
 }
@@ -298,13 +298,13 @@ export function queuedLines(queued) {
   return [`  Queued (${list.length}), over the build cap: ${order.map((i) => `#${i.number}`).join(", ")}`];
 }
 
-// The text of /ship:shift status. repos: one per managed repo, in the config's order:
+// The text of /swe-factory:shift status. repos: one per managed repo, in the config's order:
 // {repo, reachable?, read?, builds (classifyBuilds'), waits (ownerWaits'), queued (the pass's spec:queued issues)}. With no repos: the
 // line saying to add one, alone. Then the last and next pass,
 // and per repo the builds in flight (host, since when, state), what waits for the owner and its
 // recoveries in the last 24 hours (recoveries: shift.log's events; recoveryLines above).
 export function renderStatus({ repos = [], lastPass = null, now = new Date(), interval = INTERVAL, token = null, recoveries = [] } = {}) {
-  if (!repos.length) return "No repos yet: run `/ship:shift add <owner/repo>`\n";
+  if (!repos.length) return "No repos yet: run `/swe-factory:shift add <owner/repo>`\n";
   const head = [...tokenLines(token, now)];
   head.push(...passLine({ lastPass, now, interval }));
   const blocks = repos.map((r) => {

@@ -11,7 +11,7 @@ One idea per session, ending in a **spec**: a GitHub issue that an agent can bui
 The session ends one of two ways:
 
 - **`spec:ready`:** every item of the buildable bar below is answered.
-- **`spec:draft`:** the user stopped first. Everything settled so far is saved, along with the open questions, so any later session picks up from there with `/ship:spec-me #<n>`.
+- **`spec:draft`:** the user stopped first. Everything settled so far is saved, along with the open questions, so any later session picks up from there with `/swe-factory:spec-me #<n>`.
 
 Nothing settled is ever lost: save to the issue as you go, not only at the end.
 
@@ -53,8 +53,8 @@ Facts come from the code, through subagents, not from the user. Decisions come f
 6. **Data:** new or changed fields, collections and migrations, and what happens to existing data. Write "None" if there are none.
 7. **UI states**, for anything a person sees: empty, loading, error, the longest content, phone width. Write "No UI" if there is none.
    Then ask whether a person must try the change by hand before approving it (with "No UI", write `Manual testing: not needed` without asking), recommending "needed" when the UI states describe a new screen or interaction, and "not needed" otherwise. Record the answer as a line under UI states, `Manual testing: needed (<reason>)` or `Manual testing: not needed`; build-spec carries it into the PR's Try it section.
-   When this branch stalls because the user can't picture the options, suggest `/ship:prototype-me #<n>`: it shows a few variants on an Artifact and writes the pick back into this spec; resume afterwards with `/ship:spec-me #<n>`.
-8. **Implementation decisions:** interfaces, contracts, schema shapes and architecture choices. No file paths. When the solution runs another skill or command, read that skill's argument hint and what it does with each argument, and record the exact command with its effect (`/ship:land 12`: "approves #12 and lands it").
+   When this branch stalls because the user can't picture the options, suggest `/swe-factory:prototype-me #<n>`: it shows a few variants on an Artifact and writes the pick back into this spec; resume afterwards with `/swe-factory:spec-me #<n>`.
+8. **Implementation decisions:** interfaces, contracts, schema shapes and architecture choices. No file paths. When the solution runs another skill or command, read that skill's argument hint and what it does with each argument, and record the exact command with its effect (`/swe-factory:land 12`: "approves #12 and lands it").
 9. **Test seams:** where behaviour is tested, preferring existing seams and the highest one possible, plus the prior art to copy.
 10. **Docs to update:** the user guide, ADRs, glossary, README, the project's own extras. ADRs and glossary entries settled in the session go in full under Decision records.
 11. **Size:** a rough guess of the change ("one screen and a field", "a new Module") and of the number of PRs. `slice` decides properly later; this guess only flags a spec that is clearly too big while the user is still here to split it.
@@ -83,7 +83,7 @@ When the frontier is empty, check every bar item against the issue body. Then:
    - the issue link
    - the size guess
    - any ADR or glossary change made during the session: it is in the issue's Decision records and ships with the build. Name the local files `domain-modeling` wrote, and say they can be discarded, since the build PR adds them.
-   - the next step: labelling it `spec:ready` starts its build in the cloud (the build routine `/ship:shift setup` made)
+   - the next step: labelling it `spec:ready` starts its build in the cloud (the build routine `/swe-factory:shift setup` made)
 
 ### The pre-build sweep
 

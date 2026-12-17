@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The deterministic rules behind /ship:shift. The skill makes dispatch's GitHub calls and keeps
+// The deterministic rules behind /swe-factory:shift. The skill makes dispatch's GitHub calls and keeps
 // the dialogue; this script reads and writes the shift's own files and makes no GitHub API call,
 // except through copies.mjs (copies, prepare-copy, try), which reads PRs and specs itself with
 // `gh api` and fetches PR branches into the copies' own clone with git; answers.mjs (answers), which
@@ -85,7 +85,7 @@
 //
 //   classify < pass.json / status --status <file>
 //     Supervision (spec #316): every build in flight or just reported, classified, and the text of
-//     /ship:shift status. See supervise.mjs, which holds their rules; this script only dispatches
+//     /swe-factory:shift status. See supervise.mjs, which holds their rules; this script only dispatches
 //     their command lines. `lock` records when each pass started (last-pass.json) for status.
 //
 //   token / notify < pass.json
@@ -118,7 +118,7 @@ export { RESET_GUESS_MS, appendLog, isUsageLimit, lastDispatchedRepo, limitReset
 // The list's text: one line per repo, flagged from what the skill gathered for it
 // ({reachable, shipping}, keyed by owner/repo in any letter case).
 export function listLines(config, status = {}) {
-  if (!config.repos.length) return "No repos yet: run `/ship:shift add <owner/repo>`\n";
+  if (!config.repos.length) return "No repos yet: run `/swe-factory:shift add <owner/repo>`\n";
   const of = (repo) => Object.entries(status ?? {}).find(([k]) => sameRepo(k, repo))?.[1];
   return config.repos.map((repo) => {
     const s = of(repo);

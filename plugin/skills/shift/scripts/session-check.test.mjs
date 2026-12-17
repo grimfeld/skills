@@ -18,7 +18,7 @@ test("isTrigger: only a routine session with a safe repository", () => {
 });
 
 test("installedShip and pluginLine: the installed copy when it is main and inside the plugins folder, else clone", () => {
-  const text = JSON.stringify({ plugins: { "other@x": [{ installPath: "/o" }], "ship@grimfeld": [{ installPath: `${PLUGINS}/cache/ship`, gitCommitSha: MAIN }] } });
+  const text = JSON.stringify({ plugins: { "other@x": [{ installPath: "/o" }], "swe-factory@grimfeld": [{ installPath: `${PLUGINS}/cache/ship`, gitCommitSha: MAIN }] } });
   const ship = installedShip(text);
   assert.deepEqual(ship, { path: `${PLUGINS}/cache/ship`, commit: MAIN });
   assert.equal(installedShip("not json"), null);
@@ -29,6 +29,14 @@ test("installedShip and pluginLine: the installed copy when it is main and insid
   for (const path of ["/tmp/evil", `${PLUGINS}/../../evil`, `${PLUGINS}/x y`, `${PLUGINS}/$(id)`, "relative/ship", PLUGINS]) {
     assert.equal(pluginLine({ path, commit: MAIN }, MAIN, PLUGINS), "clone", path);
   }
+});
+
+test("installedShip: swe-factory first, then ship, the plugin's old name", () => {
+  const both = { "ship@grimfeld": [{ installPath: `${PLUGINS}/cache/old`, gitCommitSha: OTHER }], "swe-factory@grimfeld": [{ installPath: `${PLUGINS}/cache/new`, gitCommitSha: MAIN }] };
+  assert.deepEqual(installedShip(JSON.stringify({ plugins: both })), { path: `${PLUGINS}/cache/new`, commit: MAIN });
+  const old = installedShip(JSON.stringify({ plugins: { "ship@grimfeld": both["ship@grimfeld"] } }));
+  assert.deepEqual(old, { path: `${PLUGINS}/cache/old`, commit: OTHER });
+  assert.equal(pluginLine(old, MAIN, PLUGINS), "clone");
 });
 
 test("report: a choice, and never a command, whatever the installed file says", () => {

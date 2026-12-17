@@ -27,7 +27,7 @@ test("routines: a build routine runs the build prompt in the repo's cloud enviro
   assert.equal(event.data.uuid, "u-1");
   assert.equal(event.data.message.role, "user");
   assert.equal(event.data.message.content, bootstrapPrompt("build"));
-  assert.match(event.data.message.content, /curl -fsSL https:\/\/raw\.githubusercontent\.com\/grimfeld\/skills\/main\/skills\/shift\/templates\/build-trigger\.md/);
+  assert.match(event.data.message.content, /curl -fsSL https:\/\/raw\.githubusercontent\.com\/grimfeld\/swe-factory\/main\/plugin\/skills\/shift\/templates\/build-trigger\.md/);
   // The template it fetches holds the guard.
   const template = readFileSync(join(HERE, "..", "templates", "build-trigger.md"), "utf8");
   assert.match(template, /\$CCR_TRIGGER_ISSUE_NUMBER/);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Claude Code PreToolUse hook (matcher "Bash"): blocks destructive git commands before they run.
-// Adapted from mattpocock's git-guardrails-claude-code for repositories that ship with the `ship` plugin: pushing a
+// Adapted from mattpocock's git-guardrails-claude-code for repositories that ship with the `swe-factory` plugin: pushing a
 // branch stays allowed, because builders push their PR branches. project-me copies it, with git-rules.mjs beside it,
 // into the project's .claude/hooks/; it needs Node and nothing from the plugin.
 //
@@ -29,7 +29,7 @@
 //
 //   block-dangerous-git.mjs < hook-input.json
 //       Exit 0: allowed. Exit 2 with a reason on stderr: blocked; Claude sees the reason. The default branch is
-//       origin/HEAD's, else main. Matching is best-effort: git-rules.mjs, shared with the ship plugin's builder guard,
+//       origin/HEAD's, else main. Matching is best-effort: git-rules.mjs, shared with the swe-factory plugin's builder guard,
 //       splits the command line (heredoc bodies left out) and follows cd, git -C, bash -c, eval and xargs. Unreadable
 //       input is allowed.
 

@@ -1,6 +1,6 @@
 ---
 name: fixer
-description: Fixes approved review findings and red CI checks on a ship build's branch, test-first, committing without pushing. Dispatched by the ship plugin's build-spec and fix-me skills only.
+description: Fixes approved review findings and red CI checks on a ship build's branch, test-first, committing without pushing. Dispatched by the swe-factory plugin's build-spec and fix-me skills only.
 tools: Read, Edit, Write, Bash, Grep, Glob, Skill
 ---
 

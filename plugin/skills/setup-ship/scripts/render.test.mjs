@@ -27,7 +27,7 @@ function templateFile(text) {
   return file;
 }
 
-// This repo upgrades through /ship:setup-ship like any other, after the PR that bumps the
+// This repo upgrades through /swe-factory:setup-ship like any other, after the PR that bumps the
 // template lands: its files are checked against the template of the version they declare, which
 // is the current version or the one before it, never older.
 const versionOf = (file) => {
@@ -47,7 +47,7 @@ const installedTemplate = (file) => {
 test("this repo is at the template's current version or the one before it", () => {
   const [installed, current] = [installedVersion(), currentVersion()];
   assert.ok(installed === current || installed === current - 1,
-    `.github/workflows/ship.yml is at version ${installed}, the template at ${current}: run /ship:setup-ship to upgrade it`);
+    `.github/workflows/ship.yml is at version ${installed}, the template at ${current}: run /swe-factory:setup-ship to upgrade it`);
 });
 
 test("this repo's ship.yml is its installed version's template rendered with this repo's values", () => {
@@ -253,7 +253,7 @@ test("shipping.md version 10 has the Shift section: the cloud environment, then 
 
 test("ship.yml versions 9, 10 and 11 each change only the version line", () => {
   const read = (f) => readFileSync(join(templates, f), "utf8");
-  const [yml8, yml9, yml10, yml11] = [read("history/ship.v8.yml"), read("history/ship.v9.yml"), read("history/ship.v10.yml"), read("ship.yml")];
+  const [yml8, yml9, yml10, yml11] = [read("history/ship.v8.yml"), read("history/ship.v9.yml"), read("history/ship.v10.yml"), read("history/ship.v11.yml")];
   assert.deepEqual([yml8, yml9, yml10, yml11].map((y) => y.split("\n")[0]), ["# ship.yml version: 8", "# ship.yml version: 9", "# ship.yml version: 10", "# ship.yml version: 11"]);
   const body = (y) => y.split("\n").slice(1).join("\n");
   assert.equal(body(yml8), body(yml9));
@@ -261,7 +261,23 @@ test("ship.yml versions 9, 10 and 11 each change only the version line", () => {
   assert.equal(body(yml10), body(yml11));
 });
 
-test("shipping.md version 11: the Build cap line under Shift, approval pinned to a commit, the queued label", () => {
+// Version 12 renames the plugin ship → swe-factory: its commands' prefix and its name in shipping.md's header.
+// Labels, the `ship` status, comment markers and the files' names stay.
+const renamed = (text) => text.replaceAll("/ship:", "/swe-factory:").replace("`ship` plugin's skills", "`swe-factory` plugin's skills");
+
+test("version 12 changes only the plugin's name: ship.yml's comments and shipping.md's commands", () => {
+  const read = (f) => readFileSync(join(templates, f), "utf8");
+  const [yml11, yml12] = [read("history/ship.v11.yml"), read("ship.yml")];
+  assert.equal(yml12.split("\n")[0], "# ship.yml version: 12");
+  const body = (y) => y.split("\n").slice(1).join("\n");
+  assert.equal(body(yml12), renamed(body(yml11)));
+  assert.doesNotMatch(yml12, /\/ship:/);
+  const [md11, md12] = [read("history/shipping.v11.md"), read("shipping.md")];
+  assert.equal(md12, renamed(md11));
+  assert.doesNotMatch(md12, /\/ship:|`ship` plugin/);
+});
+
+test("shipping.md from version 11: the Build cap line under Shift, approval pinned to a commit, the queued label", () => {
   const v11 = render(join(templates, "shipping.md"), thisRepo);
   assert.equal(v11.status, 0, v11.stderr);
   assert.match(v11.stdout, /\n- \*\*Shift:\*\* running\n- \*\*Build cap:\*\* 3\n\n\*\*Build cap\*\* is how many specs build at once/);
@@ -278,7 +294,7 @@ test("shipping.md version 11: the Build cap line under Shift, approval pinned to
 test("this repo's own shipping.md and ship.yml are the current templates rendered with its values", () => {
   const root = join(templates, "..", "..", "..", "..");
   assert.equal(render(join(templates, "shipping.md"), thisRepo).stdout, readFileSync(join(root, "docs", "agents", "shipping.md"), "utf8"));
-  assert.equal(readFileSync(join(root, ".github", "workflows", "ship.yml"), "utf8").split("\n")[0], "# ship.yml version: 11");
+  assert.equal(readFileSync(join(root, ".github", "workflows", "ship.yml"), "utf8").split("\n")[0], "# ship.yml version: 12");
 });
 
 test("version 8 renders from history as released: version 9 without its Shift section", () => {

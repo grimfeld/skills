@@ -37,7 +37,7 @@ function rawRegistry(text) {
 }
 
 // A config dir with one registry entry under key; sha null leaves out gitCommitSha.
-function registry(installPath, sha, key = "ship@grimfeld", version = sha && sha.slice(0, 12)) {
+function registry(installPath, sha, key = "swe-factory@grimfeld", version = sha && sha.slice(0, 12)) {
   const entry = { scope: "user", installPath, version, lastUpdated: "2026-11-23T17:56:53.353Z" };
   if (sha) entry.gitCommitSha = sha;
   return rawRegistry(JSON.stringify({ version: 2, plugins: { [key]: [entry] } }));
@@ -48,7 +48,7 @@ test("installed and up to date", () => {
   const sha = git(remote, "rev-parse", "HEAD");
   const root = mkdtempSync(join(tmpdir(), "ship-root-"));
   const out = run([root], { CLAUDE_CONFIG_DIR: registry(root, sha), SHIP_REMOTE: remote });
-  assert.match(out, new RegExp(`ship ${sha.slice(0, 12)}: ship@grimfeld, installed user`));
+  assert.match(out, new RegExp(`swe-factory ${sha.slice(0, 12)}: swe-factory@grimfeld, installed user`));
   assert.match(out, /Updated: 2026-11-23/);
   assert.match(out, /Up to date with main/);
 });
@@ -59,13 +59,13 @@ test("installed and behind main", () => {
   commit(remote, "two");
   const root = mkdtempSync(join(tmpdir(), "ship-root-"));
   const out = run([root], { CLAUDE_CONFIG_DIR: registry(root, sha), SHIP_REMOTE: remote });
-  assert.match(out, /claude plugin update ship@grimfeld/);
+  assert.match(out, /claude plugin update swe-factory@grimfeld/);
 });
 
 test("working copy loaded with --plugin-dir", () => {
   const root = repo();
   const out = run([root], { CLAUDE_CONFIG_DIR: noRegistry(), SHIP_REMOTE: root });
-  assert.match(out, /ship working copy at .*: main @ [0-9a-f]{12}/);
+  assert.match(out, /swe-factory working copy at .*: main @ [0-9a-f]{12}/);
   assert.match(out, /Up to date with main/);
 });
 
@@ -90,16 +90,16 @@ test("reachable remote without main says main wasn't found", () => {
 
 test("malformed registry entry is skipped", () => {
   const root = repo();
-  const config = rawRegistry(JSON.stringify({ version: 2, plugins: { "ship@grimfeld": {} } }));
+  const config = rawRegistry(JSON.stringify({ version: 2, plugins: { "swe-factory@grimfeld": {} } }));
   const out = run([root], { CLAUDE_CONFIG_DIR: config, SHIP_REMOTE: root });
-  assert.match(out, /ship working copy at .*: main @ [0-9a-f]{12}/);
+  assert.match(out, /swe-factory working copy at .*: main @ [0-9a-f]{12}/);
 });
 
 test("unparsable registry says it couldn't be read", () => {
   const root = repo();
   const out = run([root], { CLAUDE_CONFIG_DIR: rawRegistry("{ not json"), SHIP_REMOTE: root });
   assert.match(out, /Plugin registry .*installed_plugins\.json couldn't be read/);
-  assert.match(out, /ship working copy at .*: main @ [0-9a-f]{12}/);
+  assert.match(out, /swe-factory working copy at .*: main @ [0-9a-f]{12}/);
 });
 
 test("working copy ahead of main is not told to run plugin update", () => {
@@ -143,6 +143,25 @@ test("working copy without main's commit only says where main is", () => {
   assert.doesNotMatch(out, /This copy is/);
 });
 
+test("a working copy's plugin/ folder, as this repo lays it out, counts as the working copy; another subfolder doesn't", () => {
+  const root = repo();
+  mkdirSync(join(root, "plugin"));
+  mkdirSync(join(root, "other"));
+  const out = run([join(root, "plugin")], { CLAUDE_CONFIG_DIR: noRegistry(), SHIP_REMOTE: root });
+  assert.match(out, /swe-factory working copy at .*plugin: main @ [0-9a-f]{12}/);
+  assert.match(out, /Up to date with main/);
+  const other = run([join(root, "other")], { CLAUDE_CONFIG_DIR: noRegistry(), SHIP_REMOTE: root });
+  assert.match(other, /not in the plugin registry and not a git checkout/);
+});
+
+test("installed under the plugin's old name, ship, still counts", () => {
+  const remote = repo();
+  const sha = git(remote, "rev-parse", "HEAD");
+  const root = mkdtempSync(join(tmpdir(), "ship-root-"));
+  const out = run([root], { CLAUDE_CONFIG_DIR: registry(root, sha, "ship@grimfeld"), SHIP_REMOTE: remote });
+  assert.match(out, /swe-factory [0-9a-f]{12}: ship@grimfeld, installed user/);
+});
+
 test("installed from another marketplace names its own key in the update hint", () => {
   const remote = repo();
   const sha = git(remote, "rev-parse", "HEAD");
@@ -162,9 +181,9 @@ test("compares with main even when the remote's default branch is another", () =
   assert.match(out, new RegExp(`Up to date with main \\(${main.slice(0, 12)}\\)`));
 });
 
-test("plain folder inside a git repo is not a git checkout", () => {
+test("plain folder inside a git repo (other than plugin/) is not a git checkout", () => {
   const outer = repo();
-  const root = join(outer, "plugin");
+  const root = join(outer, "sub");
   mkdirSync(root);
   const out = run([root], { CLAUDE_CONFIG_DIR: noRegistry(), SHIP_REMOTE: outer });
   assert.match(out, /not a git checkout/);
@@ -174,15 +193,15 @@ test("dirty working copy says it has uncommitted changes", () => {
   const root = repo();
   writeFileSync(join(root, "edit.txt"), "x");
   const out = run([root], { CLAUDE_CONFIG_DIR: noRegistry(), SHIP_REMOTE: root });
-  assert.match(out, /ship working copy at .*: main @ [0-9a-f]{12}, with uncommitted changes/);
+  assert.match(out, /swe-factory working copy at .*: main @ [0-9a-f]{12}, with uncommitted changes/);
 });
 
 test("registry entry without gitCommitSha shows latest on main", () => {
   const remote = repo();
   const latest = git(remote, "rev-parse", "HEAD");
   const root = mkdtempSync(join(tmpdir(), "ship-root-"));
-  const out = run([root], { CLAUDE_CONFIG_DIR: registry(root, null, "ship@grimfeld", "1.0.0"), SHIP_REMOTE: remote });
-  assert.match(out, /ship 1\.0\.0: ship@grimfeld, installed user/);
+  const out = run([root], { CLAUDE_CONFIG_DIR: registry(root, null, "swe-factory@grimfeld", "1.0.0"), SHIP_REMOTE: remote });
+  assert.match(out, /swe-factory 1\.0\.0: swe-factory@grimfeld, installed user/);
   assert.doesNotMatch(out, /Commit:/);
   assert.match(out, new RegExp(`Latest on main: ${latest.slice(0, 12)}`));
 });

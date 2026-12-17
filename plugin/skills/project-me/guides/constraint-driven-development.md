@@ -49,7 +49,7 @@ Use the de facto tool, never a hand-rolled checker: types (`tsc --noEmit`, `mypy
 Wrap them in the project's own scripts (`package.json` scripts, a `Makefile`, or `just`) as three tiers, each mirroring the table, with `CONSTRAINTS.md` the source when they disagree:
 
 - **fast:** types, lint, the floor guard; seconds; what runs after an edit.
-- **task:** fast plus the tests with coverage; under the 90 s budget; the agent runs it before calling work done. This is the local checks line `/ship:setup-ship` writes.
+- **task:** fast plus the tests with coverage; under the 90 s budget; the agent runs it before calling work done. This is the local checks line `/swe-factory:setup-ship` writes.
 - **full:** task plus the security scans; what CI's `check` job runs.
 
 Preview-only checks (Lighthouse, axe) run against the preview URL in CI, not in these tiers.

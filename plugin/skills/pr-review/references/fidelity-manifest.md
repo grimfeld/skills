@@ -1,7 +1,7 @@
 # Fidelity manifest
 
 `docs/design/<module>/fidelity.json` tells `scripts/design-capture.mjs` which views to capture, in the reference and
-in the app, and which token values to expect. `/ship:design-me` writes the reference half at intake. The builder
+in the app, and which token values to expect. `/swe-factory:design-me` writes the reference half at intake. The builder
 writes the app half, keeps it true as places are built, and commits it in the spec's PR.
 
 ```json

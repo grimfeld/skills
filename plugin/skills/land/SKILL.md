@@ -39,9 +39,9 @@ Read first:
 
 Read the first line of `.github/workflows/ship.yml` on the default branch, fetched first so a just-merged upgrade counts (`git fetch -q origin <default> && git show origin/<default>:.github/workflows/ship.yml | head -1`).
 
-It must be `# ship.yml version: 3` or later. If the file is missing, has no version line or an older version, stop before changing anything. Version 2's jobs land PRs themselves (auto-merge and a stacked cascade), so they would race you. Tell the user to run `/ship:setup-ship`, which offers the upgrade.
+It must be `# ship.yml version: 3` or later. If the file is missing, has no version line or an older version, stop before changing anything. Version 2's jobs land PRs themselves (auto-merge and a stacked cascade), so they would race you. Tell the user to run `/swe-factory:setup-ship`, which offers the upgrade.
 
-Also check that the repository's auto-merge is off (`gh api repos/{owner}/{repo} --jq .allow_auto_merge` is `false`). If it's on, the version 3 upgrade isn't finished: stop the same way, telling the user to finish `/ship:setup-ship`'s upgrade, since auto-merge would race you too.
+Also check that the repository's auto-merge is off (`gh api repos/{owner}/{repo} --jq .allow_auto_merge` is `false`). If it's on, the version 3 upgrade isn't finished: stop the same way, telling the user to finish `/swe-factory:setup-ship`'s upgrade, since auto-merge would race you too.
 
 ## 2. Approve the named PRs
 
@@ -92,7 +92,7 @@ Follow "Merge in" of `${CLAUDE_PLUGIN_ROOT}/references/merge-default-in.md` in y
 - **Its stop** is stopping the PR (4.6), posting the reference's comment for that reason.
 - **Its start** is the `<sha>` 4.1's approval check passed: `git checkout -q --detach <sha>`, never `origin/<head>`, so you merge only the head you checked. After a rejected push (the branch moved), read the PR's head again and run 4.1's approval check on it before merging it: `refused` or `unknown` is handled as 4.1 says and ends this PR; `approved` makes it the new `<sha>`.
 - **Its marker** is `<!-- land {…} -->`, with the JSON the reference gives (`<!-- land {"status":"stopped","reason":"push-rejected"} -->`).
-- **Its note,** by comment: `push-rejected`, "`ship` stays on. The next `/ship:land` tries again."; `contradiction`, "The next `/ship:land` lands it. `ship` stays on."; `conflict`, "Run `/ship:land` again. `ship` stays on."; the resolution comment, "`ship` stays on: it lands once its checks pass."
+- **Its note,** by comment: `push-rejected`, "`ship` stays on. The next `/swe-factory:land` tries again."; `contradiction`, "The next `/swe-factory:land` lands it. `ship` stays on."; `conflict`, "Run `/swe-factory:land` again. `ship` stays on."; the resolution comment, "`ship` stays on: it lands once its checks pass."
 - **Its record,** posted as in 4.6 right after a merge you pushed without a conflict (a resolved merge's comment carries its `sha` already), so a later run's 4.1 knows the commit as yours:
 
   ```
@@ -126,7 +126,7 @@ A check passes with conclusion `success`, `neutral` or `skipped` (a status: `suc
 
 ```
 <!-- land {"status":"stopped","reason":"check","check":"<name>"} -->
-land: check [<name>](<link>) <failed | didn't finish within 30 minutes> on <sha>. `ship` stays on; run `/ship:land` again once it's green.
+land: check [<name>](<link>) <failed | didn't finish within 30 minutes> on <sha>. `ship` stays on; run `/swe-factory:land` again once it's green.
 ```
 
 Name every check that failed or didn't finish.
@@ -164,7 +164,7 @@ land: check [<name>](<link>) failed after I merged `<default>` into this PR, and
 1. <sha, or "not pushed: local checks failed">: <what it changed>
 2. ...
 
-`ship` stays on. Fix it on the branch and run `/ship:land` again.
+`ship` stays on. Fix it on the branch and run `/swe-factory:land` again.
 ```
 
 ### 4.5 Merge
@@ -201,7 +201,7 @@ Go on only when #n is an issue, not a PR (`pr` is false), and carries a `spec:` 
 
 ```
 gh api -X PATCH repos/{owner}/{repo}/issues/<i> -f state=closed -f state_reason=completed --jq '{number, state}'
-gh api repos/{owner}/{repo}/issues/<i>/comments -f body='Closed by `/ship:land`: shipped in #<pr>.' --jq '{id}'
+gh api repos/{owner}/{repo}/issues/<i>/comments -f body='Closed by `/swe-factory:land`: shipped in #<pr>.' --jq '{id}'
 ```
 
 Without `gh`, close nothing: the MCP tools return whole issues. GitHub's Closes keywords still close them; report `(couldn't close: no gh)`.

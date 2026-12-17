@@ -1,11 +1,11 @@
 {
   "extraKnownMarketplaces": {
     "grimfeld": {
-      "source": { "source": "github", "repo": "grimfeld/skills" }
+      "source": { "source": "github", "repo": "grimfeld/swe-factory" }
     }
   },
   "enabledPlugins": {
-    "ship@grimfeld": true
+    "swe-factory@grimfeld": true
   },
   "hooks": {
     "SessionStart": [

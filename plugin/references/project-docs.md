@@ -19,7 +19,7 @@ Do this once at the start of a run, and again in a step that says "before each s
 - There are no extra buildable items and no review budget beyond the skills' own defaults.
 - Local checks are only the project's own (its `CLAUDE.md`, `AGENTS.md` and package scripts); none come from `shipping.md`.
 - Say once, in the run's report, that the project has no `shipping.md` and the defaults applied.
-- A skill that needs the file to act stops without it, as it says: `design-me` and `land` still stop and tell the user to run `/ship:setup-ship`.
+- A skill that needs the file to act stops without it, as it says: `design-me` and `land` still stop and tell the user to run `/swe-factory:setup-ship`.
 
 ## Not covered here
 

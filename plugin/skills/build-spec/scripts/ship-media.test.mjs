@@ -53,11 +53,11 @@ const tree = (cwd, ref) => must(cwd, "ls-tree", "-r", "--name-only", ref).split(
 const show = (cwd, spec) => must(cwd, "show", spec);
 
 test("repoSlug reads owner/repo from https, ssh and proxy remote URLs", () => {
-  assert.equal(repoSlug("https://github.com/grimfeld/skills.git"), "grimfeld/skills");
-  assert.equal(repoSlug("https://github.com/grimfeld/skills"), "grimfeld/skills");
-  assert.equal(repoSlug("git@github.com:grimfeld/skills.git"), "grimfeld/skills");
-  assert.equal(repoSlug("ssh://git@github.com/grimfeld/skills.git/"), "grimfeld/skills");
-  assert.equal(repoSlug("http://local_proxy@127.0.0.1:43215/git/grimfeld/skills"), "grimfeld/skills");
+  assert.equal(repoSlug("https://github.com/grimfeld/swe-factory.git"), "grimfeld/swe-factory");
+  assert.equal(repoSlug("https://github.com/grimfeld/swe-factory"), "grimfeld/swe-factory");
+  assert.equal(repoSlug("git@github.com:grimfeld/swe-factory.git"), "grimfeld/swe-factory");
+  assert.equal(repoSlug("ssh://git@github.com/grimfeld/swe-factory.git/"), "grimfeld/swe-factory");
+  assert.equal(repoSlug("http://local_proxy@127.0.0.1:43215/git/grimfeld/swe-factory"), "grimfeld/swe-factory");
   assert.equal(repoSlug("remote"), null);
   assert.equal(repoSlug(""), null);
 });

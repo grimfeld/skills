@@ -172,7 +172,7 @@ const REVIEW = `Closes #71
 
 **Dashboard**
 
-- \`/ship:dashboard\` publishes one private claude.ai page, and republishes to the same page later.
+- \`/swe-factory:dashboard\` publishes one private claude.ai page, and republishes to the same page later.
 
 ### Risks
 
@@ -315,7 +315,7 @@ test("prFacts: a review section on a PR from a fork is ignored, verdict and link
 // ---- Spec and design details.
 
 // The spec template's tail (skills/spec-me/templates/spec.md).
-const spec = (questions) => `## Size\n\nOne PR.\n\n## Open questions\n\n${questions}\n\n<!-- Below this line, \`/ship:slice\` writes "Slicing" and "Tickets", and the night shift writes "Build". -->\n\n## Slicing\n\n- **Estimate:** ~200 lines\n- **Decision:** one PR\n`;
+const spec = (questions) => `## Size\n\nOne PR.\n\n## Open questions\n\n${questions}\n\n<!-- Below this line, \`/swe-factory:slice\` writes "Slicing" and "Tickets", and the night shift writes "Build". -->\n\n## Slicing\n\n- **Estimate:** ~200 lines\n- **Decision:** one PR\n`;
 
 test("openQuestions: 'None' or an empty section counts 0; three questions count 3, their sub-points not", () => {
   assert.equal(openQuestions(spec("None")), 0);
@@ -334,7 +334,7 @@ test("openQuestions: a body without the section has no count", () => {
 });
 
 // A design issue (skills/design-me/templates/design-issue.md).
-const design = (artifact) => `## Design\n\n- **Module:** Board\n- **Artifact:** ${artifact}\n\nThe board's first look.\n\n<!-- Below this line, \`/ship:design-me\` writes "Intakes": one entry per run. -->\n\n## Intakes\n\n- [Earlier look](https://claude.ai/artifact/old)\n`;
+const design = (artifact) => `## Design\n\n- **Module:** Board\n- **Artifact:** ${artifact}\n\nThe board's first look.\n\n<!-- Below this line, \`/swe-factory:design-me\` writes "Intakes": one entry per run. -->\n\n## Intakes\n\n- [Earlier look](https://claude.ai/artifact/old)\n`;
 
 test("designLink: the Artifact line's link, bare, in angle brackets or as a Markdown link", () => {
   assert.equal(designLink(design("https://claude.ai/artifact/abc123")), "https://claude.ai/artifact/abc123");
@@ -400,7 +400,7 @@ test("a spec's PR: when several open PRs match, the spec/<n>- branch wins over a
 // ---- Approve, Un-approve and Land: the ship.yml version gate, Land's mapping and the label lists.
 
 const shipFile = (first) =>
-  `${first}\n# Installed by /ship:setup-ship.\nname: Ship\n\non:\n  pull_request_target:\n    types: [opened, labeled, unlabeled, synchronize]\n`;
+  `${first}\n# Installed by /swe-factory:setup-ship.\nname: Ship\n\non:\n  pull_request_target:\n    types: [opened, labeled, unlabeled, synchronize]\n`;
 
 test("ship.yml's version comes from its first line: 1, 2 and 3 read as such", () => {
   assert.equal(shipYml(shipFile("# ship.yml version: 1")).version, 1);
@@ -410,7 +410,7 @@ test("ship.yml's version comes from its first line: 1, 2 and 3 read as such", ()
 
 test("a missing ship.yml, or one whose first line isn't the version line, has no version", () => {
   assert.equal(shipYml(null).version, null);
-  for (const first of ["name: Ship", "# ship.yml version: two", "# ship.yml version:", "# Installed by /ship:setup-ship.", ""]) {
+  for (const first of ["name: Ship", "# ship.yml version: two", "# ship.yml version:", "# Installed by /swe-factory:setup-ship.", ""]) {
     assert.equal(shipYml(shipFile(first)).version, null, first);
   }
   assert.equal(shipYml("name: Ship\n# ship.yml version: 2\n").version, null, "only the first line counts");
@@ -422,18 +422,18 @@ test("actions are enabled from ship.yml version 3 on, never for 1, 2, missing or
 });
 
 // Land's PRs are the Approved stage's plus the Blocked stage's PRs carrying ship (pipeline's prs), so its
-// question matches what /ship:land lands: it resolves conflicts and merge-caused red checks itself.
+// question matches what /swe-factory:land lands: it resolves conflicts and merge-caused red checks itself.
 const stagesOf = (prs, checks = {}) => pipeline("acme/app", [issue(1, ["spec:ready"])], prs, checks, NOW).prs;
 
-test("Land maps to /ship:land with the Approved stage's PRs, in number order", () => {
+test("Land maps to /swe-factory:land with the Approved stage's PRs, in number order", () => {
   const prs = [
     pr(7, ["pr-reviewed", "ship"]),
     pr(3, ["ship"], { updated: hoursAgo(30) }),
     { ...pr(5, ["pr-reviewed"]), body: REVIEW },
     pr(6, ["ship"], { state: "closed", merged: true, merged_at: hoursAgo(5) }),
   ];
-  assert.deepEqual(landFor(stagesOf(prs), 3), { label: "Land", command: "/ship:land", prs: [3, 7] });
-  assert.deepEqual(LAND, { label: "Land", command: "/ship:land" });
+  assert.deepEqual(landFor(stagesOf(prs), 3), { label: "Land", command: "/swe-factory:land", prs: [3, 7] });
+  assert.deepEqual(LAND, { label: "Land", command: "/swe-factory:land" });
 });
 
 test("Land includes a ship PR that is Blocked (conflict or failing check), with the Approved ones in number order", () => {
@@ -905,11 +905,11 @@ test("commentSpecs: every open stuck spec and the spec of every Review PR, each 
 const draftSpec = (number, body, extra = {}) => ({ ...issue(number, ["spec:draft"], extra), title: `Spec ${number}`, body });
 const QUESTIONS = (n) => `## Problem\n\nx\n\n## Open questions\n\n${Array.from({ length: n }, (_, i) => `- Question ${i + 1}?`).join("\n") || "None"}\n`;
 
-test("an open draft spec is a Finish a spec row: its open question count and /ship:spec-me", () => {
+test("an open draft spec is a Finish a spec row: its open question count and /swe-factory:spec-me", () => {
   const [row] = yourMove("acme/app", [draftSpec(12, QUESTIONS(3), { updated: hoursAgo(30) })], [], {}, {}, NOW);
   assert.deepEqual(row, {
     group: "finish", kind: "spec", project: "acme/app", number: 12, title: "Spec 12", url: "https://github.com/acme/app/issues/12",
-    what: "Finish the spec: 3 open questions", since: hoursAgo(30), age: "30 h", openQuestions: 3, command: "/ship:spec-me #12",
+    what: "Finish the spec: 3 open questions", since: hoursAgo(30), age: "30 h", openQuestions: 3, command: "/swe-factory:spec-me #12",
   });
 });
 
@@ -922,12 +922,12 @@ test("Finish a spec: one question reads singular; none, or no section, says only
 
 const readyDesign = (number, body, extra = {}) => ({ ...issue(number, ["design:ready"], extra), title: `Archive flow`, body });
 
-test("an open design:ready issue is a Turn into specs row: its title, its design link and /ship:design-me", () => {
+test("an open design:ready issue is a Turn into specs row: its title, its design link and /swe-factory:design-me", () => {
   const body = "- **Artifact:** https://claude.ai/artifact/abc\n";
   const [row] = yourMove("acme/app", [readyDesign(20, body, { updated: hoursAgo(50) })], [], {}, {}, NOW);
   assert.deepEqual(row, {
     group: "turn", kind: "design", project: "acme/app", number: 20, title: "Archive flow", url: "https://github.com/acme/app/issues/20",
-    what: "Turn into specs: Archive flow", since: hoursAgo(50), age: "2 d", designUrl: "https://claude.ai/artifact/abc", command: "/ship:design-me #20",
+    what: "Turn into specs: Archive flow", since: hoursAgo(50), age: "2 d", designUrl: "https://claude.ai/artifact/abc", command: "/swe-factory:design-me #20",
   });
 });
 
@@ -1018,7 +1018,7 @@ const SNAPSHOT = () => ({
     repo: "acme/app", spec: 7, pr: 40, question: "Count archived chores?", category: "scope",
     options: [{ key: "a", text: "Yes", recommended: true }, { key: "b", text: "No", recommended: false }], since: hoursAgo(2),
   }],
-  tryCopies: [{ repo: "acme/app", pr: 37, command: "/ship:shift try acme/app#37" }],
+  tryCopies: [{ repo: "acme/app", pr: 37, command: "/swe-factory:shift try acme/app#37" }],
 });
 
 // Set (or, with DROP, remove) the field at a dotted path of a fresh snapshot.
@@ -1595,7 +1595,7 @@ test("Review rows and PR stage items name the PR a stacked PR lands after", () =
   assert.equal(yourMove("acme/app", [], closedBase, {}, {}, NOW)[0].landsAfter, null, "its base PR closed: nothing to land after");
 });
 
-// ---- Dependency notes (#301 review): a spec's Slicing "Depends on" line, as /ship:slice writes it
+// ---- Dependency notes (#301 review): a spec's Slicing "Depends on" line, as /swe-factory:slice writes it
 // (skills/slice/SKILL.md), and "waits for #n" on its stage item while #n is still open.
 
 import { dependsOn } from "./board.mjs";
@@ -1703,8 +1703,8 @@ test("reviewEvidence: manual testing is the Try it section's 'Manual testing: ne
 test("reviewEvidence: the try command when the snapshot lists a prepared copy of this PR, else none", () => {
   const snap = validSnapshot(SNAPSHOT());
   const body = buildBody(TRY_IT(), REVIEW);
-  assert.equal(reviewEvidence("acme/app", evidencePr(body), null, snap).tryCommand, "/ship:shift try acme/app#37");
-  assert.equal(reviewEvidence("Acme/App", evidencePr(body, { headRepo: "Acme/App" }), null, snap).tryCommand, "/ship:shift try Acme/App#37", "repo case ignored");
+  assert.equal(reviewEvidence("acme/app", evidencePr(body), null, snap).tryCommand, "/swe-factory:shift try acme/app#37");
+  assert.equal(reviewEvidence("Acme/App", evidencePr(body, { headRepo: "Acme/App" }), null, snap).tryCommand, "/swe-factory:shift try Acme/App#37", "repo case ignored");
   assert.equal(reviewEvidence("acme/api", evidencePr(body, { headRepo: "acme/api" }), null, snap).tryCommand, null, "another repo's copy");
   assert.equal(reviewEvidence("acme/app", { ...evidencePr(body), number: 38 }, null, snap).tryCommand, null, "another PR's copy");
   assert.equal(reviewEvidence("acme/app", evidencePr(body), null, null).tryCommand, null, "no snapshot");
@@ -1749,7 +1749,7 @@ test("a Review row carries its evidence and reads 'Review: N decisions, try it, 
   const [row] = yourMove("acme/app", [], [evidencePr(body)], {}, comments, NOW, SNAPSHOT());
   assert.equal(row.what, "Review: 2 decisions, try it, then approve");
   assert.equal(row.decisions, 2);
-  assert.deepEqual([row.evidence.media, row.evidence.manualTesting, row.evidence.tryCommand], ["demo", true, "/ship:shift try acme/app#37"]);
+  assert.deepEqual([row.evidence.media, row.evidence.manualTesting, row.evidence.tryCommand], ["demo", true, "/swe-factory:shift try acme/app#37"]);
   assert.equal(row.action, "approve");
 });
 

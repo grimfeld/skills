@@ -8,7 +8,7 @@
 
 ## Prototype
 
-<Written by `/ship:prototype-me`. Delete this section when there is none.>
+<Written by `/swe-factory:prototype-me`. Delete this section when there is none.>
 
 ## Acceptance criteria
 
@@ -65,4 +65,4 @@ Manual testing: <needed (<reason>) | not needed>
 
 - <Every branch still open, or "None".>
 
-<!-- Below this line, `/ship:slice` writes "Slicing" and "Tickets", and the build writes "Build". -->
+<!-- Below this line, `/swe-factory:slice` writes "Slicing" and "Tickets", and the build writes "Build". -->

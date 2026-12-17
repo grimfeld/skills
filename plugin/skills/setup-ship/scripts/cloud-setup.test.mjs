@@ -184,6 +184,6 @@ test("this repo's committed setup script is the template, and its hook runs it",
   const settings = JSON.parse(readFileSync(join(repo, ".claude", "settings.json"), "utf8"));
   const commands = (settings.hooks?.SessionStart ?? []).flatMap((m) => m.hooks ?? []).map((h) => h.command);
   assert.deepEqual(commands.filter((c) => c.includes(".claude/hooks/ship-cloud-setup.sh")).length, 1);
-  assert.equal(settings.enabledPlugins?.["ship@grimfeld"], true);
+  assert.equal(settings.enabledPlugins?.["swe-factory@grimfeld"], true);
   assert.ok(settings.extraKnownMarketplaces?.grimfeld);
 });

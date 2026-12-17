@@ -11,7 +11,7 @@ What `ci-cd-and-automation` sets up, condensed and fitted to the ship pipeline. 
 
 ## CI: `.github/workflows/ci.yml`
 
-- **One required job, named `check`,** running `CONSTRAINTS.md`'s full tier: lint, types, tests with coverage, build, the floor guard, the secrets and dependency scans. One job gives the ruleset one stable name, and it is the check `/ship:setup-ship` requires, so the two never disagree.
+- **One required job, named `check`,** running `CONSTRAINTS.md`'s full tier: lint, types, tests with coverage, build, the floor guard, the secrets and dependency scans. One job gives the ruleset one stable name, and it is the check `/swe-factory:setup-ship` requires, so the two never disagree.
 - **Triggers:** `pull_request` with no branch filter (stacked PRs target their parent's branch, not the default one) and `push` to the default branch. No path filters on `check`: a required job that skips some PRs leaves them unmergeable.
 - **Optional jobs**, never required: integration tests against a service container (credentials from GitHub secrets even in CI, never hardcoded), E2E (Playwright, uploading its report on failure), and, for a web UI with previews, Lighthouse and axe against the preview URL. They may use path filters.
 - **Hardening:** `permissions: contents: read` at the top; `actions/checkout` with `persist-credentials: false`; every `uses:` pinned to a full commit SHA with its tag in a comment (`actions/checkout@<sha> # v6.1.0`), looked up when writing, never guessed; inputs passed through `env:`, never interpolated into `run:`; the toolchain's own cache (`setup-node`'s `cache:`), not a cached `node_modules`.
@@ -32,12 +32,12 @@ Deploy through the host chosen while grilling, by its Git integration where it h
 
 ## Automation
 
-`.github/dependabot.yml`: the stack's ecosystem and `github-actions`, weekly, at most 5 open PRs. `ship.yml` labels the patch and Actions updates `ship` so they land with the next `/ship:land`.
+`.github/dependabot.yml`: the stack's ecosystem and `github-actions`, weekly, at most 5 open PRs. `ship.yml` labels the patch and Actions updates `ship` so they land with the next `/swe-factory:land`.
 
 ## Upstream advice the ship pipeline replaces
 
-- **Required reviews and auto-merge:** not here. The ruleset `/ship:setup-ship` writes has no required approvals (the `ship` label is the review) and nothing merges on its own. Never create a ruleset or branch protection here: setup-ship owns them.
-- **Build cop:** `/ship:land` fixes red checks caused by its merges; the rest goes to a spec or `/ship:fix-me`.
+- **Required reviews and auto-merge:** not here. The ruleset `/swe-factory:setup-ship` writes has no required approvals (the `ship` label is the review) and nothing merges on its own. Never create a ruleset or branch protection here: setup-ship owns them.
+- **Build cop:** `/swe-factory:land` fixes red checks caused by its merges; the rest goes to a spec or `/swe-factory:fix-me`.
 
 ## Check
 

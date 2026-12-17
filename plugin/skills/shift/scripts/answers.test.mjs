@@ -83,8 +83,8 @@ test("withDecision: appended at the end of an existing section, the rest of the 
 });
 
 test("withDecision: no section → one just above slice's `Below this line` comment, else at the end", () => {
-  const sliced = "## Open questions\nNone\n\n<!-- Below this line, `/ship:slice` writes -->\n## Slicing\n";
-  assert.equal(withDecision(sliced, "- Q: A").body, "## Open questions\nNone\n\n## Owner decisions\n\n- Q: A\n\n<!-- Below this line, `/ship:slice` writes -->\n## Slicing\n");
+  const sliced = "## Open questions\nNone\n\n<!-- Below this line, `/swe-factory:slice` writes -->\n## Slicing\n";
+  assert.equal(withDecision(sliced, "- Q: A").body, "## Open questions\nNone\n\n## Owner decisions\n\n- Q: A\n\n<!-- Below this line, `/swe-factory:slice` writes -->\n## Slicing\n");
   assert.equal(withDecision("## Problem\nx\n\n", "- Q: A").body, "## Problem\nx\n\n## Owner decisions\n\n- Q: A\n");
 });
 

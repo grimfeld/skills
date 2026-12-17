@@ -5,4 +5,4 @@
 
 <Optional: one paragraph on what this design or revision changes.>
 
-<!-- Below this line, `/ship:design-me` writes "Intakes": one entry per run. -->
+<!-- Below this line, `/swe-factory:design-me` writes "Intakes": one entry per run. -->

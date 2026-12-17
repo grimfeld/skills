@@ -1,6 +1,6 @@
 # Handoff brief
 
-Paste this into Claude Design when a design is settled, before marking it done. `/ship:design-me` reads the
+Paste this into Claude Design when a design is settled, before marking it done. `/swe-factory:design-me` reads the
 handoff it produces, and asks about anything the handoff leaves out.
 
 ---

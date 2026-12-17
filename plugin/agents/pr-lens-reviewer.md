@@ -1,6 +1,6 @@
 ---
 name: pr-lens-reviewer
-description: Reviewer and verifier for the pr-review skill. Dispatched by the ship plugin's pr-review skill only.
+description: Reviewer and verifier for the pr-review skill. Dispatched by the swe-factory plugin's pr-review skill only.
 tools: Read, Grep, Glob, Bash
 ---
 

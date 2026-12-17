@@ -1,5 +1,5 @@
 {
-  "description": "ship's hooks. The builder hooks (builder-guard, builder-stop) act only in a builder session (one with a builder marker, written by build-spec). The owner hooks (scripts/owner-hooks.mjs) act only in the owner's own sessions while a /ship: command runs: a fresh-session suggestion and a RemoteTrigger list/get guard. The SessionStart session check prints its context only in a build or land routine's session (CCR_TRIGGER_REPO set). Each does nothing elsewhere.",
+  "description": "swe-factory's hooks. The builder hooks (builder-guard, builder-stop) act only in a builder session (one with a builder marker, written by build-spec). The owner hooks (scripts/owner-hooks.mjs) act only in the owner's own sessions while a /swe-factory: (or old /ship:) command runs: a fresh-session suggestion and a RemoteTrigger list/get guard. The SessionStart session check prints its context only in a build or land routine's session (CCR_TRIGGER_REPO set). Each does nothing elsewhere.",
   "hooks": {
     "PreToolUse": [
       {
@@ -47,7 +47,7 @@
     ],
     "UserPromptExpansion": [
       {
-        "matcher": "^ship:",
+        "matcher": "^(swe-factory|ship):",
         "hooks": [
           {
             "type": "command",
