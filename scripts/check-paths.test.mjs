@@ -28,8 +28,8 @@ const base = {
   "agents/reviewer.md": "agent",
 };
 
-test("a ${CLAUDE_PLUGIN_ROOT}/, /tmp/ship/ or <root>/ path passes when it exists from the repo root", () => {
-  const root = fixture({ ...base, "skills/demo/SKILL.md": "Read `${CLAUDE_PLUGIN_ROOT}/references/github.md`, `/tmp/ship/references/running-skills.md` and `<root>/skills/demo/scripts/run.sh`." });
+test("a ${CLAUDE_PLUGIN_ROOT}/, /tmp/swe-factory/plugin/ or <root>/ path passes when it exists from the repo root", () => {
+  const root = fixture({ ...base, "skills/demo/SKILL.md": "Read `${CLAUDE_PLUGIN_ROOT}/references/github.md`, `/tmp/swe-factory/plugin/references/running-skills.md` and `<root>/skills/demo/scripts/run.sh`." });
   assert.deepEqual(check(root), []);
 });
 
@@ -112,6 +112,6 @@ test("the CLI exits 1 and prints file:line on a bad path, 0 when all resolve", (
   execFileSync("node", [join(here, "check-paths.mjs"), ok], { stdio: "pipe" });
 });
 
-test("this repository passes", () => {
-  assert.deepEqual(check(join(here, "..")), []);
+test("this repository's plugin passes", () => {
+  assert.deepEqual(check(join(here, "..", "plugin")), []);
 });

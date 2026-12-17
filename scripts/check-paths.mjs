@@ -1,29 +1,29 @@
 #!/usr/bin/env node
 // Checks that every path a skill or agent cites resolves where the skill runs.
 //
-//   node scripts/check-paths.mjs [repo root]
-//     Scans every *.md under skills/ and agents/ (fenced code blocks left out). In each
+//   node scripts/check-paths.mjs [plugin root]   (default: the repo's plugin/)
+//     Scans every *.md under the plugin's skills/ and agents/ (fenced code blocks left out). In each
 //     backticked span it checks the span's first word, and every word with a root prefix,
 //     when that word (after its prefix) starts with references/, skills/, lenses/, guides/,
 //     scripts/ or templates/. A path ends at the first space. Prints `file:line: <path>: <problem>`
 //     for each one that won't resolve, and exits 1 when there is any.
 //
 // Where a path resolves:
-//   ${CLAUDE_PLUGIN_ROOT}/…, /tmp/ship/… and <root>/… (the build routine's plugin root):
-//     from the repo root.
+//   ${CLAUDE_PLUGIN_ROOT}/…, /tmp/swe-factory/plugin/… and <root>/… (the build routine's plugin root):
+//     from the plugin root.
 //   ${CLAUDE_SKILL_DIR}/… and a bare path: in the citing file's own skill folder. A bare
 //     path that exists only at the repo root fails: the skill runs inside another project.
 // A bare word that is only a folder name (`skills/`) names a kind of file, not one to open, and is skipped.
 // A segment holding <…> or {{…}} is a placeholder: only the directory before it is checked.
 // A segment holding * is a glob: it passes when it matches at least one entry.
-// Paths starting with ~, / (other than /tmp/ship/), docs/, .github/ or http point into the
+// Paths starting with ~, / (other than /tmp/swe-factory/plugin/), docs/, .github/ or http point into the
 // user's project or machine and are ignored.
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const ROOT_PREFIXES = ["${CLAUDE_PLUGIN_ROOT}/", "/tmp/ship/", "<root>/"];
+const ROOT_PREFIXES = ["${CLAUDE_PLUGIN_ROOT}/", "/tmp/swe-factory/plugin/", "<root>/"];
 const SKILL_PREFIX = "${CLAUDE_SKILL_DIR}/";
 const CITED_DIRS = ["references/", "skills/", "lenses/", "guides/", "scripts/", "templates/"];
 const PLACEHOLDER = /<[^>]*>|\{\{[^}]*\}\}/;
@@ -113,7 +113,7 @@ export function check(root) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const root = process.argv[2] || join(dirname(fileURLToPath(import.meta.url)), "..");
+  const root = process.argv[2] || join(dirname(fileURLToPath(import.meta.url)), "..", "plugin");
   const problems = check(root);
   for (const p of problems) console.log(p);
   if (problems.length) {

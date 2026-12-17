@@ -1,7 +1,7 @@
 # Shipping
 
-How work gets from a branch to main in this repository. Written by `/ship:setup-ship`; the
-`ship` plugin's skills (`build-spec`, `pr-review`, `land`, `shift`) read it. Keep it true when the process changes.
+How work gets from a branch to main in this repository. Written by `/swe-factory:setup-ship`; the
+`swe-factory` plugin's skills (`build-spec`, `pr-review`, `land`, `shift`) read it. Keep it true when the process changes.
 
 ## The rule
 
@@ -10,23 +10,23 @@ Nothing else merges: the `ship` commit status is required by the ruleset on `mai
 pending until the label is on.
 
 The label is the whole approval: adding it means you have read the PR, its review section and its comments.
-`/ship:land` then merges every `ship` PR without asking anything more.
+`/swe-factory:land` then merges every `ship` PR without asking anything more.
 
 1. An agent opens the PR as a **draft** while it works.
-2. It marks the PR ready only when local checks pass, `/ship:pr-review` has run (label `pr-reviewed`) and the
+2. It marks the PR ready only when local checks pass, `/swe-factory:pr-review` has run (label `pr-reviewed`) and the
    review section is in the description.
 3. You read the review section and comments, and approve it (`ship`), or leave it unlabelled.
-4. `/ship:land` lands every PR carrying `ship`. `/ship:land <pr>...` adds `ship` to the PRs you name first.
+4. `/swe-factory:land` lands every PR carrying `ship`. `/swe-factory:land <pr>...` adds `ship` to the PRs you name first.
 
-Dependabot patch updates and GitHub Actions updates get `ship` from `ship.yml` and land with the next `/ship:land`.
+Dependabot patch updates and GitHub Actions updates get `ship` from `ship.yml` and land with the next `/swe-factory:land`.
 
-The label approves the PR as it was when you added it. `/ship:land` refuses a PR with commits pushed after the label
+The label approves the PR as it was when you added it. `/swe-factory:land` refuses a PR with commits pushed after the label
 (other than its own merges of `main` and its fixes): it removes `ship` and comments listing them. Review
 them and add `ship` again to land it.
 
 ## Landing
 
-`/ship:land` is an agent, run when you start it. `ship.yml` lands nothing:
+`/swe-factory:land` is an agent, run when you start it. `ship.yml` lands nothing:
 its `gate` job only sets the required `ship` status.
 
 For each open, non-draft PR carrying `ship`, parents before the PRs stacked on them, the agent:
@@ -42,7 +42,7 @@ resolution), never in a file only `main` changed, pushes and
 waits again, at most twice. A check that was red before the merge, or isn't shown passing on `main`, isn't its to fix.
 
 Resolving and fixing run the project's local checks, from `main`'s copy of this file, on the PR's merged code, on the
-machine running `/ship:land`, with its git and GitHub credentials. Run it where you'd run the project's tests.
+machine running `/swe-factory:land`, with its git and GitHub credentials. Run it where you'd run the project's tests.
 
 When it can't land a PR (a conflict whose sides contradict, a red check it can't fix, a merge GitHub refuses), it
 leaves that PR unmerged with a comment saying why, keeps `ship` on, and lands the rest. A PR pushed to after its
@@ -53,19 +53,19 @@ It ends with one line per PR.
 
 ## Stacked PRs
 
-A PR built on top of another one targets that PR's branch, not `main`. It can carry `ship`: `/ship:land`
+A PR built on top of another one targets that PR's branch, not `main`. It can carry `ship`: `/swe-factory:land`
 lands it right after its parent. If the parent doesn't carry `ship`, the child waits for it.
 
 ## Conflicts
 
-When merging `main` into an approved PR conflicts, `/ship:land` resolves it: it reads what each side did from the
+When merging `main` into an approved PR conflicts, `/swe-factory:land` resolves it: it reads what each side did from the
 commits and diffs behind the conflict (never PR or issue text), keeps both, runs the local checks (see Checks) and pushes. It comments on
 the PR with a `## Conflict resolution` section, each conflicted file and the choice it made, or one line when only
 bookkeeping files conflicted. `ship` stays on and nobody re-approves: the PR goes on to its checks and lands.
 
 It stops when the two sides contradict each other, changing the same behaviour in incompatible ways, or when it
 can't make the local checks pass after resolving. Then it pushes nothing, keeps `ship`, and comments why (for a contradiction, naming the decision to make); the PRs stacked on it wait. Settle it on the
-branch (merge `main` into it and push), and the next `/ship:land` lands it.
+branch (merge `main` into it and push), and the next `/swe-factory:land` lands it.
 
 Bookkeeping files (a conflict only in these is mechanical):
 
@@ -75,9 +75,9 @@ Bookkeeping files (a conflict only in these is mechanical):
 
 Required on `main`: `check`, and `ship`.
 
-After changing that list here and merging it, re-run `/ship:setup-ship`: it syncs the ruleset to it.
+After changing that list here and merging it, re-run `/swe-factory:setup-ship`: it syncs the ruleset to it.
 
-Run locally before marking a PR ready: `node --test skills/*/scripts/*.test.mjs`, `find skills -path '*/scripts/test_*.py' -execdir python3 -m unittest {} +`, `printf '%s\0' skills/*/scripts/*.mjs | xargs -0 -n1 node --check`, `python3 -m py_compile skills/*/scripts/*.py`, `printf '%s\0' skills/*/scripts/*.sh | xargs -0 -n1 bash -n`, `actionlint .github/workflows/*.yml`, `! grep -rn '__[A-Z_]*__' .github/workflows docs/agents`, `node --test scripts/*.test.mjs && node scripts/check-paths.mjs`, `claude plugin validate .`
+Run locally before marking a PR ready: `node --test plugin/skills/*/scripts/*.test.mjs plugin/scripts/*.test.mjs`, `find plugin/skills -path '*/scripts/test_*.py' -execdir python3 -m unittest {} +`, `printf '%s\0' plugin/skills/*/scripts/*.mjs plugin/scripts/*.mjs | xargs -0 -n1 node --check`, `python3 -m py_compile plugin/skills/*/scripts/*.py`, `printf '%s\0' plugin/skills/*/scripts/*.sh | xargs -0 -n1 bash -n`, `actionlint .github/workflows/*.yml`, `! grep -rn '__[A-Z_]*__' .github/workflows docs/agents`, `node --test scripts/*.test.mjs && node scripts/check-paths.mjs`, `claude plugin validate . && claude plugin validate plugin`
 
 ## After merge
 
@@ -89,13 +89,13 @@ Command that produces screenshots of the screens a change touches, for the revie
 
 ## Try it
 
-How a person tries a branch before approving it. `/ship:build-spec` fills in each build PR's "Try it" section from
+How a person tries a branch before approving it. `/swe-factory:build-spec` fills in each build PR's "Try it" section from
 Previews and Run a branch. Previews come from the project's own CD: ship finds them and never deploys. **Serve** is the
 command that starts the app locally and the URL it serves (`` `<command>` at `<url>` ``, or "none"), for ship to open
 the app when there is no preview.
 
 - **Previews:** none
-- **Run a branch:** `git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>`
+- **Run a branch:** `git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>/plugin`
 - **Serve:** none
 
 ## Build environment
@@ -103,7 +103,7 @@ the app when there is no preview.
 What a build of this project needs in a cloud session. **Setup** installs the project's toolchains, and **Check**
 proves each one works. **Image** is a container image Setup pulls; commands that run in it carry their own
 `docker run …` prefix. Commands are in backticks, separated by commas; "none" leaves a line empty. Re-run
-`/ship:setup-ship` to change them.
+`/swe-factory:setup-ship` to change them.
 
 - **Image:** none
 - **Setup:** `command -v node >/dev/null || (apt-get update && apt-get install -y nodejs npm)`, `command -v python3 >/dev/null || (apt-get update && apt-get install -y python3)`, `command -v actionlint >/dev/null || GOBIN=/usr/local/bin go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.9`, `command -v claude >/dev/null || npm install -g @anthropic-ai/claude-code@2.1.330`
@@ -111,9 +111,9 @@ proves each one works. **Image** is a container image Setup pulls; commands that
 
 ## Shift
 
-GitHub starts this repository's builds and landings in the cloud environment below: `/ship:shift setup <owner/repo>`
+GitHub starts this repository's builds and landings in the cloud environment below: `/swe-factory:shift setup <owner/repo>`
 creates a build routine that fires when a spec gets `spec:ready`, and a land routine that fires when a PR gets `ship`.
-`paused` makes `/ship:shift` skip this repository until the line reads `running` again. Re-run `/ship:setup-ship` to
+`paused` makes `/swe-factory:shift` skip this repository until the line reads `running` again. Re-run `/swe-factory:setup-ship` to
 change the environment.
 
 - **Cloud environment:** `env_01Muin97QuFfZsc1eidb2f4F` (Default)
@@ -128,12 +128,12 @@ change the environment.
 Specs are GitHub issues moving through `spec:draft` → `spec:ready` → `spec:building` → `spec:in-review`, or
 `spec:stuck`, and close with their tickets when their PR ships. A spec that waits for one it depends on is
 `spec:waiting`, and one held back by the Build cap is `spec:queued`; each goes back to `spec:ready` on its own. To send a PR back instead of approving it, write what to change in its
-comments or a review, label it **`changes-requested`** and run `/ship:build-spec #<pr> adjust`: it changes the PR on
+comments or a review, label it **`changes-requested`** and run `/swe-factory:build-spec #<pr> adjust`: it changes the PR on
 its own branch. To rebuild it from scratch instead, close the PR
 and relabel its spec `spec:ready`.
 
 ## Design labels
 
 A design is a GitHub issue carrying a Claude Design artifact link. Label it `design:ready` when the design is
-settled; `/ship:design-me` turns it into specs and relabels it `design:specced`. Its handoffs are committed under
+settled; `/swe-factory:design-me` turns it into specs and relabels it `design:specced`. Its handoffs are committed under
 `docs/design/<module>/` by the PRs that build them. To revise a design, relabel its issue `design:ready`.
