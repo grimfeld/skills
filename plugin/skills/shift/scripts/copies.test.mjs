@@ -150,6 +150,7 @@ test("run a branch: the command's steps after the worktree it makes, run in the 
   assert.deepEqual(runBranchSteps(RUN, "spec/7-x"), { build: ["npm install", "npm run build"], start: "npm run dev" });
   const own = "git fetch origin <branch> && git worktree add ../try-<branch> FETCH_HEAD && claude --plugin-dir ../try-<branch>";
   assert.deepEqual(runBranchSteps(own, "spec/7-x"), { build: [], start: "claude --plugin-dir ." });
+  assert.deepEqual(runBranchSteps(`${own}/plugin`, "spec/7-x"), { build: [], start: "claude --plugin-dir ./plugin" }, "this repo's plugin/ layout");
   assert.deepEqual(runBranchSteps("make run BRANCH=<branch>", "spec/7-x"), { build: [], start: "make run BRANCH=spec/7-x" });
   assert.equal(runBranchSteps(null, "spec/7-x"), null);
   assert.throws(() => runBranchSteps(RUN, "x;rm -rf ~"), /branch/);
