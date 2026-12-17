@@ -2,13 +2,13 @@
 process.env.TZ = "UTC"; // status prints local times: pin them
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { trustedStatuses } from "./statuses.mjs";
-import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, queuedLines, renderStatus, nextPass, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS } from "./supervise.mjs";
+import { buildPr, waitingOnCi, classifyBuild, classifyBuilds, ownerWaits, queuedLines, renderStatus, nextPass, STALL_MS, START_GRACE_MS, CLOUD_QUIET_MS, HEARTBEAT_DEAD_MS, readerLogin } from "./supervise.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shift.mjs");
 const NOW = new Date("2026-12-08T12:00:00Z");
@@ -125,6 +125,73 @@ test("supervise: a spec:building cloud build with no status and no PR push for 4
   // Waiting on CI is not stalled.
   const ci = { ...pr, updated_at: ago(250), checks: [{ name: "test", status: "in_progress" }] };
   assert.equal(classify(issue(11, ["spec:building"], [cloudDispatch(300)]), { pr: ci }).phase, "ci");
+});
+
+// A builder's dispatch whose heartbeat.mjs last refreshed `beat` minutes ago.
+const beating = (min, beat, author_association = "MEMBER", login = "owner") => ({ ...marked({ status: "dispatched", shift: "shift", host: "cloud", session: "cse_1", heartbeat: ago(beat) }, ago(min), author_association), login });
+// The shift reads as `owner`, the login the build routines post as.
+const classifyAs = (i, ctx = {}) => classify(i, { login: "owner", ...ctx });
+
+test("supervise: a cloud build with a fresh heartbeat is running, checked, whatever its age", () => {
+  assert.equal(HEARTBEAT_DEAD_MS, 60 * 60_000);
+  const b = classifyAs(issue(20, ["spec:building"], [beating(180, 15)]));
+  assert.equal(b.state, "running");
+  assert.equal(b.checked, true);
+  assert.match(b.why, /heartbeat 15 min ago/);
+  // Still spec:ready (slicing, or a long Setup): its heartbeat shows it started.
+  assert.equal(classifyAs(issue(20, ["spec:ready"], [beating(90, 10)])).state, "running");
+  // Alive but quiet for 4 hours is still stalled, as before.
+  assert.equal(classifyAs(issue(20, ["spec:building"], [beating(300, 10)])).state, "stalled");
+});
+
+test("supervise: a cloud build whose heartbeat is over an hour old, with no push, status or CI since, is crashed", () => {
+  const b = classifyAs(issue(21, ["spec:building"], [beating(180, 61)]));
+  assert.equal(b.state, "crashed");
+  assert.equal(b.checked, true);
+  assert.match(b.why, /no heartbeat for 61 min/);
+  assert.equal(classifyAs(issue(21, ["spec:building"], [beating(180, 59)])).state, "running");
+  // Still spec:ready: crashed too, not "may not have started".
+  assert.equal(classifyAs(issue(21, ["spec:ready"], [beating(180, 90)])).state, "crashed");
+  // Waiting on CI: running.
+  const pr = { number: 40, head: "spec/21-x", updated_at: ago(120), checks: [{ name: "test", status: "in_progress" }] };
+  assert.equal(classifyAs(issue(21, ["spec:building"], [beating(180, 90)]), { pr }).phase, "ci");
+  // A push since: running.
+  assert.equal(classifyAs(issue(21, ["spec:building"], [beating(180, 90)]), { pr: { ...pr, updated_at: ago(30), checks: [] } }).state, "running");
+  // The shift recovered it since: its clock restarts.
+  assert.equal(classifyAs(issue(21, ["spec:building"], [beating(180, 90)]), { recoveredAt: ago(20) }).state, "running");
+  // A report since: the report.
+  assert.equal(classifyAs(issue(21, ["spec:building"], [beating(180, 90), marked({ status: "ready", pr: 40 }, ago(80))])).state, "ready");
+});
+
+test("supervise: a heartbeat counts only in a trusted dispatch; without one, the 4-hour rule stays", () => {
+  // An untrusted author's dispatched comment is no build at all, heartbeat or not.
+  assert.equal(classifyAs(issue(22, ["spec:building"], [beating(180, 90, "NONE")])), null);
+  // A trusted dispatch with no heartbeat field (an older builder): a guess until 4 hours, then stalled; never crashed.
+  const old = classifyAs(issue(22, ["spec:building"], [cloudDispatch(180)]));
+  assert.equal(old.state, "running");
+  assert.equal(old.checked, false);
+  assert.equal(classifyAs(issue(22, ["spec:building"], [cloudDispatch(241)])).state, "stalled");
+  // A later dispatch without a heartbeat replaces an older one's stale heartbeat.
+  assert.equal(classifyAs(issue(22, ["spec:building"], [beating(300, 200), cloudDispatch(30)])).checked, false);
+  // A forged stale heartbeat: another collaborator's (or member's) dispatched comment, GitHub naming its author.
+  // It never reads as crashed: no recovery, and the dispatch keeps the 4-hour rule.
+  for (const assoc of ["COLLABORATOR", "MEMBER", "OWNER"]) {
+    const forged = classifyAs(issue(22, ["spec:building"], [beating(180, 170, assoc, "mallory")]));
+    assert.equal(forged.state, "running", assoc);
+    assert.equal(forged.checked, false, assoc);
+    assert.equal(classifyAs(issue(22, ["spec:building"], [beating(300, 290, assoc, "mallory")])).state, "stalled", assoc);
+  }
+  // Its login is GitHub's, never the comment's text: a body claiming a login changes nothing.
+  const claims = { ...beating(180, 170, "COLLABORATOR", "mallory"), body: `<!-- night-shift ${JSON.stringify({ status: "dispatched", host: "cloud", session: "cse_1", heartbeat: ago(170), login: "owner" })} -->` };
+  assert.equal(classifyAs(issue(22, ["spec:building"], [claims])).checked, false);
+  // A comment with no login, or a reader whose login gh can't give: no heartbeat counts.
+  assert.equal(classifyAs(issue(22, ["spec:building"], [{ ...beating(180, 170), login: undefined }])).checked, false);
+  assert.equal(classify(issue(22, ["spec:building"], [beating(180, 170)]), { login: () => null }).checked, false);
+  // The login may come as a function, asked only when a heartbeat needs it.
+  assert.equal(classify(issue(22, ["spec:building"], [beating(180, 170)]), { login: () => "owner" }).state, "crashed");
+  // A heartbeat that isn't a time is no heartbeat.
+  const bad = marked({ status: "dispatched", host: "cloud", session: "cse_1", heartbeat: "soon" }, ago(180));
+  assert.equal(classifyAs(issue(22, ["spec:building"], [bad])).checked, false);
 });
 
 test("supervise: a cloud build dispatched before a usage-limit stop in shift.log, with no report since, is limit", () => {
@@ -291,6 +358,20 @@ test("trusted statuses carry a status's PR number", () => {
   const [s] = trustedStatuses({ comments: [marked({ status: "stuck", pr: 12 }, ago(1))] });
   assert.equal(s.pr, 12);
   assert.equal(trustedStatuses({ comments: [marked({ status: "stuck", pr: "x" }, ago(1))] })[0].pr, null);
+});
+
+test("supervise: the reader's login is pass.json's, else the shift's own gh api user, asked once and only when needed", () => {
+  assert.equal(readerLogin({ login: "owner" })(), "owner");
+  const dir = mkdtempSync(join(tmpdir(), "supervise-gh-"));
+  const bin = join(dir, "gh");
+  const count = join(dir, "calls");
+  writeFileSync(bin, `#!/bin/sh\necho x >> ${count}\n[ "$2" = user ] && echo owner && exit 0\nexit 1\n`, { mode: 0o755 });
+  const get = readerLogin({}, { ...process.env, SHIP_GH: bin });
+  assert.equal(get(), "owner");
+  assert.equal(get(), "owner");
+  assert.equal(readFileSync(count, "utf8").trim().split("\n").length, 1);
+  writeFileSync(bin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.equal(readerLogin({}, { ...process.env, SHIP_GH: bin })(), null);
 });
 
 test("status: the specs the Build cap holds back, priority:high first, then the oldest", () => {

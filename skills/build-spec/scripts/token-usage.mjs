@@ -36,7 +36,8 @@
 //     Run by a builder as it starts (or comes back to) spec <n>, and at each phase of
 //     its work (build, check, review, fix-1, …: lowercase, digits and -, at most 20).
 //     Prints {"mark":"<n>"} (with "phase") and nothing else: count reads the call
-//     from the transcript.
+//     from the transcript. It also restarts this session's heartbeat loop if it died
+//     (heartbeat.mjs ensure), so each phase start revives it.
 //
 //   rows --specs 650,657 [--repo <owner/repo>] [--from <dir>]
 //     Prints the array price reads, one row per spec,
@@ -67,6 +68,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { REPORT_STATUSES, TRUSTED_AUTHORS, statusJson } from "../../shift/scripts/statuses.mjs";
+import { ensureHeartbeat } from "./heartbeat.mjs";
 
 const FIELDS = ["in", "out", "cache_read", "cache_write_5m", "cache_write_1h"];
 
@@ -399,6 +401,7 @@ function mark(opts) {
   const m = /^#?(\d+)$/.exec(opts._[1] ?? "");
   const phase = opts._[2];
   if (!m || opts._.length > 3 || (phase !== undefined && !PHASE.test(phase))) throw new Error("usage: token-usage.mjs mark <n> [<phase>]");
+  try { ensureHeartbeat(); } catch { /* the heartbeat never blocks a mark */ }
   return phase ? { mark: m[1], phase } : { mark: m[1] };
 }
 
