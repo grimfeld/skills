@@ -21,6 +21,7 @@ Use your judgement for the mechanics. These are the hard limits:
 - Never start a second build on a branch whose session may still push: a `stalled` build is reported, not rebuilt.
 - Builds carry no connectors.
 - During a pass, ask the owner nothing: what needs them goes in the report, a notification and the dashboard.
+- Never call `RemoteTrigger` `list`, `get`, `list_runs` or `get_run_log`: their answers stay in the session and are re-read every turn. A repo's routines are the ids `routines <owner/repo>` prints. The plugin's owner hook denies those four while a `/ship:` command runs; a denial is this rule, not an error to work around.
 - Keep the shift's state in `~/.ship/shift/` (`$SHIP_HOME` moves `~/.ship`), never in a repository.
 
 Use `gh api` as `${CLAUDE_PLUGIN_ROOT}/references/github.md` says, naming `<owner>/<repo>` in every call: the shift runs outside any clone, with the owner's own `gh` login.
