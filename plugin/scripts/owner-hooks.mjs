@@ -5,9 +5,8 @@
 //
 //   owner-hooks.mjs prompt < hook-input.json
 //       UserPromptSubmit and UserPromptExpansion. Records which command the session is running, in
-//       <dir>/<session id>.json: a `/swe-factory:<name>` prompt (or the expansion of `swe-factory:<name>`) makes it `swe-factory:<name>`, and
-//       the same with `ship:`, the old name;
-//       any other slash command (`/name` or `/plugin:name`, then a space or the end) clears it; plain text, a prompt
+//       <dir>/<session id>.json: a `/swe-factory:<name>` prompt (or the expansion of `swe-factory:<name>`) makes it
+//       `swe-factory:<name>`. The plugin's old prefix, `ship:`, counts the same way. Any other slash command (`/name` or `/plugin:name`, then a space or the end) clears it; plain text, a prompt
 //       starting with a path (`/tmp/x is full`) and notifications leave it as it is. When a ship command starts
 //       and the session's context is already over the threshold, it prints, once per session, a `systemMessage`
 //       suggesting a fresh session. It never blocks, and never adds to Claude's context.

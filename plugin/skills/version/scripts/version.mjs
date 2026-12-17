@@ -5,6 +5,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { PLUGIN_KEYS } from "../../shift/scripts/session-check.mjs";
 
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 // Never prompt for credentials (ls-remote against a private or moved remote): fail fast instead.
@@ -26,10 +27,10 @@ function readRegistry(config) {
   } catch { return { path, unreadable: true }; }
 }
 
-// swe-factory@* (or ship@*, its old name) registry entries installed at root; entries that aren't arrays or lack a string installPath are skipped.
+// swe-factory@* (or ship@*, its old name: session-check.mjs's PLUGIN_KEYS) registry entries installed at root; entries that aren't arrays or lack a string installPath are skipped.
 function registryHits(plugins, root) {
   return Object.entries(plugins)
-    .filter(([key, entries]) => (key.startsWith("swe-factory@") || key.startsWith("ship@")) && Array.isArray(entries))
+    .filter(([key, entries]) => PLUGIN_KEYS.some((p) => key.startsWith(p)) && Array.isArray(entries))
     .flatMap(([key, entries]) => entries.map((e) => ({ key, ...e })))
     .filter((e) => typeof e.installPath === "string" && real(e.installPath) === real(root));
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -151,4 +151,12 @@ test("the script prints the deny as JSON and exits 0, and allows on bad input", 
   const bad = run("remote-trigger", "not json");
   assert.equal(bad.status, 0);
   assert.equal(bad.stdout, "");
+});
+
+test("hooks.json: the UserPromptExpansion matcher takes swe-factory: and ship: commands, and nothing else", () => {
+  const hooks = JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")).hooks;
+  const matcher = new RegExp(hooks.UserPromptExpansion[0].matcher);
+  for (const name of ["swe-factory:land", "ship:shift"]) assert.ok(matcher.test(name), name);
+  for (const name of ["loop", "factory:land", "other:ship:land", "swe-factoryx:land"]) assert.ok(!matcher.test(name), name);
+  assert.match(hooks.UserPromptExpansion[0].hooks[0].command, /owner-hooks\.mjs" prompt$/);
 });

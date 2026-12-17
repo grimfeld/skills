@@ -271,7 +271,8 @@ export function dependsOn(body) {
 }
 
 // The specs a spec waits on: every "**Depends on:**" line of its body, wherever it is (build-spec's
-// waiting.mjs dependsOn, the rule that keeps a spec waiting and that the shift's Close marks dependents by).
+// waiting.mjs dependsOn, the rule that keeps a spec waiting and that the shift's Close finds dependents by).
+// A copy, not an import: board.mjs imports nothing, since the page inlines it; board.test.mjs checks the two agree.
 // → the numbers, each once.
 export function waitsOn(body) {
   const out = new Set();
@@ -283,8 +284,9 @@ export function waitsOn(body) {
 }
 
 // The open specs a spec holds up: those any of whose Depends on lines names it, wherever the line is
-// (waitsOn), the rule the shift's Close (answers.mjs applyClose) marks dependents by, so a Decide row's
-// "blocks" list is what Close would mark. issues: one project's, as yourMove takes them.
+// (waitsOn), the rule the shift's Close (answers.mjs applyClose) finds dependents by, so a Decide row's
+// "blocks" list is every spec Close acts on: it marks the waiting, ready and queued ones stuck, comments
+// on the stuck ones, and notes the drafts and those building or in review. issues: one project's, as yourMove takes them.
 // → [{ number, url }], in number order, the spec itself never.
 export function blockedSpecs(project, n, issues) {
   const out = [];
