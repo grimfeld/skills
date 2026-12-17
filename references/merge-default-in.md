@@ -78,7 +78,7 @@ Without `gh` (the GitHub MCP tools can't keep PR titles and bodies out), don't r
    <marker {"status":"stopped","reason":"conflict"}>
    <caller>: merging `<default>` into this PR conflicts in <files>. I resolved it, but couldn't make the local checks pass (`<check>`: <what fails>), so I pushed nothing. Merge `<default>` into it yourself and push. <note>
    ```
-6. **Commit and push.** Commit the merge (`git commit -q -F <file>`) with the message `Merge <default> into <head>`, a blank line, then one line per conflicted file saying how you resolved it. Push as in "Merge in" (`git push -q origin HEAD:refs/heads/<head>`). A rejected push means someone pushed meanwhile: start "Merge in" again, once, resolving again. If it's rejected again, use the caller's stop with reason `push-rejected`.
+6. **Commit and push.** Commit the merge (`git commit -q -F <file>`) with the message `Merge <default> into <head>`, a blank line, then one line per conflicted file saying how you resolved it. Push as in "Merge in" (`git push -q origin HEAD:refs/heads/<head>`). A rejected push means someone pushed meanwhile: start "Merge in" again, once, from the new head (doing what the caller's start says for a new head first), resolving again. If it's rejected again, use the caller's stop with reason `push-rejected`.
 7. **Comment** on the PR with what you chose (this isn't a stop):
 
    ```
