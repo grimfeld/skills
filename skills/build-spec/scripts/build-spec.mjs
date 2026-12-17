@@ -77,7 +77,7 @@
 //        [--projects <dir>]
 //     What this session cost, per spec (token-usage.mjs count, priced with prices.json): it adds "tokens",
 //     "session_shared" and "phases" ({phase: {usd, turns, cold_writes}}) to the spec's latest status comment
-//     (the trusted `night-shift` report), and puts the session in the PR's build:cost section: one line per
+//     (the trusted `night-shift` report) written by this gh login, never another author's, and puts the session in the PR's build:cost section: one line per
 //     session (replaced when the same session runs cost again) and the running total. A count that fails, or a
 //     spec no message matched, is "cost not reported (<why>)" in both. Without --pr it finds the open PR whose
 //     head is spec/<n>- or fix/<n>- in this repository. Prints {specs: {<n>: {usd, comment, pr, reason}}}.
@@ -794,14 +794,18 @@ function cost(o) {
     reason = `token count failed: ${e.message}`;
   }
   const session = counted?.session ?? o.session ?? process.env.CLAUDE_CODE_SESSION_ID ?? "unknown";
+  let me = null;
+  try { me = ghJson(["api", "user", "--jq", "{login}"]).login; } catch { /* edit no comment */ }
   const out = { specs: {} };
   for (const n of specs) {
     const work = workDir(n);
     const entry = costEntry({ session, mode, date, counted, n: String(n), prices, reason });
     const res = { usd: entry.usd, comment: null, pr: null, reason: entry.reason ?? null, errors: [] };
     try {
-      const comments = ghLines(["api", "--paginate", `repos/${repo}/issues/${n}/comments?per_page=100`, "--jq", ".[] | {id, created_at, author_association, body} | @json"]);
-      const report = latestReport(comments);
+      if (!me) fail("no GitHub login to find this session's own status comment");
+      const comments = ghLines(["api", "--paginate", `repos/${repo}/issues/${n}/comments?per_page=100`, "--jq", ".[] | {id, created_at, author_association, login: .user.login, body} | @json"]);
+      // Only this session's own login's report: never edit a comment another author wrote.
+      const report = latestReport(comments.filter((c) => c.login === me));
       if (report) {
         const json = { ...statusJson(report.body), tokens: counted?.specs?.[n] ?? null };
         if (counted) json.session_shared = counted.shared;

@@ -190,7 +190,7 @@ const fileArg = args.find((a) => a.startsWith("body=@"));
 const file = fileArg ? fs.readFileSync(fileArg.slice(6), "utf8") : null;
 const x = args.indexOf("-X");
 const method = args[0] === "pr" ? "PR" : x >= 0 ? args[x + 1] : args.some((a) => a === "-f" || a === "-F") ? "POST" : "GET";
-const path = args[0] === "pr" ? args.slice(1, 3).join(" ") : args.find((a) => a.startsWith("repos/"));
+const path = args[0] === "pr" ? args.slice(1, 3).join(" ") : args.find((a) => a.startsWith("repos/")) ?? args[1];
 const key = method + " " + path;
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ key, args, input, file }) + "\\n");
 const map = JSON.parse(fs.readFileSync(${JSON.stringify(mapFile)}, "utf8"));
@@ -518,9 +518,11 @@ test("cli cost: tokens into the status comment and the session into the PR's Bui
   ].join("\n"));
   const old = renderCost([{ session: "sess-old", mode: "build", date: "2026-12-16", usd: 3, turns: 10, phases: {} }]);
   const body = `${PR_BODY(SHA).replace("<!-- pr-review:start -->", `${old}\n\n<!-- pr-review:start -->`)}`;
-  const report = { id: 90, created_at: "2026-12-17T00:00:00Z", author_association: "OWNER", body: statusComment({ status: "ready", pr: 20 }, "night-shift: ready for review: u.") };
+  const report = { id: 90, created_at: "2026-12-17T00:00:00Z", author_association: "OWNER", login: "builder", body: statusComment({ status: "ready", pr: 20 }, "night-shift: ready for review: u.") };
+  const others = { id: 95, created_at: "2026-12-17T01:00:00Z", author_association: "OWNER", login: "someone-else", body: statusComment({ status: "stuck" }, "night-shift: stuck: u.") };
   const gh = fakeGh({
-    [`GET ${R}/issues/5/comments?per_page=100`]: [report],
+    "GET user": { login: "builder" },
+    [`GET ${R}/issues/5/comments?per_page=100`]: [report, others],
     [`PATCH ${R}/issues/comments/90`]: { id: 90 },
     [`GET ${R}/pulls?state=open&per_page=100`]: [{ number: 20 }],
     [`GET ${R}/pulls/20`]: { number: 20, body },
@@ -541,8 +543,9 @@ test("cli cost: tokens into the status comment and the session into the PR's Bui
 
 test("cli cost: a session with no transcript says cost not reported, in the comment and the PR", () => {
   const projects = mkdtempSync(join(tmpdir(), "build-spec-projects-"));
-  const report = { id: 91, created_at: "2026-12-17T00:00:00Z", author_association: "OWNER", body: statusComment({ status: "stuck" }, "night-shift: stuck: u.") };
+  const report = { id: 91, created_at: "2026-12-17T00:00:00Z", author_association: "OWNER", login: "builder", body: statusComment({ status: "stuck" }, "night-shift: stuck: u.") };
   const gh = fakeGh({
+    "GET user": { login: "builder" },
     [`GET ${R}/issues/5/comments?per_page=100`]: [report],
     [`PATCH ${R}/issues/comments/91`]: { id: 91 },
     [`GET ${R}/pulls/21`]: { number: 21, body: "Closes #5\n" },

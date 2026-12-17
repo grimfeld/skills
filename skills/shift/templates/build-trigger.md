@@ -55,6 +55,6 @@ Follow the skill to its end. Then, under the PR's **Environment notes** section,
 
 ## 5. Count what it cost
 
-Only this session can count its tokens: its transcript leaves with it. `build-spec` and `fix-me` count them at their End step with `build-spec.mjs cost`, which adds them to the issue's latest `night-shift` status comment and writes the session's cost into the PR's **Build cost** section. If the skill stopped before its End step, run it yourself: `node <root>/skills/build-spec/scripts/build-spec.mjs cost --specs "<n>" --mode <build|resume|fix>`. Never add up or estimate tokens yourself.
+Only this session can count its tokens: its transcript leaves with it. `build-spec` and `fix-me` count them at their End step with `build-spec.mjs cost`, which adds them to the issue's latest `night-shift` status comment by this session's own GitHub login (never another author's) and writes the session's cost into the PR's **Build cost** section. If the skill stopped before its End step, run it yourself: `node <root>/skills/build-spec/scripts/build-spec.mjs cost --specs "<n>" --mode <build|resume|fix>`. Never add up or estimate tokens yourself.
 
 A later turn that works on the spec again first runs `node <root>/skills/build-spec/scripts/token-usage.mjs mark <n>`, so the count splits the session right, and ends with the same `cost` command: it replaces this session's line in the PR and the tokens in the comment.
