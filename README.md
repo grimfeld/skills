@@ -348,7 +348,7 @@ Then it shows every file and GitHub setting, and on one yes writes:
 
 - **Stack:** an ADR, `docs/adr/0001-<slug>.md`, with the alternatives and why each lost, and a scaffold from the stack's official generator.
 - **MVP:** `docs/product.md` (problem, users, scope, out of scope, the project-wide decisions), and one `spec:draft` issue per feature holding what was settled and its open questions, for `/ship:spec-me #<n>`.
-- **Harness:** `CONSTRAINTS.md` with its check tiers and floor guard; commit hooks for the stack (Husky and lint-staged for JS/TS, `pre-commit` for Python, lefthook otherwise; tests run on pre-push); a guardrail hook in `.claude/settings.json` that blocks force-pushes, pushes to the default branch, `reset --hard`, `clean -f`, `branch -D`, `checkout .`, `restore .` and `commit --no-verify`, but lets builders push their branches; a security baseline (`.env.example`, secrets and dependency scans, Dependabot).
+- **Harness:** `CONSTRAINTS.md` with its check tiers and floor guard; commit hooks for the stack (Husky and lint-staged for JS/TS, `pre-commit` for Python, lefthook otherwise; tests run on pre-push); a guardrail hook in `.claude/settings.json` (Node, sharing its git-command rules with the plugin's builder guard through `skills/build-spec/scripts/git-rules.mjs`, copied into the project) that blocks force-pushes, pushes to the default branch, `reset --hard`, `clean -f`, `branch -D`, `checkout .`, `restore .` and `commit --no-verify`, but lets builders push their branches; a security baseline (`.env.example`, secrets and dependency scans, Dependabot).
 - **CI/CD:** `ci.yml` with one required job, `check`, on every PR, actions pinned to SHAs; deploys and previews through the host's Git integration.
 - **Context:** `CLAUDE.md`, and path rules where the stack has distinct parts.
 
@@ -473,7 +473,7 @@ Cloud sessions don't install the plugins a repository enables in `.claude/settin
 
 ## Credits
 
-The lenses in `skills/pr-review/lenses/`, the guides in `skills/project-me/guides/` and `skills/project-me/scripts/block-dangerous-git.sh` are condensed adaptations of MIT-licensed skills:
+The lenses in `skills/pr-review/lenses/`, the guides in `skills/project-me/guides/` and `skills/project-me/scripts/block-dangerous-git.mjs` are condensed adaptations of MIT-licensed skills:
 
 - [mattpocock/skills](https://github.com/mattpocock/skills): Copyright (c) 2026 Matt Pocock
 - [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills): Copyright (c) 2025 Addy Osmani

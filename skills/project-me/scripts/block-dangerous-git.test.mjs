@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "block-dangerous-git.sh");
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, "block-dangerous-git.mjs");
 
 const git = (cwd, ...args) => {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -28,7 +29,7 @@ function repo({ branch = "feature", pushed = true } = {}) {
 }
 
 const run = (cwd, command) =>
-  spawnSync("bash", [SCRIPT], { cwd, input: JSON.stringify({ tool_input: { command } }), encoding: "utf8" });
+  spawnSync(process.execPath, [SCRIPT], { cwd, input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd }), encoding: "utf8" });
 
 test("blocks destructive commands", () => {
   const dir = repo();
@@ -46,7 +47,7 @@ test("blocks destructive commands", () => {
       "git push origin main",
       "git push origin HEAD:main",
       "git push -u origin feature:refs/heads/main",
-      "cd sub && git push origin main",
+      "cd . && git push origin main",
       "git -C . push origin main",
       "git reset --hard HEAD~1",
       "git clean -fd",
@@ -57,6 +58,9 @@ test("blocks destructive commands", () => {
       "git restore .",
       "git commit --no-verify -m wip",
       "git commit -nm wip",
+      "bash -c 'git push --force origin feature'",
+      "sudo git reset --hard",
+      "git branch --delete --force feature",
     ]) {
       const r = run(dir, command);
       assert.equal(r.status, 2, `${command} should be blocked`);
@@ -84,6 +88,8 @@ test("allows everyday commands, pushing a branch included", () => {
       "git commit -m 'add a feature'",
       "git commit --amend -m x",
       "npm test",
+      "git commit -m 'never use git push --force' -m 'or -n'",
+      "cat <<'EOF'\ngit push --force origin main\nEOF",
       "",
     ]) {
       assert.equal(run(dir, command).status, 0, `${command} should be allowed`);
@@ -123,4 +129,18 @@ test("reads the default branch from origin/HEAD", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("git-rules.mjs is an exact copy of the plugin's shared module", () => {
+  // project-me installs this folder's copy into the project; build-spec's builder guard uses the original.
+  const copy = readFileSync(join(HERE, "git-rules.mjs"), "utf8");
+  const original = readFileSync(join(HERE, "../../build-spec/scripts/git-rules.mjs"), "utf8");
+  assert.equal(copy, original, "skills/project-me/scripts/git-rules.mjs differs from skills/build-spec/scripts/git-rules.mjs: copy the latter over the former");
+});
+
+test("non-Bash tools and unreadable input are allowed", () => {
+  const r = spawnSync(process.execPath, [SCRIPT], { input: "not json", encoding: "utf8" });
+  assert.equal(r.status, 0);
+  const t = spawnSync(process.execPath, [SCRIPT], { input: JSON.stringify({ tool_name: "Read", tool_input: { command: "git push --force" } }), encoding: "utf8" });
+  assert.equal(t.status, 0);
 });

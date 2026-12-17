@@ -11,7 +11,7 @@ What `git-guardrails-claude-code` sets up, adapted to the ship pipeline. Upstrea
 
 ## The ship difference
 
-Upstream blocks every `git push`. In a ship project the builders push their PR branches from cloud sessions that load this same `.claude/settings.json`, so blocking every push would stop every build. `${CLAUDE_SKILL_DIR}/scripts/block-dangerous-git.sh` keeps upstream's list and narrows the push rule: pushing a branch is allowed; force-pushing, mirror, all-branch and delete pushes, and pushing to the default branch are blocked (the first push of a new repository's default branch is let through). It also blocks `git commit --no-verify`, which would skip the hooks that enforce `CONSTRAINTS.md`. Its header lists exactly what it blocks.
+Upstream blocks every `git push`. In a ship project the builders push their PR branches from cloud sessions that load this same `.claude/settings.json`, so blocking every push would stop every build. `${CLAUDE_SKILL_DIR}/scripts/block-dangerous-git.mjs` keeps upstream's list and narrows the push rule: pushing a branch is allowed; force-pushing, mirror, all-branch and delete pushes, and pushing to the default branch are blocked (the first push of a new repository's default branch is let through). It also blocks `git commit --no-verify`, which would skip the hooks that enforce `CONSTRAINTS.md`. Its header lists exactly what it blocks. Its push rules and command parsing come from `${CLAUDE_SKILL_DIR}/scripts/git-rules.mjs`, a copy of the module the plugin's own builder guard uses, so the two guards read a git command the same way.
 
 ## Scope
 
@@ -19,21 +19,21 @@ Project scope only (`.claude/settings.json`), never the owner's global settings:
 
 ## Install
 
-1. Copy the script to `.claude/hooks/block-dangerous-git.sh`, executable.
+1. Copy `${CLAUDE_SKILL_DIR}/scripts/block-dangerous-git.mjs` and `${CLAUDE_SKILL_DIR}/scripts/git-rules.mjs` into `.claude/hooks/`, side by side. They need Node and nothing from the plugin; for a stack without Node, the Build environment's Setup installs it (`command -v node >/dev/null || …`), and the plan says why. Without Node the hook fails open, with an error, rather than blocking every command.
 2. Merge into `.claude/settings.json`, keeping every other key and hook:
 
    ```json
-   {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/block-dangerous-git.sh"}]}]}}
+   {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-dangerous-git.mjs\"", "timeout": 10}]}]}}
    ```
 
-   Skip it when a `PreToolUse` hook's command already names `block-dangerous-git.sh`.
+   Skip it when a `PreToolUse` hook's command already names `block-dangerous-git.mjs`.
 3. Upstream's last question, adding or removing patterns, is a default here: the list as shipped. The owner edits the copy later if they want.
 
 ## Check
 
 ```
-echo '{"tool_input":{"command":"git push --force origin main"}}' | .claude/hooks/block-dangerous-git.sh   # exits 2, BLOCKED on stderr
-echo '{"tool_input":{"command":"git push origin feature"}}' | .claude/hooks/block-dangerous-git.sh        # exits 0
+echo '{"tool_input":{"command":"git push --force origin main"}}' | node .claude/hooks/block-dangerous-git.mjs   # exits 2, BLOCKED on stderr
+echo '{"tool_input":{"command":"git push origin feature"}}' | node .claude/hooks/block-dangerous-git.mjs        # exits 0
 ```
 
 Run both after installing. The foundation push still goes through once the guard is installed: it lets a default branch the remote doesn't have yet be pushed.
