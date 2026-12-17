@@ -1,5 +1,5 @@
 {
-  "description": "ship's builder hooks: they act only in a builder session (one with a builder marker, written by build-spec) and do nothing elsewhere.",
+  "description": "ship's hooks. The builder hooks (builder-guard, builder-stop) act only in a builder session (one with a builder marker, written by build-spec). The owner hooks (scripts/owner-hooks.mjs) act only in the owner's own sessions while a /ship: command runs: a fresh-session suggestion and a RemoteTrigger list/get guard. Each does nothing elsewhere.",
   "hooks": {
     "PreToolUse": [
       {
@@ -11,6 +11,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "RemoteTrigger",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/owner-hooks.mjs\" remote-trigger",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -20,6 +30,29 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/build-spec/scripts/builder-stop.mjs\"",
             "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/owner-hooks.mjs\" prompt",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "^ship:",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/owner-hooks.mjs\" prompt",
+            "timeout": 5
           }
         ]
       }
