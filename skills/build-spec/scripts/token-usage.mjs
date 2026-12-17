@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Token usage of ship's builds: what each spec cost.
+// rows, price and prices.json: called from build-spec's cost step (#424).
 //
 //   count --specs 602,603 [--session <id>] [--projects <dir>]
 //     Run by a builder in its cloud session. Reads this session's transcript and

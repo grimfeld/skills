@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toolOf, scrub, lastLine, checkEnvironment, environmentComment, parseBuildEnvironment, ENVIRONMENT_DEFAULTS } from "./environment-check.mjs";
+import { toolOf, scrub, lastLine, checkEnvironment, environmentComment, environmentLabels, parseBuildEnvironment, ENVIRONMENT_DEFAULTS } from "./environment-check.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "environment-check.mjs");
 const MARKER = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/;
@@ -184,6 +184,13 @@ test("environmentComment refuses a result that didn't fail", () => {
   assert.throws(() => environmentComment({ result: "passed", failed: null }, {}), /failed/);
 });
 
+test("environmentLabels: a failed check moves a spec:ready spec to spec:stuck (the check runs before the relabel to spec:building)", () => {
+  assert.deepEqual(environmentLabels(["spec:ready", "bug"]), { remove: ["spec:ready"], add: ["spec:stuck"] });
+  assert.deepEqual(environmentLabels(["spec:building"]), { remove: ["spec:building"], add: ["spec:stuck"] });
+  assert.deepEqual(environmentLabels(["spec:waiting"]), { remove: ["spec:waiting"], add: ["spec:stuck"] });
+  assert.deepEqual(environmentLabels(["spec:stuck"]), { remove: [], add: [] });
+});
+
 const cli = (args, input, cwd) => spawnSync(process.execPath, [script, ...args], { input, encoding: "utf8", cwd });
 
 test("CLI run: reads shipping.md on stdin, runs the checks in bash, prints the result; exit 1 when it fails", () => {
@@ -296,4 +303,10 @@ test("environment: this repo's shipping.md declares an environment for every too
     assert.ok(out.check.some((c) => c.startsWith(`${tool} `)), `a Check command for ${tool}`);
     assert.ok(out.setup.some((c) => c.includes(tool)), `a Setup command for ${tool}`);
   }
+});
+
+test("CLI labels: prints the relabel for a spec:ready spec", () => {
+  const r = cli(["labels", "spec:ready"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { remove: ["spec:ready"], add: ["spec:stuck"] });
 });

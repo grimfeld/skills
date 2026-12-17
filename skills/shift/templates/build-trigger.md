@@ -56,6 +56,6 @@ Follow the skill to its end. Then, under the PR's **Environment notes** section,
 Only this session can count its tokens: its transcript leaves with it. After the skill's End step, and again at the end of any later turn that did work:
 
 1. Run `node <root>/skills/build-spec/scripts/token-usage.mjs count --specs "<n>"`. Never add up or estimate tokens yourself.
-2. Add `"tokens": <the output's object for <n>>` and `"session_shared": <its shared object>` to the JSON of the issue's latest `night-shift` status comment, and edit that comment in place (`<root>/references/github.md`, "Edit a comment"). When the script fails, or lists `<n>` under `unmatched`, write `"tokens": null` and give the reason in one line under the comment.
+2. Find this session's own status comment, the newest `night-shift` comment on the issue by your own GitHub login: `ME=$(gh api user --jq .login); gh api --paginate repos/$R/issues/$N/comments --jq ".[] | select(.user.login == \"$ME\" and (.body | startswith(\"<!-- night-shift \"))) | .id" | tail -1`. Add `"tokens": <the output's object for <n>>` and `"session_shared": <its shared object>` to that comment's JSON, and edit it in place (`<root>/references/github.md`, "Edit a comment"). Never edit a comment by another author: with none found, post nothing. When the script fails, or lists `<n>` under `unmatched`, write `"tokens": null` and give the reason in one line under the comment.
 
 A later turn that works on the spec again first runs `token-usage.mjs mark <n>`, so the count splits the session right.

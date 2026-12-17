@@ -23,7 +23,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { trustedStatuses } from "./statuses.mjs";
+import { latestStuck } from "./statuses.mjs";
 import { scrub } from "../../build-spec/scripts/environment-check.mjs";
 import { PRIVATE_FILE, isObject, isRepo, privateDirs, shiftDirs } from "./config.mjs";
 import { join } from "node:path";
@@ -109,15 +109,16 @@ export function stuckCause(reason) {
 export const isDecision = (reason) => typeof reason === "string" && stuckCause(reason).cause === "decision";
 
 // The decisions waiting, from each repo's spec:stuck issues: the latest trusted stuck status of
-// each, when its reason is a decision. → [{key, repo, number, at, why}].
+// each, when its reason is a decision. A later environment status replaces it: that spec waits on
+// its environment, which /ship:shift status names, not on the decision. → [{key, repo, number, at, why}].
 export function decisionWaits(repos) {
   const out = [];
   for (const r of repos ?? []) {
     if (!isRepo(r?.repo)) continue;
     for (const issue of r.stuck ?? []) {
       if (!Number.isInteger(issue?.number)) continue;
-      const last = trustedStatuses(issue).filter((s) => s.status === "stuck").at(-1);
-      if (!last || !isDecision(last.reason)) continue;
+      const last = latestStuck(issue);
+      if (last?.status !== "stuck" || !isDecision(last.reason)) continue;
       out.push({ key: `${r.repo.toLowerCase()}#${issue.number}`, repo: r.repo, number: issue.number, at: last.created_at, why: last.reason });
     }
   }

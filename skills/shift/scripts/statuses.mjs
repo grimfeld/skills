@@ -37,6 +37,10 @@ export function trustedStatuses(issue) {
   return out.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
 
+// Why a spec:stuck spec stopped: its latest trusted `stuck` or `environment` status (a build's environment
+// failure leaves the spec stuck with only the latter), or null.
+export const latestStuck = (issue) => trustedStatuses(issue).findLast((s) => s.status === "stuck" || s.status === "environment") ?? null;
+
 // The latest dispatch, until one of SHIFT_ENDING_STATUSES follows it. → {host, session, created_at} or null.
 export function shiftInFlight(issue) {
   const all = trustedStatuses(issue);
