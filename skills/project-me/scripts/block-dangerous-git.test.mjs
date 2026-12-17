@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,6 +262,32 @@ test("the first-push exception holds against the effective push address only", (
     mkdirSync(join(root, "home"));
     writeFileSync(join(root, "home", ".gitconfig"), `[remote "origin"]\n\tpushurl = ${real}\n`);
     assert.equal(run(dir, `HOME=${join(root, "home")} git push origin main`).status, 2, "HOME's pushurl points at a repository that has main");
+  } finally {
+    rm(dir);
+  }
+});
+
+test("the first-push check never lets the checked command's configuration run a program", () => {
+  const dir = repo({ branch: "main", pushed: false });
+  const root = dirname(dir);
+  const ran = join(root, "ran");
+  try {
+    // A configuration the command chose (GIT_DIR, HOME): the exception is skipped, nothing is probed.
+    const hostile = join(root, "hostile");
+    git(root, "init", "-q", "-b", "main", hostile);
+    git(hostile, "remote", "add", "origin", "ssh://127.0.0.1:9/x.git");
+    git(hostile, "config", "core.sshCommand", `touch ${ran}`);
+    assert.equal(run(dir, `GIT_DIR=${join(hostile, ".git")} git push origin main`).status, 2);
+    assert.equal(run(dir, `git --git-dir=${join(hostile, ".git")} push origin main`).status, 2);
+    assert.equal(existsSync(ran), false, "sshCommand ran inside the hook");
+    // The repository's own configuration: probed with sshCommand, ext:: and credential helpers switched off.
+    git(dir, "config", "core.sshCommand", `touch ${ran}`);
+    git(dir, "config", "credential.helper", `!touch ${ran}`);
+    git(dir, "remote", "set-url", "--push", "origin", "ssh://127.0.0.1:9/x.git");
+    assert.equal(run(dir, "git push origin main").status, 2, "an address that can't be asked keeps the push blocked");
+    git(dir, "remote", "set-url", "--push", "origin", `ext::sh -c touch% ${ran}`);
+    assert.equal(run(dir, "git push origin main").status, 2);
+    assert.equal(existsSync(ran), false, "the remote probe ran a program the configuration named");
   } finally {
     rm(dir);
   }

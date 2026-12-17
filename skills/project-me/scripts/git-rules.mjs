@@ -357,6 +357,9 @@ export const UNKNOWN = Symbol("unknown value");
 const CONFIG_SOURCES = /^(GIT_CONFIG\w*|GIT_DIR|GIT_COMMON_DIR|GIT_WORK_TREE|HOME|XDG_CONFIG_HOME)$/;
 // The keys that decide where a push goes and what it writes.
 const PUSH_KEYS = "^(remote\\..+\\.(push|pushurl|url|mirror)|url\\..+\\.(insteadof|pushinsteadof)|push\\..+|remote\\.pushdefault|branch\\..+\\.(remote|pushremote|merge))$";
+// Options placed after a call's own when probing a remote: they switch off what configuration could make git run.
+const PROBE_CONFIG = ["-c", "core.sshCommand=ssh", "-c", "credential.helper=", "-c", "core.askPass=true", "-c", "core.gitProxy=",
+  "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "-c", "protocol.file.allow=always"];
 // How long asking git may take, in all, before the guard gives up and refuses (fails closed).
 export const LOOKUP_TIMEOUT_MS = 5000;
 
@@ -374,9 +377,13 @@ export function gitEnv(env = new Map()) {
 }
 
 // Ask git, in dir, with the call's own global options (globals) and environment (env, as gitEnv takes it), what a
-// push would read: {config, current, run} or {error}. config maps each push key (PUSH_KEYS, includes resolved) to its
-// values; current is the checked-out branch or null; run(args) runs another git command the same way. An error or a
-// lookup past LOOKUP_TIMEOUT_MS is an {error}: the caller refuses the push.
+// push would read: {config, current, overridden, probe} or {error}. config maps each push key (PUSH_KEYS, includes
+// resolved) to its values; current is the checked-out branch or null. overridden: the call's options or variables
+// change which configuration git reads (any global option, or a CONFIG_SOURCES variable it sets). probe(args, ms)
+// runs another git command (get-url, ls-remote) the same way, hardened so the configuration can't make it run a
+// program: no sshCommand, credential helper or askpass, and only the https, ssh and file protocols. Reading config and
+// HEAD runs nothing the configuration names. An error or a lookup past LOOKUP_TIMEOUT_MS is an {error}: the caller
+// refuses the push.
 export function readPushConfig(dir, globals = [], env = new Map(), timeout = LOOKUP_TIMEOUT_MS) {
   const e = gitEnv(env);
   if (e.error) return { error: e.error };
@@ -396,7 +403,13 @@ export function readPushConfig(dir, globals = [], env = new Map(), timeout = LOO
   }
   const h = run(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (failed(h)) return { error: `git symbolic-ref failed: ${String(h.error?.message || "timed out")}` };
-  return { config, current: h.status === 0 ? h.stdout.trim() || null : null, run };
+  const overridden = globals.length > 0 || [...env].some(([name]) => CONFIG_SOURCES.test(name));
+  const probe = (args, ms) =>
+    spawnSync("git", ["-C", dir, ...globals, ...PROBE_CONFIG, ...args], {
+      cwd: dir, encoding: "utf8", timeout: Math.max(1, ms),
+      env: { ...e.env, GIT_SSH_COMMAND: "ssh", GIT_SSH: "", GIT_ASKPASS: "true", SSH_ASKPASS: "true", GIT_PROTOCOL_FROM_USER: "0" },
+    });
+  return { config, current: h.status === 0 ? h.stdout.trim() || null : null, overridden, probe };
 }
 
 const last = (values) => values?.at(-1) ?? null;

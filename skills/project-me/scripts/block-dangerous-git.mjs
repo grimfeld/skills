@@ -10,7 +10,9 @@
 //   - pushing to the default branch: naming it as the destination, HEAD or a bare `git push` while on it, or a push
 //     git's own configuration sends there (below). The one exception is the very first push of a new repository: to a
 //     configured remote that doesn't have the default branch yet at any address the push uses (`git remote get-url
-//     --push --all`, then `git ls-remote --heads`, finds nothing). Pushing it to a URL or an unknown remote is blocked.
+//     --push --all`, then `git ls-remote --heads`, finds nothing, asked with sshCommand, credential helpers, askpass and
+//     protocols other than https, ssh and file switched off). Pushing it to a URL or an unknown remote, or with -c,
+//     --config-env, --git-dir or a HOME, XDG_CONFIG_HOME, GIT_DIR or GIT_CONFIG_* variable of its own, is blocked.
 //   - setting git's push configuration (remote.<name>.push, .pushurl and .mirror, push.*, url.<base>.insteadOf and
 //     .pushInsteadOf, include.path and includeIf.<condition>.path, with `git config`, `git -c` or `--config-env`;
 //     `git remote set-url --push`; `git remote add --mirror`; GIT_CONFIG_* variables set for a git command): it can
@@ -59,20 +61,24 @@ function gitLine(dir, args) {
   return r.status === 0 ? r.stdout.trim() || null : null;
 }
 
+// How long the first-push exception may spend asking the remote, after readPushConfig's own lookup (at most 5 s).
+const REMOTE_BUDGET_MS = 4000;
+
 export const realGit = {
   currentBranch: (dir) => gitLine(dir, ["rev-parse", "--abbrev-ref", "HEAD"]),
   defaultBranch: (dir) => gitLine(dir, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.replace(/^origin\//, "") ?? null,
   // What git's own configuration says a push would do (git-rules.mjs readPushConfig).
   pushConfig: (dir, globals, env) => readPushConfig(dir, globals, env),
   // Does the remote lack the branch at every address a push writes to? Asks each push address (pushurl and
-  // pushInsteadOf applied, with the call's own options and variables, through answer.run: readPushConfig's; a remote
-  // can have several) rather than local tracking refs, which can be deleted. An error or a timeout counts as "it has
-  // it", so the push stays blocked.
+  // pushInsteadOf applied, through answer.probe: readPushConfig's, hardened; a remote can have several) rather than
+  // local tracking refs, which can be deleted. All of it within REMOTE_BUDGET_MS, so the hook ends before Claude Code's
+  // 10 s timeout. An error or a timeout counts as "it has it", so the push stays blocked.
   remoteLacks: (answer, remote, branch) => {
-    const urls = answer.run(["remote", "get-url", "--push", "--all", remote], 8000);
+    const deadline = Date.now() + REMOTE_BUDGET_MS;
+    const urls = answer.probe(["remote", "get-url", "--push", "--all", remote], deadline - Date.now());
     const addresses = urls.status === 0 ? urls.stdout.split("\n").filter(Boolean) : [];
     return addresses.length > 0 && addresses.every((address) => {
-      const r = answer.run(["ls-remote", "--heads", "--", address, `refs/heads/${branch}`], 8000);
+      const r = answer.probe(["ls-remote", "--heads", "--", address, `refs/heads/${branch}`], deadline - Date.now());
       return r.status === 0 && r.stdout.trim() === "";
     });
   },
@@ -95,8 +101,9 @@ function checkPush(call, git, scope) {
   if (e.effect.mirror) return block(REASONS.mirror);
   if (e.effect.force) return block(REASONS.force);
   if (!named && !e.effect.writes.some((w) => writesBranch(w, main))) return null;
-  // The first push of a new repository's default branch: only to a configured remote that doesn't have it yet.
-  const remote = push && !call.uncertain ? push.remote ?? bareRemote(e.config, e.current) : null;
+  // The first push of a new repository's default branch: only to a configured remote that doesn't have it yet, and
+  // never when the push's own options or variables change which configuration git reads.
+  const remote = push && !call.uncertain && !e.overridden ? push.remote ?? bareRemote(e.config, e.current) : null;
   if (remote && configuredRemotes(e.config).includes(remote) && git.remoteLacks(e, remote, main)) return null;
   return block(REASONS.default(main));
 }
