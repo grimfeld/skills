@@ -65,8 +65,7 @@ import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-// The statuses that end a build's work on an issue (the shift's statuses.mjs holds the same list).
-const REPORT_STATUSES = Object.freeze(["ready", "stuck", "environment", "no-feedback"]);
+import { REPORT_STATUSES, TRUSTED_AUTHORS, statusJson } from "../../shift/scripts/statuses.mjs";
 
 const FIELDS = ["in", "out", "cache_read", "cache_write_5m", "cache_write_1h"];
 
@@ -345,17 +344,6 @@ function price(opts) {
   return { specs: { ...specs }, sessions: { ...sessions }, night };
 }
 
-// The JSON of a `<!-- night-shift {...} -->` comment, or null.
-function nightShiftJson(body) {
-  const m = /<!--\s*night-shift\s+(\{[\s\S]*?\})\s*-->/.exec(String(body ?? ""));
-  if (!m) return null;
-  try { return JSON.parse(m[1]); } catch { return null; }
-}
-
-// Anyone can comment on a public repo's issue: only a comment from someone with
-// write access counts.
-const TRUSTED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-
 // A spec's comments as [{id, created_at, author_association, body}].
 function specComments(n, opts) {
   if (opts.from) return JSON.parse(readFileSync(join(opts.from, `${n}.json`), "utf8"));
@@ -370,8 +358,8 @@ function specComments(n, opts) {
 function nightShiftNotes(n, opts) {
   return specComments(n, opts)
     .filter((c) => TRUSTED_AUTHORS.has(c?.author_association))
-    .map((c) => ({ c, json: nightShiftJson(c.body) }))
-    .filter((x) => x.json && typeof x.json === "object")
+    .map((c) => ({ c, json: statusJson(c.body) }))
+    .filter((x) => x.json)
     .sort((a, b) => String(a.c.created_at).localeCompare(String(b.c.created_at)) || (a.c.id ?? 0) - (b.c.id ?? 0));
 }
 
