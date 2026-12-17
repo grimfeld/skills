@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseBuildEnvironment } from "../../day-shift/scripts/day-shift.mjs";
+import { parseBuildEnvironment } from "../../build-spec/scripts/environment-check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "cloud-setup.sh");

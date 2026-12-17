@@ -37,7 +37,7 @@ const pkg = (deps = {}, devDependencies = {}, scripts = {}) =>
   JSON.stringify({ name: "app", scripts, dependencies: deps, devDependencies });
 
 const RUSTUP = "command -v cargo >/dev/null || (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y)";
-const NONE = { setup: [], check: [], image: null, macOnly: [] };
+const NONE = { setup: [], check: [], image: null };
 
 test("an empty repo proposes nothing", () => {
   assert.deepEqual(detect({}), NONE);
@@ -99,7 +99,7 @@ test("a Tauri app with a package.json is a project with UI", () => {
     "package-lock.json": "{}",
     "src-tauri/tauri.conf.json": "{}",
   });
-  assert.deepEqual(proposal, { ...NONE, ...PINNED, macOnly: ["cargo tauri build"] });
+  assert.deepEqual(proposal, { ...NONE, ...PINNED });
   assert.ok(reasons.some((r) => r.includes("(a project with UI)")), reasons.join("\n"));
 });
 
@@ -174,12 +174,12 @@ test("an Image is proposed only for a Dockerfile or a devcontainer", () => {
   assert.equal(detect({ "Cargo.toml": '[package]\nname = "x"\n', "package.json": pkg({}, { cypress: "1" }) }).image, null);
 });
 
-test("a Tauri config proposes the Tauri build as Mac only, and no Playwright without a package.json", () => {
+test("a Tauri config proposes no Playwright without a package.json", () => {
   assert.deepEqual(detect({ "src-tauri/tauri.conf.json": "{}", "src-tauri/Cargo.toml": '[dependencies]\ntauri = "2"\n' }),
-    { ...NONE, setup: [RUSTUP], check: ["cargo --version"], macOnly: ["cargo tauri build"] });
+    { ...NONE, setup: [RUSTUP], check: ["cargo --version"] });
 });
 
-test("a Tauri app with a package.json script proposes that script as Mac only", () => {
+test("a Tauri app with a package.json gets its install and Playwright", () => {
   assert.deepEqual(detect({
     "package.json": pkg({}, { "@tauri-apps/cli": "^2" }, { tauri: "tauri", "build:desktop": "tauri build" }),
     "package-lock.json": "{}",
@@ -189,20 +189,9 @@ test("a Tauri app with a package.json script proposes that script as Mac only", 
     ...NONE,
     setup: [RUSTUP, "npm ci", "npx --yes playwright@1.63.0 install --with-deps"],
     check: ["cargo --version", "node --version", "npx --yes playwright@1.63.0 --version"],
-    macOnly: ["npm run build:desktop"],
   });
 });
 
-test("a desktop Rust build proposes its release build as Mac only", () => {
-  for (const toml of ['[dependencies]\neframe = "0.29"\n', "[dependencies.iced]\nversion = \"0.13\"\n"]) {
-    assert.deepEqual(detect({ "Cargo.toml": `[package]\nname = "gui"\n\n${toml}` }),
-      { ...NONE, setup: [RUSTUP], check: ["cargo --version"], macOnly: ["cargo build --release"] }, toml);
-  }
-});
-
-test("a Rust build with no desktop crate proposes no Mac only", () => {
-  assert.deepEqual(detect({ "Cargo.toml": '[dependencies]\n# not tauri = "2"\nserde = "1"\n' }).macOnly, []);
-});
 
 test("every proposed line says which file it came from", () => {
   const out = spawnSync("node", [script, fixture({ "Cargo.toml": "", Dockerfile: "FROM rust:1\n" })], { encoding: "utf8" });

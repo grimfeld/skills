@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Proposes a project's Build environment section (shipping.md version 7) from its files.
+// Proposes a project's Build environment section (shipping.md) from its files.
 //
 //   detect.mjs <repo folder>
-//     Prints JSON: { setup: [cmd], check: [cmd], image: string|null, macOnly: [cmd], reasons: [text] }.
-//     setup, check and macOnly fill BUILD_SETUP, BUILD_CHECK and BUILD_MAC_ONLY as they are;
+//     Prints JSON: { setup: [cmd], check: [cmd], image: string|null, reasons: [text] }.
+//     setup and check fill BUILD_SETUP and BUILD_CHECK as they are;
 //     image is a bare image name (render.mjs's BUILD_IMAGE wants it in backticks), null for "none".
 //     reasons says, line by line, which file proposed what, for setup-ship's plan.
 //     Exits non-zero, printing nothing, when the folder doesn't exist.
@@ -22,8 +22,6 @@
 //                                       (apt-get update && apt-get install -y ffmpeg)` and no Check, since a failing
 //                                       Check stops the whole build and a missing ffmpeg never blocks one
 //   a devcontainer, else a Dockerfile -> Image: the devcontainer's image, or the (final stage's) base image, when it is an image name
-//   a Tauri config or dependency     -> Mac only: the package.json script running `tauri build`, else `cargo tauri build`
-//   a desktop GUI crate (no Tauri)   -> Mac only: `cargo build --release`
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -58,7 +56,6 @@ const UI_PACKAGES = ["react", "react-dom", "vue", "svelte", "@sveltejs/kit", "ne
 const PLAYWRIGHT_VERSION = "1.63.0";
 // For a project with a web UI: build-spec records its interaction steps and converts them to a GIF and an MP4.
 const FFMPEG = "command -v ffmpeg >/dev/null || (apt-get update && apt-get install -y ffmpeg)";
-const DESKTOP_CRATES = ["eframe", "egui", "iced", "gtk", "gtk4", "slint", "druid", "winit", "wry", "dioxus-desktop", "fltk", "relm4"];
 const TAURI_CONFIGS = ["tauri.conf.json", "tauri.conf.json5", "Tauri.toml"].flatMap((f) => [f, `src-tauri/${f}`]);
 
 function read(dir, path) {
@@ -117,7 +114,7 @@ function devcontainerImage(dir) {
 }
 
 export function detect(dir) {
-  const setup = [], check = [], macOnly = [], reasons = [];
+  const setup = [], check = [], reasons = [];
   let image = null;
   const add = (from, s, c, why = "") => {
     for (const cmd of s) if (!setup.includes(cmd)) setup.push(cmd);
@@ -182,21 +179,7 @@ export function detect(dir) {
     reasons.push(`${found.source}: Image ${image ? `\`${image}\`` : `none (${why})`}`);
   }
 
-  // Mac only: desktop builds.
-  if (tauri) {
-    const script = Object.entries(pkg?.scripts ?? {}).find(([, cmd]) => /\btauri\s+build\b/.test(String(cmd)));
-    const cmd = script ? `${RUN[jsManager ?? "npm"]} ${script[0]}` : "cargo tauri build";
-    macOnly.push(cmd);
-    reasons.push(`${tauri}: Mac only \`${cmd}\` (a Tauri build); it must also be a local check`);
-  } else {
-    const gui = DESKTOP_CRATES.find((c) => crates.has(c));
-    if (gui) {
-      macOnly.push("cargo build --release");
-      reasons.push(`${gui} in Cargo.toml: Mac only \`cargo build --release\` (a desktop Rust build); it must also be a local check`);
-    }
-  }
-
-  return { setup, check, image, macOnly, reasons };
+  return { setup, check, image, reasons };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;

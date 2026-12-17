@@ -139,6 +139,8 @@ test("a values file without the Try it values fails on shipping.md", () => {
 });
 
 const V7 = ["BUILDS", "MAC_BUILDS_AT_ONCE", "BUILD_IMAGE", "BUILD_SETUP", "BUILD_CHECK", "BUILD_MAC_ONLY"];
+// This repo's values plus the Mac lines versions 7 to 9 fill (version 10 dropped them).
+const oldValues = () => ({ ...JSON.parse(readFileSync(thisRepo, "utf8")), BUILDS: "`cloud`", MAC_BUILDS_AT_ONCE: "1", BUILD_MAC_ONLY: [] });
 
 test("the Build environment's command lists are formatted like the local checks", () => {
   const template = "Setup: __BUILD_SETUP__\nCheck: __BUILD_CHECK__\nMac only: __BUILD_MAC_ONLY__\n";
@@ -153,30 +155,29 @@ test("the Build environment's command lists are formatted like the local checks"
   assert.equal(empty.stdout, "Setup: none\nCheck: none\nMac only: none\n");
 });
 
-test("shipping.md version 7 has the Build environment section, filled from the values", () => {
+const BUILD = ["BUILD_IMAGE", "BUILD_SETUP", "BUILD_CHECK"];
+
+test("shipping.md has the Build environment section, filled from the values, with no Mac lines", () => {
   const values = JSON.parse(readFileSync(thisRepo, "utf8"));
   const out = render(join(templates, "shipping.md"), valuesFile({
-    ...values, BUILDS: "`mac`", MAC_BUILDS_AT_ONCE: "2", BUILD_IMAGE: "`ghcr.io/acme/build:1`",
-    BUILD_SETUP: ["npm ci"], BUILD_CHECK: ["node --version"], BUILD_MAC_ONLY: [],
+    ...values, BUILD_IMAGE: "`ghcr.io/acme/build:1`", BUILD_SETUP: ["npm ci"], BUILD_CHECK: ["node --version"],
   }));
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stdout, /\n## Build environment\n/);
-  assert.ok(out.stdout.includes([
-    "- **Builds:** `mac`", "- **Mac builds at once:** 2", "- **Image:** `ghcr.io/acme/build:1`",
-    "- **Setup:** `npm ci`", "- **Check:** `node --version`", "- **Mac only:** none",
-  ].join("\n")));
+  assert.ok(out.stdout.includes(["- **Image:** `ghcr.io/acme/build:1`", "- **Setup:** `npm ci`", "- **Check:** `node --version`"].join("\n")));
+  assert.doesNotMatch(out.stdout, /Builds:|Mac builds at once|Mac only/);
 });
 
-test("a values file without the version 7 values fails on shipping.md", () => {
+test("a values file without the Build environment values fails on shipping.md", () => {
   const values = JSON.parse(readFileSync(thisRepo, "utf8"));
-  for (const key of V7) delete values[key];
+  for (const key of BUILD) delete values[key];
   const out = render(join(templates, "shipping.md"), valuesFile(values));
   assert.notEqual(out.status, 0);
-  for (const key of V7) assert.match(out.stderr, new RegExp(`no value for __${key}__`));
+  for (const key of BUILD) assert.match(out.stderr, new RegExp(`no value for __${key}__`));
 });
 
 const v7Values = () => {
-  const { TRY_SERVE, ...values } = JSON.parse(readFileSync(thisRepo, "utf8"));
+  const { TRY_SERVE, ...values } = oldValues();
   return values;
 };
 
@@ -207,7 +208,7 @@ test("ship.yml version 8 changes only its version line from version 7", () => {
 });
 
 test("version 7 renders from history as released: version 8 without its Serve line", () => {
-  const values = JSON.parse(readFileSync(thisRepo, "utf8"));
+  const values = oldValues();
   const v8 = render(join(templates, "history", "shipping.v8.md"), valuesFile({ ...values, TRY_SERVE: "none" }));
   assert.equal(v8.status, 0, v8.stderr);
   const v7 = render(join(templates, "history", "shipping.v7.md"), valuesFile(v7Values()));
@@ -243,31 +244,38 @@ test("version 6 renders from history as released: version 7 without its Build en
   assert.equal(yml6.stdout.split("\n").slice(1).join("\n"), yml7.stdout.split("\n").slice(1).join("\n"));
 });
 
-test("shipping.md version 9 has the Shift section, its line reading running", () => {
+test("shipping.md version 10 has the Shift section: the cloud environment, then the line reading running", () => {
   const out = render(join(templates, "shipping.md"), thisRepo);
   assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, /\n## Shift\n[\s\S]*`paused` makes it skip this repository[\s\S]*\n- \*\*Shift:\*\* running\n\n## Spec labels\n/);
+  assert.match(out.stdout, /\n## Shift\n[\s\S]*`paused` makes `\/ship:shift` skip this repository[\s\S]*\n- \*\*Cloud environment:\*\* `env_[^\n]*\n- \*\*Shift:\*\* running\n\n## Spec labels\n/);
+  assert.doesNotMatch(out.stdout, /night-shift|day-shift|Night builds|Day builds|build:mac|build:cloud/);
 });
 
-test("ship.yml version 9 changes only its version line from version 8", () => {
-  const yml8 = readFileSync(join(templates, "history", "ship.v8.yml"), "utf8");
-  const yml9 = readFileSync(join(templates, "ship.yml"), "utf8");
-  assert.equal(yml8.split("\n")[0], "# ship.yml version: 8");
-  assert.equal(yml9.split("\n")[0], "# ship.yml version: 9");
-  assert.equal(yml8.split("\n").slice(1).join("\n"), yml9.split("\n").slice(1).join("\n"));
+test("ship.yml version 10 changes only its version line from version 9, and version 9 from version 8", () => {
+  const read = (f) => readFileSync(join(templates, f), "utf8");
+  const [yml8, yml9, yml10] = [read("history/ship.v8.yml"), read("history/ship.v9.yml"), read("ship.yml")];
+  assert.deepEqual([yml8, yml9, yml10].map((y) => y.split("\n")[0]), ["# ship.yml version: 8", "# ship.yml version: 9", "# ship.yml version: 10"]);
+  const body = (y) => y.split("\n").slice(1).join("\n");
+  assert.equal(body(yml8), body(yml9));
+  assert.equal(body(yml9), body(yml10));
 });
 
 test("version 8 renders from history as released: version 9 without its Shift section", () => {
-  const v9 = render(join(templates, "shipping.md"), thisRepo);
+  const v9 = render(join(templates, "history", "shipping.v9.md"), valuesFile(oldValues()));
   assert.equal(v9.status, 0, v9.stderr);
-  const v8 = render(join(templates, "history", "shipping.v8.md"), thisRepo);
+  const v8 = render(join(templates, "history", "shipping.v8.md"), valuesFile(oldValues()));
   assert.equal(v8.status, 0, v8.stderr);
   assert.ok(!v8.stdout.includes("**Shift:**"));
   const withoutShift = v9.stdout.replace(/\n## Shift\n[\s\S]*?(?=\n## )/, "");
   assert.notEqual(withoutShift, v9.stdout);
   assert.equal(v8.stdout, withoutShift);
+});
 
-  const yml8 = render(join(templates, "history", "ship.v8.yml"), thisRepo);
-  assert.equal(yml8.status, 0, yml8.stderr);
-  assert.equal(yml8.stdout.split("\n")[0], "# ship.yml version: 8");
+test("version 9 renders from history with its Night builds, Day builds and Mac lines, which version 10 drops", () => {
+  const v9 = render(join(templates, "history", "shipping.v9.md"), valuesFile(oldValues()));
+  assert.equal(v9.status, 0, v9.stderr);
+  for (const line of ["## Night builds", "## Day builds", "- **Builds:** `cloud`", "- **Mac only:** none"]) assert.ok(v9.stdout.includes(line), line);
+  const v10 = render(join(templates, "shipping.md"), thisRepo);
+  assert.equal(v10.status, 0, v10.stderr);
+  for (const line of ["## Night builds", "## Day builds", "**Builds:**", "**Mac only:**"]) assert.ok(!v10.stdout.includes(line), line);
 });
